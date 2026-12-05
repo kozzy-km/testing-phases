@@ -1392,6 +1392,19 @@ impl Game {
         })
     }
 
+    /// RAM held by the play session's **extra** DataModels: the saved edit
+    /// document and the side the editor is not showing. The shown one is
+    /// `Game::doc`, counted by the document rows already.
+    ///
+    /// Three whole DataModels are alive during Play, which is the structural
+    /// reason a session that entered at 855 MB peaked at 1366 MB.
+    pub fn play_doc_bytes(&self) -> u64 {
+        self.play.as_ref().map_or(0, |s| {
+            s.saved_doc.as_ref().map_or(0, |d| d.memory_bytes().total())
+                + s.other_doc.as_ref().map_or(0, |d| d.memory_bytes().total())
+        })
+    }
+
     pub fn stop_play(&mut self, host: &mut dyn GameHost) {
         if self.play.is_some() {
             rustudio_core::dev_log::event(

@@ -217,6 +217,23 @@ jobs:
             exit 1
           fi
 
+      # The CPU ledger had no row for the document, so a place's own instances
+      # sat inside "unattributed": 267.5 MB on an empty Baseplate.
+      - name: Document memory accounting unit tests
+        env:
+          CARGO_PROFILE_TEST_DEBUG: 0
+          CARGO_INCREMENTAL: 0
+        run: |
+          set -o pipefail
+          if ! cargo test --locked -p rustudio-core --lib doc_memory_tests 2>&1 | tee /tmp/core-docmem.log; then
+            python3 tools/ci/annotate-errors.py /tmp/core-docmem.log
+            exit 1
+          fi
+          if grep -qE 'test result: ok\. 0 passed' /tmp/core-docmem.log; then
+            echo "::error::the doc_memory filter matched no tests (module renamed?)"
+            exit 1
+          fi
+
       # The terrain/grass recycle pool was capped at 32 entries with no byte
       # limit, so evicted grass buffers piled up: 357.0 MB on a Flat Place.
       - name: Terrain buffer pool budget unit tests

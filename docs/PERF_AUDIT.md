@@ -1375,3 +1375,92 @@ próximo reporte se lee como un diagnóstico y no como una inferencia.
 2. **`Recycled buffers (GPU)`** debería quedar en unos pocos MB, no en cientos.
 3. **`Unattributed`** va a ser **más grande** que antes, y es lo correcto: ahora
    mide sólo el lado CPU. Ese es el siguiente frente (documento, instancias, VM).
+
+## 14. Por qué el viewport nunca volvía a nativo (esta rama)
+
+Los tres reportes con el governor ya instrumentado dijeron lo mismo:
+
+| | Baseplate | Flat grass | Flat tras Play |
+|---|---|---|---|
+| frame ms | 7.652 | 7.150 | 7.345 |
+| quality level / tier | 1.00 / low | 1.00 / low | 1.00 / low |
+| `q gate not native` | ×544 (**100 %**) | ×907 / 1049 | ×1095 / 1458 |
+
+Con un presupuesto de 16.7 ms y un frame de 7.15 ms, el teléfono va sobrado y
+aun así renderiza a la mitad de resolución. La puerta que lo frena es `not
+native`: el gobernador *quiere* subir en cada frame y no llega.
+
+### 14.1 La causa: cuanto más margen, más lenta la vuelta
+
+`AdaptiveScale::observe` tiene dos bandas de subida. La estrecha
+(`RES_UNDER_MS..RES_UP_AIM_MS`) usa `estimate_up`: dos puntos medidos a distinto
+número de píxeles, una recta de costo, y un salto directo al tamaño que cabe. La
+banda de **mucho margen** (`mean < RES_UNDER_MS`) — justo donde vive el teléfono —
+usaba el paso ciego del 4 % cada `RES_SETTLE + RES_UNDER_FRAMES` = **195 frames**.
+
+De 45 % a 100 % son 18 pasos: **~4100 frames, ~29 s** de frames representativos
+*ininterrumpidos*. Y la ventana se reinicia con cualquier animación de la
+interfaz, así que en una sesión real de un minuto nunca se completa. El solve
+medido existía; estaba conectado sólo a la banda que menos lo necesitaba.
+
+### 14.2 El arreglo
+
+1. La banda de mucho margen usa **el mismo solve**. Con `gpu_times` poblado y dos
+   puntos separados en píxeles, salta al tamaño que cabe (tope 1.25× por solve).
+2. Sin medida, la espera deja de ser una constante: `under_wait(mean) =
+   clamp(round(150 · mean / RES_UNDER_MS), 20, 150)`. A 7.15 ms son **82 frames**;
+   cerca del techo siguen siendo 150, así que no aparece oscilación donde el
+   margen es poco.
+3. Contador nuevo `count: res scale pct`: el próximo reporte dice directamente en
+   qué porcentaje está el viewport, sin inferirlo de `not native`.
+
+Replay con costo afín en píxeles (1 ms fijo + 4 ms por nativo, 5.15 ms de
+overhead, nativo 1 540 000 px — el modelo donde el solve es medible):
+
+| política | frames hasta nativo | solves |
+|---|---|---|
+| antes (4 % cada 150) | 4086 | 0 |
+| sólo espera proporcional | 3102 | 0 |
+| **solve + espera** | **665** | 3 |
+
+Llega al 100 % con 10.15 ms de frame, dentro del presupuesto. **6.1× más rápido**,
+y no toca el suelo, ni el criterio de bajada, ni la calidad de la vista previa:
+sólo deja de tardar 29 s en devolver los píxeles que ya sobraban.
+
+### 14.3 El lado CPU: 267 MB sin dueño
+
+`Unattributed` marcaba 267.5 MB en un Baseplate vacío, 325.1 MB en el Flat Place y
+464.4 MB después de Play. El libro de CPU no tenía ninguna fila para el
+documento, así que las instancias del propio mapa no se veían por ningún lado.
+
+`Document::memory_bytes()` recorre el árbol una vez y separa: registros de
+instancia, propiedades, *limbo*, undo/redo y journal. Cuatro filas nuevas en el
+libro, más `Play DataModels`.
+
+Dos trampas de contabilidad que el primer intento cayó y los tests ahora fijan:
+
+* **`PropMap::iter()` devuelve también los valores compartidos de la clase.**
+  Contarlos por instancia devuelve el ~1 GB que `share_properties` ahorra en un
+  lugar de 180 000 instancias. Se cuenta lo que cada mapa tiene *propio*
+  (`own_bytes` + `own_values`) y cada plantilla compartida **una vez**, por
+  identidad de `Arc`. Las claves son `Ustr` interning: su texto es de una tabla
+  global, no de la instancia.
+* **El contenedor del limbo es una instancia sintética**, no contenido borrado:
+  un documento del que nadie borró nada reporta 0, no un fantasma.
+
+`play_doc_bytes()` reporta los dos DataModels extra que Play mantiene vivos (el
+original guardado y el lado que el editor no muestra). Es la razón estructural
+del pico 855 → 1366 MB, y ahora se ve en una fila en vez de deducirla.
+
+El recorrido **sólo se paga con la página del Dev Log abierta**: un lugar de
+100k instancias no se recorre cada 250 ms sin que nadie lo pida. Las filas quedan
+en "no medido" hasta entonces, igual que los timings.
+
+### 14.4 Qué mirar en el próximo reporte
+
+1. **`count: res scale pct`** debería llegar a 100 y quedarse ahí; `q gate not
+   native` debería caer a una fracción pequeña de los frames.
+2. **`Document (instances)` + `(properties)`** deberían explicar una parte grande
+   de los 267 MB. Lo que quede en `Unattributed` es el siguiente frente real.
+3. **`Play DataModels`** durante Play: si son ~200 MB, el pico de 1366 MB tiene
+   dueño y B1–B3 puede atacarlo con una copia bajo demanda.

@@ -6957,6 +6957,21 @@ impl RustudioApp {
                     );
                 }
                 rustudio_core::bench::set_sections_forced(devlog_open);
+                // The document walks its whole tree, so it is only paid for
+                // while the Dev Log page is open -- a 100k-instance place must
+                // not be traversed every 250 ms unasked. The rows keep their
+                // last reading when the page closes, like the timings do.
+                if devlog_open {
+                    let m = ed.game.doc.memory_bytes();
+                    dl::set_bytes("Document (instances)", m.instances);
+                    dl::set_bytes("Document (properties)", m.properties);
+                    dl::set_bytes(
+                        "Document (undo & journal)",
+                        m.undo + m.journal + m.limbo,
+                    );
+                    dl::set_bytes("Play DataModels", ed.game.play_doc_bytes());
+                    dl::set_device("Document instances", m.count.to_string());
+                }
                 dl::set_bytes(
                     "Output log",
                     ed.game.log.iter().map(|l| l.text.len() + l.at.len()).sum::<usize>() as u64,
