@@ -874,6 +874,49 @@ fn limbo_dom() -> WeakDom {
     WeakDom::new(InstanceBuilder::new("Folder").with_name("Limbo"))
 }
 
+/// What a document holds in RAM, by part.
+///
+/// The Dev Log's CPU ledger had nothing for the document, so a place's own
+/// instances and properties sat inside "unattributed" -- 267.5 MB on an empty
+/// Baseplate and 464.4 MB after a Play session. These are estimates from the
+/// structures themselves (the allocator's own overhead is not knowable here),
+/// labelled as such rather than presented as an exact allocation size.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct DocMemory {
+    /// Instance records and their children/parent lists, live tree.
+    pub instances: u64,
+    /// Property keys and values, live tree.
+    pub properties: u64,
+    /// Removed instances kept so undo can restore them with the same refs.
+    pub limbo: u64,
+    /// Undo + redo command stacks.
+    pub undo: u64,
+    /// The change journal and its per-reader retained copies.
+    pub journal: u64,
+    /// Live instances counted (the root included).
+    pub count: u64,
+}
+
+impl DocMemory {
+    pub fn total(&self) -> u64 {
+        self.instances + self.properties + self.limbo + self.undo + self.journal
+    }
+}
+
+/// One instance record: the struct, its name, and its child/parent ref lists.
+fn estimate_instance_shell(i: &rbx_dom_weak::Instance) -> usize {
+    std::mem::size_of::<rbx_dom_weak::Instance>()
+        + i.name.len()
+        + i.children().len() * std::mem::size_of::<Ref>()
+}
+
+fn estimate_prop_bytes(i: &rbx_dom_weak::Instance) -> usize {
+    i.properties
+        .iter()
+        .map(|(k, v)| k.as_str().len() + 16 + estimate_variant_bytes(v))
+        .sum()
+}
+
 fn estimate_variant_bytes(v: &Variant) -> usize {
     match v {
         Variant::BinaryString(b) => AsRef::<[u8]>::as_ref(b).len() + 32,
@@ -1116,6 +1159,30 @@ impl Document {
     /// The journal's end: what the next mark's sequence number will be.
     pub fn journal_end(&self) -> u64 {
         self.journal.base + self.journal.marks.len() as u64
+    }
+
+    /// What this document holds in RAM, by part. See [`DocMemory`].
+    ///
+    /// Walks the live tree once, so the caller decides when to pay for it: the
+    /// Dev Log only asks while its Memory page is actually open. A place with
+    /// 100k instances is not something to traverse every 250 ms unasked.
+    pub fn memory_bytes(&self) -> DocMemory {
+        let mut m = DocMemory::default();
+        for i in self.dom.descendants() {
+            m.count += 1;
+            m.instances += estimate_instance_shell(i) as u64;
+            m.properties += estimate_prop_bytes(i) as u64;
+        }
+        for i in self.limbo.descendants() {
+            m.limbo += (estimate_instance_shell(i) + estimate_prop_bytes(i)) as u64;
+        }
+        m.undo = self.undo.iter().chain(self.redo.iter()).map(estimate_command_bytes).sum::<usize>() as u64;
+        let mark = std::mem::size_of::<Mark>() as u64;
+        let marks = |v: &Option<Vec<Mark>>| v.as_ref().map_or(0, |v| v.len() as u64 * mark);
+        m.journal = self.journal.marks.len() as u64 * mark
+            + marks(&self.journal.query)
+            + marks(&self.journal.styles);
+        m
     }
 
     /// The marks from sequence number `pos` on, without moving any reader;
@@ -6059,4 +6126,79 @@ pub fn new_script_guid() -> String {
     b[8] = (b[8] & 0x3f) | 0x80;
     let h: String = b.iter().map(|x| format!("{x:02X}")).collect();
     format!("{{{}-{}-{}-{}-{}}}", &h[0..8], &h[8..12], &h[12..16], &h[16..20], &h[20..32])
+}
+
+/// The document's own RAM, which the Dev Log's CPU ledger had no row for: an
+/// empty Baseplate reported 267.5 MB unattributed and a post-Play session
+/// 464.4 MB. These pin that the parts add up and respond to what they describe.
+#[cfg(test)]
+mod doc_memory_tests {
+    use super::*;
+
+    fn doc_with(parts: usize) -> Document {
+        let mut d = Document::empty();
+        let root = d.dom.root_ref();
+        for i in 0..parts {
+            d.insert(
+                root,
+                InstanceBuilder::new("Part").with_name(format!("Part{i}")),
+            );
+        }
+        d
+    }
+
+    #[test]
+    fn an_empty_document_reports_its_root_and_nothing_else() {
+        let d = Document::empty();
+        let m = d.memory_bytes();
+        assert_eq!(m.count, 1, "the root");
+        assert!(m.instances > 0);
+        assert_eq!(m.undo, 0);
+        assert_eq!(m.limbo, 0);
+        assert_eq!(m.total(), m.instances + m.properties + m.journal);
+    }
+
+    #[test]
+    fn instances_and_properties_grow_with_the_tree() {
+        let small = doc_with(4).memory_bytes();
+        let big = doc_with(40).memory_bytes();
+        assert_eq!(big.count, small.count + 36);
+        assert!(big.instances > small.instances);
+        assert!(big.total() > small.total());
+    }
+
+    #[test]
+    fn a_long_property_value_is_counted_by_its_length() {
+        let mut d = Document::empty();
+        let root = d.dom.root_ref();
+        let before = d.memory_bytes().properties;
+        let long = "x".repeat(8192);
+        d.dom.insert(
+            root,
+            InstanceBuilder::new("StringValue").with_property("Value", long),
+        );
+        let after = d.memory_bytes().properties;
+        assert!(after >= before + 8192, "before {before} after {after}");
+    }
+
+    #[test]
+    fn the_total_is_the_sum_of_the_parts() {
+        let m = doc_with(10).memory_bytes();
+        assert_eq!(
+            m.total(),
+            m.instances + m.properties + m.limbo + m.undo + m.journal
+        );
+    }
+
+    #[test]
+    fn undo_history_is_counted() {
+        let mut doc = Document::empty();
+        assert_eq!(doc.memory_bytes().undo, 0);
+        let root = doc.dom.root_ref();
+        let id = doc.insert(root, InstanceBuilder::new("Part"));
+        doc.rename(id, "Renamed");
+        let m = doc.memory_bytes();
+        assert!(m.undo > 0, "an insert and a rename are undoable commands");
+        assert!(m.total() >= m.undo);
+    }
 }
