@@ -1309,6 +1309,11 @@ pub const RES_OVER_FRAMES: u16 = 20;
 /// Sustained frames with headroom before growing back (~2.5 s). Deliberately
 /// much longer than the shrink: giving pixels back is the risky direction.
 pub const RES_UNDER_FRAMES: u16 = 150;
+/// Floor for that wait when the headroom is deep. Same 20 frames the shrink
+/// direction waits (`RES_OVER_FRAMES`): handing pixels back with 2x room is no
+/// riskier than taking them away when over target. Without a floor the wait
+/// would scale to zero and a single fast frame could step.
+pub const RES_UNDER_MIN_FRAMES: u16 = 20;
 /// Below this many pixels there is nothing worth reclaiming.
 pub const RES_MIN_PX: u32 = 200_000;
 /// I5: how far the scene's own cost has to drift before the evidence gathered

@@ -5,6 +5,7 @@ use rustudio_core::mech::{
     CHROME_SETTLE, COST_RATIO, MIN_STEP_GAP, RES_DOWN_STEP, RES_FIT_MAX_CUT, RES_FIT_MIN_SAMPLES,
     RES_FIT_POINTS, RES_FIT_SPREAD, RES_MAX, RES_MIN, RES_MIN_PX, RES_MIN_WEAK, RES_NO_GPU_MAX_MS,
     RES_OVER_FRAMES, RES_OVER_MS, RES_SETTLE, RES_STALL_FRAMES, RES_TARGET_MS, RES_UNDER_FRAMES,
+    RES_UNDER_MIN_FRAMES,
     RES_UNDER_MS, RES_UP_AIM_MS, RES_UP_MAX_GAIN, RES_UP_SOLVE_FRAMES, RES_UP_STEP,
 };
 
@@ -186,6 +187,24 @@ impl Default for History {
             next: 0,
         }
     }
+}
+
+/// Frames of sustained headroom before handing pixels back.
+///
+/// `RES_UNDER_FRAMES` (150) was tuned for a frame sitting *just* under the climb
+/// trigger. Deep headroom is a different question: at 7.15 ms against a 16.667 ms
+/// target there is 2.3x room, and crawling 4 % every 195 frames (45 of settle +
+/// 150 of wait) needs ~3500 frames to undo one excursion to the floor -- longer
+/// than an interactive session goes without a UI animation resetting the window.
+/// The detail profile is gated on being back at native, so the whole time the
+/// preview sat at level 1.
+///
+/// The wait scales with the share of the climb budget the frame actually uses,
+/// floored at `RES_UNDER_MIN_FRAMES` so one fast frame can never step.
+fn under_wait(mean: f32) -> u16 {
+    let share = (mean / RES_UNDER_MS).clamp(0.0, 1.0);
+    let scaled = (f32::from(RES_UNDER_FRAMES) * share).round() as u16;
+    scaled.clamp(RES_UNDER_MIN_FRAMES, RES_UNDER_FRAMES)
 }
 
 /// One counter per frame naming what the detail controller did or what stopped
@@ -861,8 +880,19 @@ impl AdaptiveScale {
             self.stalled = false;
             self.under = self.under.saturating_add(1);
             self.learn_budget();
-            if self.under >= RES_UNDER_FRAMES && self.factor < RES_MAX {
-                self.step(self.factor * RES_UP_STEP);
+            // Deep headroom is where the phone actually lives (7.15 ms against
+            // a 16.667 ms target), and it used to get the *slowest* path: a
+            // fixed 4 % crawl every 150 frames, while the measured solve was
+            // wired only to the narrow band just below the target. Backwards.
+            // Solve when two measurements price a pixel; otherwise crawl, with
+            // the wait scaled to how much of the climb budget is really in use.
+            if self.under >= under_wait(mean) && self.factor < RES_MAX {
+                let next = if self.gpu_times.count >= RES_FIT_MIN_SAMPLES {
+                    self.estimate_up(mean)
+                } else {
+                    self.factor * RES_UP_STEP
+                };
+                self.step(next);
             }
         } else if mean < RES_UP_AIM_MS && self.factor < RES_MAX {
             // H2: soft headroom. Above the old climb trigger but still below the
@@ -904,6 +934,8 @@ impl AdaptiveScale {
     ///
     /// The aim point sits below `RES_TARGET_MS`, which is where a downward solve
     /// lands, so the two directions cannot chase each other.
+    /// I6/H2: solve for the resolution instead of crawling to it, from the
+    /// deep-headroom band as well as the narrow one. See [`under_wait`].
     fn estimate_up(&mut self, mean: f32) -> f32 {
         let up = self.factor * RES_UP_STEP;
         let gpu = self.gpu_times.mean();
@@ -1357,6 +1389,32 @@ mod tests {
         assert_eq!(automatic.cpu_times.count, 0);
     }
 
+    #[test]
+    fn the_headroom_wait_scales_and_never_reaches_zero() {
+        // Just under the climb trigger: the full, deliberate wait.
+        assert_eq!(under_wait(RES_UNDER_MS), RES_UNDER_FRAMES);
+        assert_eq!(under_wait(RES_UNDER_MS + 5.0), RES_UNDER_FRAMES);
+        // The phone's 7.15 ms against a 13.0 ms trigger: ~55 % of the budget.
+        let deep = under_wait(7.15);
+        assert!(deep < RES_UNDER_FRAMES / 2 + 20, "deep wait {deep}");
+        assert!(deep >= RES_UNDER_MIN_FRAMES);
+        // One absurdly fast frame must not be able to step on its own.
+        assert_eq!(under_wait(0.1), RES_UNDER_MIN_FRAMES);
+        assert_eq!(under_wait(0.0), RES_UNDER_MIN_FRAMES);
+        assert!(RES_UNDER_MIN_FRAMES >= 20);
+    }
+
+    #[test]
+    fn the_wait_is_monotonic_in_the_frame_time() {
+        let mut last = 0;
+        for i in 0..=20 {
+            let ms = RES_UNDER_MS * i as f32 / 20.0;
+            let w = under_wait(ms);
+            assert!(w >= last, "wait went down as frames got slower at {ms}");
+            last = w;
+        }
+    }
+
     // ---------------------------------------------- adaptive resolution (G2)
 
     /// The two measured points from the Moto G85 5G / Adreno 619 screenshots:
@@ -1459,6 +1517,49 @@ mod tests {
             g.observe(8.3, Some(7.0), PX_LARGE, true);
         }
         assert_eq!(g.factor(), RES_MAX);
+    }
+
+    /// The phone's case, with an affine cost so there is a slope to price a
+    /// pixel with: 1 ms fixed GPU + 4 ms across native pixels, 5.15 ms of
+    /// non-GPU overhead. At the floor that is 7.15 ms/frame; at native 10.15 --
+    /// so native is affordable and the governor has to find it.
+    ///
+    /// Before, the deep-headroom band crawled 4 % every 150 frames while the
+    /// measured solve was wired only to the narrow band just under the target:
+    /// ~4100 frames (~29 s) of uninterrupted representative frames to undo one
+    /// excursion to the floor. Any UI animation resets the window, so on a phone
+    /// in use it never finished -- and detail, gated on `at_native()`, sat at
+    /// level 1 the whole time (`q gate not native` in 907 of 1049 frames).
+    #[test]
+    fn deep_headroom_solves_back_to_native_instead_of_crawling() {
+        const OVERHEAD: f32 = 5.15;
+        let costs = |px: u32| {
+            let gpu = 1.0 + 4.0 * px as f32 / PX_LARGE as f32;
+            (gpu + OVERHEAD, gpu)
+        };
+        let mut g = AdaptiveScale::new(true);
+        // Drive it to the floor first.
+        for _ in 0..4000 {
+            g.set_context(PX_LARGE, 100.0, 1.0);
+            g.observe(100.0, Some(95.0), PX_LARGE, true);
+        }
+        assert_eq!(g.factor(), RES_MIN);
+        let mut frames = 0;
+        for i in 1..=3000 {
+            let px = (PX_LARGE as f32 * g.factor() * g.factor()) as u32;
+            let (ms, gpu) = costs(px);
+            g.set_context(PX_LARGE, 100.0, 1.0);
+            g.observe(ms, Some(gpu), px, true);
+            frames = i;
+            if g.factor() >= RES_MAX - 1e-6 {
+                break;
+            }
+        }
+        assert_eq!(g.factor(), RES_MAX, "native is affordable and must be reached");
+        assert!(frames < 1200, "took {frames} frames; the crawl needed ~4100");
+        assert!(g.up_solves() > 0, "the solve must be the thing that got it there");
+        // And it stops at native rather than overshooting into a slow frame.
+        assert!(costs(PX_LARGE).0 < RES_TARGET_MS);
     }
 
     #[test]

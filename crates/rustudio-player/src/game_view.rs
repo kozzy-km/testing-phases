@@ -2527,6 +2527,14 @@ impl Game {
                 self.automatic_quality.observe_gated(ms, render_ms, !ui_only_frame);
             }
             self.adaptive_scale.observe(ms, render_ms, px, !ui_only_frame);
+            // The factor itself, so the next capture reads the resolution
+            // directly instead of inferring it from the render-target bytes.
+            // `q gate not native` says the gate is shut; this says by how much.
+            rustudio_core::bench::add(
+                "count: res scale pct",
+                (self.adaptive_scale.factor() * 100.0).round() as f64,
+                1,
+            );
         }
         let quality = self.quality_profile();
         // WireframeHandleAdornments (domains/world_misc.rs), rebuilt only when
