@@ -1464,3 +1464,57 @@ en "no medido" hasta entonces, igual que los timings.
    de los 267 MB. Lo que quede en `Unattributed` es el siguiente frente real.
 3. **`Play DataModels`** durante Play: si son ~200 MB, el pico de 1366 MB tiene
    dueño y B1–B3 puede atacarlo con una copia bajo demanda.
+
+## 15. El crash al llegar al nivel máximo (esta rama)
+
+Dos cierres idénticos en el moto g85, a los ~10-15 s de moverse por el Baseplate:
+
+```
+Location: crates/rustudio-render/src/quality.rs:465:14
+Message: index out of bounds: the len is 21 but the index is 21
+```
+
+### 15.1 Un off-by-one en el camino de éxito
+
+`Automatic` tiene 21 niveles y las tablas (`TARGET_MS`, `TARGET_MS_60`,
+`DRAW_DISTANCE`, `SPRITE_QUALITY`, `step_hill`) tienen **una fila por nivel**:
+índices 0..20. El código hace `row = level - 1`, así que en el nivel 21 `row` es
+20 y el umbral de subida leía `targets[row + 1]` = `targets[21]`.
+
+El guardia `self.level < MAX_LEVEL` **ya existía** — estaba dentro del `if`, y el
+índice se evaluaba antes, al calcular `up_threshold` en la línea anterior. Es
+decir: el gobernador moría exactamente cuando el dispositivo llegaba al **tope de
+calidad**.
+
+Ningún test ni ningún reporte lo vio porque nada llegaba al tope: el gobernador
+estaba clavado en nivel 1 por la rampa del margen profundo (§14). Arreglar la
+recuperación dejó que un teléfono sano subiera de verdad hasta 21, y el camino de
+éxito resultó tener un pánico esperando. **El bug no lo introdujo el arreglo: lo
+destapó.**
+
+### 15.2 El arreglo, y la clase de bug eliminada
+
+1. `up_threshold` sólo se calcula si `level < MAX_LEVEL`. En el techo vale 0.0 —
+   el centinela que falla seguro: un umbral inalcanzable niega la subida en vez
+   de subirla con una cota inventada. Los dos lectores ya estaban detrás del
+   guardia, y el orden de los contadores `q gate …` no cambia.
+2. `MAX_LEVEL` y el tamaño de las tablas eran **constantes independientes**. Ahora
+   `const LEVELS: usize = 21` dimensiona todas las tablas y `MAX_LEVEL` se deriva
+   de él, así que agregar un nivel a una tabla sin las otras ya no compila como
+   antes: falla el test de invariantes.
+
+Seis tests nuevos: observar 600 frames en el techo; un barrido de **los 21
+niveles**; el ascenso completo de 5 a 21 y 1000 frames más ahí (el replay lo pone
+en el nivel 21 en el frame **2350**, y el código viejo indexaba `targets[21]` 501
+veces después); el techo con la política de 60 fps, que tiene su propia tabla; la
+igualdad de longitudes; y la lectura de cada fila de `Profile` (distancia,
+presupuesto de partículas, MSAA, divisor de sombras, LOD, pasto, detalle) más los
+bordes del clamp.
+
+### 15.3 Lo que hay que mirar ahora
+
+Los niveles 14–21 son territorio nuevo en este teléfono: ahí se encienden SSAO
+(nivel 20+), nubes (>10), sol y profundidad de campo, y Android pasa a 2x MSAA
+(19+) con sombras a resolución completa. Ya tienen topes propios para móvil en
+`Profile::samples` y `shadow_tile_divisor`; no se tocaron. Si aparece otro cierre,
+el reporte dirá si es una de esas rutas y no el gobernador.

@@ -9,12 +9,16 @@ use rustudio_core::mech::{
     RES_UNDER_MS, RES_UP_AIM_MS, RES_UP_MAX_GAIN, RES_UP_SOLVE_FRAMES, RES_UP_STEP,
 };
 
-const MAX_LEVEL: u8 = 21;
+/// One row per quality level. Every table below is sized by this and
+/// `MAX_LEVEL` is derived from it, so a level cannot be added to one table and
+/// not to the others -- which is how `row + 1` came to read past the end.
+const LEVELS: usize = 21;
+const MAX_LEVEL: u8 = LEVELS as u8;
 const START_LEVEL: u8 = 5;
 const HISTORY: usize = 32;
 // The Windows stepped profile is 34 ms through level 13, then
 // ramps to the 19 ms endpoint at level 16.
-const TARGET_MS: [f32; 21] = [
+const TARGET_MS: [f32; LEVELS] = [
     34., 34., 34., 34., 34., 34., 34., 34., 34., 34., 34., 34., 34., 29., 24., 19., 19., 19., 19.,
     19., 19.,
 ];
@@ -23,7 +27,7 @@ const TARGET_MS: [f32; 21] = [
 /// (~29 fps), which is a deliberate trade on a desktop; on a phone it means
 /// `Automatic` is *satisfied* at 50 fps and may even step up. Here every level
 /// owes 16.7 ms, so the controller keeps trading detail until it gets there.
-const TARGET_MS_60: [f32; 21] = [1000.0 / 60.0; 21];
+const TARGET_MS_60: [f32; LEVELS] = [1000.0 / 60.0; LEVELS];
 
 /// Which frame times the automatic controller is aiming at.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -42,7 +46,7 @@ impl FrameTarget {
         if cfg!(target_os = "android") { Self::Smooth60 } else { Self::Studio }
     }
 
-    fn table(self) -> &'static [f32; 21] {
+    fn table(self) -> &'static [f32; LEVELS] {
         match self { Self::Studio => &TARGET_MS, Self::Smooth60 => &TARGET_MS_60 }
     }
 
@@ -61,11 +65,11 @@ impl FrameTarget {
     }
 }
 
-const DRAW_DISTANCE: [f32; 21] = [
+const DRAW_DISTANCE: [f32; LEVELS] = [
     500., 800., 1200., 1600., 1600., 1600., 1600., 1600., 1600., 1600., 1600., 1600., 2200., 3000.,
     4000., 6000., 10000., 100000., 100000., 100000., 100000.,
 ];
-const SPRITE_QUALITY: [u8; 21] = [
+const SPRITE_QUALITY: [u8; LEVELS] = [
     0, 0, 0, 0, 0, 0, 1, 2, 3, 3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17,
 ];
 
@@ -264,7 +268,7 @@ pub struct Automatic {
     over_budget: u8,
     backoff: u16,
     last_up: bool,
-    step_hill: [f32; 21],
+    step_hill: [f32; LEVELS],
 }
 
 /// Weak-GPU mode's first level: the lowest, with HBAO, sun and light
@@ -301,7 +305,7 @@ impl Automatic {
             over_budget: 0,
             backoff: 1,
             last_up: false,
-            step_hill: [1.0; 21],
+            step_hill: [1.0; LEVELS],
         }
     }
 
@@ -461,8 +465,18 @@ impl Automatic {
             self.step(false, false);
             return;
         }
-        let up_threshold =
-            (targets[row + 1] * 0.8 - self.step_hill[row + 1]).max(self.target.up_floor());
+        // One row per level, so at MAX_LEVEL there is no row *above*: indexing
+        // `row + 1` read 21 of 21 and panicked. It survived every test and every
+        // capture because the governor never reached the top until the
+        // deep-headroom recovery let it climb there -- the crash was on the
+        // success path. Both readers below sit behind `level < MAX_LEVEL`, so
+        // the value is never used at the ceiling; 0.0 is the sentinel that
+        // fails safe, refusing to climb rather than climbing on a wrong bound.
+        let up_threshold = if self.level < MAX_LEVEL {
+            (targets[row + 1] * 0.8 - self.step_hill[row + 1]).max(self.target.up_floor())
+        } else {
+            0.0
+        };
         if self.up_delay == 0
             && self.allow_up
             && self.step_gap == 0
@@ -1413,6 +1427,104 @@ mod tests {
             assert!(w >= last, "wait went down as frames got slower at {ms}");
             last = w;
         }
+    }
+
+    /// The tables and MAX_LEVEL were independent constants, which is how a
+    /// `row + 1` could walk off the end. They are tied together now; this pins
+    /// it so adding a level to one table without the others fails here.
+    #[test]
+    fn every_level_table_has_one_row_per_level() {
+        let n = usize::from(MAX_LEVEL);
+        assert_eq!(TARGET_MS.len(), n);
+        assert_eq!(TARGET_MS_60.len(), n);
+        assert_eq!(DRAW_DISTANCE.len(), n);
+        assert_eq!(SPRITE_QUALITY.len(), n);
+        assert_eq!(Automatic::default().step_hill.len(), n);
+    }
+
+    /// The high levels are newly reachable on a phone, so every profile row is
+    /// read here rather than only the two the controller tests visit.
+    #[test]
+    fn every_profile_level_reads_its_tables_safely() {
+        for level in 1..=MAX_LEVEL {
+            let p = Profile::at(level);
+            assert_eq!(p.level(), level);
+            assert!(p.distance() > 0.0, "level {level}");
+            let _ = p.particle_budget();
+            let _ = p.samples();
+            let _ = p.shadow_tile_divisor();
+            let _ = p.lod_radius_pixels(1080);
+            let _ = p.grass();
+            let _ = p.detail();
+        }
+        assert_eq!(Profile::at(0).level(), 1, "clamped below");
+        assert_eq!(Profile::at(u8::MAX).level(), MAX_LEVEL, "clamped above");
+    }
+
+    /// The crash on the phone (moto g85, Adreno 619): `index out of bounds: the
+    /// len is 21 but the index is 21` at the upshift threshold, twice, 10-15 s
+    /// into a Baseplate. `targets` has one row per level and `row = level - 1`,
+    /// so at MAX_LEVEL the row above does not exist. The `level < MAX_LEVEL`
+    /// guard was there all along -- but the index was evaluated before it.
+    ///
+    /// Nothing caught it because nothing reached the ceiling: the governor was
+    /// pinned at level 1 by the deep-headroom crawl. Fixing the recovery let a
+    /// healthy phone climb to 21, and the success path panicked.
+    #[test]
+    fn observing_at_the_maximum_level_does_not_panic() {
+        let mut automatic = Automatic::default();
+        automatic.level = MAX_LEVEL;
+        for _ in 0..600 {
+            automatic.observe(1.0, Some(1.0));
+        }
+        assert_eq!(automatic.level, MAX_LEVEL, "the ceiling holds");
+    }
+
+    /// Every level, not just the two the other tests visit: the off-by-one was
+    /// invisible at START_LEVEL and fatal one row past the last.
+    #[test]
+    fn every_level_is_safe_to_observe_at() {
+        for level in 1..=MAX_LEVEL {
+            let mut automatic = Automatic::default();
+            automatic.level = level;
+            for _ in 0..200 {
+                automatic.observe(1.0, Some(1.0));
+            }
+            assert!(
+                (1..=MAX_LEVEL).contains(&automatic.level),
+                "level {level} left the range: {}",
+                automatic.level
+            );
+        }
+    }
+
+    /// The whole climb the phone actually made, from the start level to the top
+    /// and then a while sitting there. This is the regression test for the
+    /// crash: it must reach MAX_LEVEL and keep running.
+    #[test]
+    fn a_fast_device_climbs_to_the_top_and_stays_there() {
+        let mut automatic = Automatic::default();
+        // 16 steps, each waiting out up_delay (150) and MIN_STEP_GAP.
+        for _ in 0..6000 {
+            automatic.observe(2.0, Some(2.0));
+        }
+        assert_eq!(automatic.level, MAX_LEVEL, "a 2 ms frame buys every level");
+        for _ in 0..1000 {
+            automatic.observe(2.0, Some(2.0));
+        }
+        assert_eq!(automatic.level, MAX_LEVEL);
+    }
+
+    /// The 60 fps policy has its own table and its own upshift floor; it walks
+    /// the same row arithmetic, so it needs the same ceiling.
+    #[test]
+    fn the_sixty_fps_target_is_safe_at_the_ceiling_too() {
+        let mut automatic = Automatic::with_target(FrameTarget::Smooth60);
+        automatic.level = MAX_LEVEL;
+        for _ in 0..400 {
+            automatic.observe(1.0, Some(1.0));
+        }
+        assert_eq!(automatic.level, MAX_LEVEL);
     }
 
     // ---------------------------------------------- adaptive resolution (G2)
