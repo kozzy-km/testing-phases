@@ -1290,3 +1290,88 @@ sobrestimaba en la mitad otra vez. Arreglado, con test.
   difieren.
 
 Ninguno de los dos pierde calidad: se saltea trabajo cuyo resultado nadie lee.
+
+---
+
+## 13. Lo que los tres reportes siguientes destaparon (esta rama)
+
+Después de #21 el usuario confirmó que el lag al cambiar de pestaña desapareció,
+y los logs lo prueban: **`target rebuilds` = 1** en los tres tests (Baseplate,
+Flat Place al entrar, Flat Place tras Play), con `r_target_rebuild` de 0.791 ms
+para esa única reconstrucción. Además `plugin_tick` pasó de 0.435 a **0.007
+ms/call** y `frame` de 7.842 a **5.858** (−25 %).
+
+Quedaron tres cosas.
+
+### 13.1 `Unattributed 0.0` era una mentira nueva
+
+En el Flat Place las filas sumaban **531.0 MB** contra un RSS de **290.7 MB**, y
+`saturating_sub` lo clampaba a 0 en vez de admitir que la resta estaba mal.
+**La memoria de GPU no es RSS del proceso**: un buffer Vulkan que retiene el
+driver no tiene por qué estar residente acá. #21 metió filas de GPU en un libro
+que resta contra RSS.
+
+Ahora cada pool está etiquetado `Cpu` o `Gpu`. Sólo los `Cpu` cuentan contra el
+RSS; la memoria de dispositivo tiene su propio total, en pantalla, en *Copy
+memory breakdown* y en el reporte completo. El resto ahora es honesto — y más
+grande, que es el punto: los 132.2 MB del Baseplate estaban inflados por filas de
+GPU, y del lado CPU (documento, instancias, VM) casi no hay instrumentación.
+
+### 13.2 Los 357 MB de terreno y pasto
+
+La evicción por distancia ya existía y sí sacaba los chunks lejanos del mapa —
+pero mandaba sus buffers a un pool de reciclado con tope de **32 entradas y
+ningún tope de bytes**. Los buffers de terreno son chicos y los de pasto son
+enormes, y comparten ese pool: 32 buffers de pasto reciclados quedaban
+asignados, en ningún mapa, sin que nada los dibujara.
+
+El presupuesto ahora es **un octavo del working set vivo** de terreno + pasto,
+con piso de 1 MB (un lugar chico sigue reciclando al editar con el pincel) y
+techo de 32 MB (uno enorme no puede volver a convertir el pool en fuga). La
+evicción es de mayor a menor: los buffers grandes de pasto se van antes que los
+chicos de terreno que una edición quiere de vuelta. Un buffer más grande que
+todo el presupuesto se descarta en vez de acumularse.
+
+Con los números del reporte (32 × 8 MB contra un working set de ~100 MB) eso
+conserva **8 MB en vez de 256 MB**.
+
+La fila única se partió en `Terrain (GPU)`, `Grass (GPU)` y `Recycled buffers
+(GPU)`, así el próximo reporte dice cuál de los tres era.
+
+### 13.3 La calidad clavada en el mínimo con 3× de margen
+
+`quality level 1.00` y `tier low` en los 2549 frames medidos, con frames de
+5.8 ms contra un objetivo de 16.667. El arranque es nivel 5: bajó a 1 y nunca
+volvió a subir.
+
+**Los dos governors del mismo archivo respondían lo contrario a la misma
+pregunta.** `AdaptiveScale` mantiene `gpu_times` y `cpu_times` separados y cae a
+0.0 — *no* limitado por GPU. `Automatic` hacía
+`render_times.push(render_ms.unwrap_or(ms))`, así que sin muestra de GPU
+`render_bound` era **incondicionalmente verdadero**.
+
+Y `wants_gpu()` desarma las queries de timestamp justamente cuando el frame es
+rápido, que es el estado normal de un teléfono sano. Entonces en el teléfono
+**todos** los frames parecían limitados por GPU, cualquier pico transitorio de
+CPU por encima del objetivo bajaba el nivel de detalle sin ninguna evidencia de
+GPU, y cada bajada multiplicaba la espera para volver a subir (`backoff` llega a
+10 ⇒ 1500 frames). Así es como un dispositivo que renderiza a 5.8 ms contra un
+presupuesto de 16.7 ms quedó clavado en nivel 1.
+
+`Automatic` usa ahora la misma regla de tres niveles que su hermano: span real
+de GPU, costo CPU medido de la escena, y si no, **nada**. `render_times` conserva
+el fallback al intervalo de frame para la pregunta de *subir*, donde es una cota
+superior segura. La espera de recuperación queda acotada en 600 frames.
+
+Cada puerta que puede frenar un paso se nombra ahora en el Dev Log (`q gate
+history`, `cooldown`, `variance`, `not native`, `up delay`, `step gap`,
+`threshold`, `chrome`, `settle`, más `q steps up` / `q steps down`), así el
+próximo reporte se lee como un diagnóstico y no como una inferencia.
+
+### 13.4 Qué mirar en el próximo reporte
+
+1. **`quality level`** debería subir por encima de 1, y `q steps up` contar las
+   subidas. Si sigue en 1, el contador `q gate …` dice exactamente qué lo frena.
+2. **`Recycled buffers (GPU)`** debería quedar en unos pocos MB, no en cientos.
+3. **`Unattributed`** va a ser **más grande** que antes, y es lo correcto: ahora
+   mide sólo el lado CPU. Ese es el siguiente frente (documento, instancias, VM).

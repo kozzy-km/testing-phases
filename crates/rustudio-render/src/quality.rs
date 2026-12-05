@@ -188,6 +188,13 @@ impl Default for History {
     }
 }
 
+/// One counter per frame naming what the detail controller did or what stopped
+/// it. `bench::add` costs one relaxed load when nobody is measuring, so this is
+/// free on a phone with the Dev Log closed.
+fn note_gate(name: &'static str) {
+    rustudio_core::bench::add(name, 1.0, 1);
+}
+
 impl History {
     fn push(&mut self, value: f32) {
         self.data[self.next] = value;
@@ -224,6 +231,15 @@ pub struct Automatic {
     times: History,
     averages: History,
     render_times: History,
+    /// Real GPU scene spans, kept apart from the frame interval. `render_times`
+    /// falls back to the frame interval, which is a safe *upper bound* for
+    /// asking "can the GPU afford the next level?" but is no evidence at all
+    /// for "was this frame the GPU's fault?".
+    gpu_times: History,
+    /// The scene's CPU cost, the second-choice evidence when the GPU was not
+    /// timed. Same three-tier rule as `AdaptiveScale`.
+    cpu_times: History,
+    cpu_ms: f32,
     up_delay: u16,
     down_delay: u16,
     over_budget: u8,
@@ -258,6 +274,9 @@ impl Automatic {
             times: History::default(),
             averages: History::default(),
             render_times: History::default(),
+            gpu_times: History::default(),
+            cpu_times: History::default(),
+            cpu_ms: 0.0,
             up_delay: 100,
             down_delay: 100,
             over_budget: 0,
@@ -287,7 +306,39 @@ impl Automatic {
         self.times = History::default();
         self.averages = History::default();
         self.render_times = History::default();
+        self.gpu_times = History::default();
+        self.cpu_times = History::default();
         self.over_budget = 0;
+    }
+
+    /// The scene's CPU cost for this frame: the evidence used when the GPU was
+    /// not timed. Mirrors [`AdaptiveScale::set_context`].
+    pub fn set_cpu_ms(&mut self, ms: f32) {
+        if ms.is_finite() && ms >= 0.0 {
+            self.cpu_ms = ms;
+        }
+    }
+
+    /// Whether this frame's cost is the GPU's doing.
+    ///
+    /// The same three-tier rule `AdaptiveScale` uses: a real GPU span first, the
+    /// scene's CPU cost second, and **nothing** third. `render_times` falls back
+    /// to the whole frame interval, so reading `render_bound` off it made the
+    /// answer unconditionally *true* whenever the queries were disarmed -- and
+    /// `wants_gpu()` disarms them on exactly the healthy phone where the frame
+    /// is fast. A transient CPU spike then walked the detail level down with no
+    /// GPU evidence whatsoever, and each downstep multiplied the delay before
+    /// it could climb back. That is how a phone rendering at 5.8 ms against a
+    /// 16.7 ms budget sat pinned at level 1.
+    fn render_bound(&self, average: f32) -> bool {
+        let render_mean = if self.gpu_times.count > 0 {
+            self.gpu_times.mean()
+        } else if self.cpu_times.count > 0 {
+            self.cpu_times.mean()
+        } else {
+            0.0
+        };
+        render_mean > average * 0.625
     }
 
     /// The viewport's entry point: like [`Self::observe`], but a frame that did
@@ -295,11 +346,13 @@ impl Automatic {
     /// the first frames after the motion stops are not evidence either.
     pub fn observe_gated(&mut self, ms: f32, render_ms: Option<f32>, representative: bool) {
         if !representative {
+            note_gate("count: q gate chrome");
             self.step_gap = self.step_gap.saturating_sub(1);
             self.hold(CHROME_SETTLE);
             return;
         }
         if self.hold_for > 0 {
+            note_gate("count: q gate settle");
             self.hold_for -= 1;
             self.step_gap = self.step_gap.saturating_sub(1);
             return;
@@ -327,11 +380,19 @@ impl Automatic {
             self.times = History::default();
             self.averages = History::default();
             self.render_times = History::default();
+            self.gpu_times = History::default();
+            self.cpu_times = History::default();
             self.over_budget = 0;
             return;
         }
         self.times.push(ms);
+        // Upper bound for the upshift question; the downshift gate below reads
+        // only real evidence.
         self.render_times.push(render_ms.unwrap_or(ms));
+        match render_ms {
+            Some(gpu) => self.gpu_times.push(gpu),
+            None => self.cpu_times.push(self.cpu_ms),
+        }
         self.up_delay = self.up_delay.saturating_sub(1);
         self.down_delay = self.down_delay.saturating_sub(1);
         self.step_gap = self.step_gap.saturating_sub(1);
@@ -341,7 +402,7 @@ impl Automatic {
         let row = usize::from(self.level - 1);
         let targets = self.target.table();
         let render_average = self.render_times.mean();
-        let render_bound = render_average > average * 0.625;
+        let render_bound = self.render_bound(average);
         if self.level > 1
             && self.allow_down
             && self.step_gap == 0
@@ -356,10 +417,18 @@ impl Automatic {
         } else {
             self.over_budget = 0;
         }
-        if self.times.count < HISTORY
-            || (self.down_delay != 0 && self.up_delay != 0)
-            || self.averages.variance() > 5.0
-        {
+        // Split so the Dev Log can name the one that blocked, instead of leaving
+        // "why is it stuck at level 1?" to inference.
+        if self.times.count < HISTORY {
+            note_gate("count: q gate history");
+            return;
+        }
+        if self.down_delay != 0 && self.up_delay != 0 {
+            note_gate("count: q gate cooldown");
+            return;
+        }
+        if self.averages.variance() > 5.0 {
+            note_gate("count: q gate variance");
             return;
         }
         if self.down_delay == 0
@@ -369,16 +438,37 @@ impl Automatic {
             && average > targets[row] + 2.0
             && render_bound
         {
+            note_gate("count: q steps down");
             self.step(false, false);
-        } else if self.up_delay == 0
+            return;
+        }
+        let up_threshold =
+            (targets[row + 1] * 0.8 - self.step_hill[row + 1]).max(self.target.up_floor());
+        if self.up_delay == 0
             && self.allow_up
             && self.step_gap == 0
             && self.level < MAX_LEVEL
-            && render_average
-                < (targets[row + 1] * 0.8 - self.step_hill[row + 1]).max(self.target.up_floor())
+            && render_average < up_threshold
         {
+            note_gate("count: q steps up");
             self.step(true, false);
+            return;
         }
+        // Nothing moved. Record which condition said no, in the order they are
+        // checked, so the next capture reads as a diagnosis.
+        note_gate(if !self.allow_up {
+            "count: q gate not native"
+        } else if self.up_delay != 0 {
+            "count: q gate up delay"
+        } else if self.step_gap != 0 {
+            "count: q gate step gap"
+        } else if self.level >= MAX_LEVEL {
+            "count: q at max level"
+        } else if render_average >= up_threshold {
+            "count: q gate threshold"
+        } else {
+            "count: q gate other"
+        });
     }
 
     fn step(&mut self, up: bool, fast: bool) {
@@ -394,10 +484,15 @@ impl Automatic {
         self.times = History::default();
         self.averages = History::default();
         self.render_times = History::default();
+        self.gpu_times = History::default();
+        self.cpu_times = History::default();
         self.over_budget = 0;
         self.down_delay = 100;
         self.step_gap = MIN_STEP_GAP;
-        self.up_delay = if up { 150 } else { 150 * self.backoff };
+        // A ratcheted device has to be able to climb back in seconds, not
+        // minutes: backoff reaches 10, which was 1500 frames (25 s at 60 fps)
+        // of refusing to recover after a single downstep.
+        self.up_delay = if up { 150 } else { 150 * self.backoff.min(4) };
         if self.level > 1 {
             if up == self.last_up || self.backoff >= 10 {
                 self.backoff = self.backoff.saturating_sub(1).max(1);
@@ -1027,7 +1122,8 @@ mod tests {
     fn fast_backoff_and_slow_recovery() {
         let mut automatic = Automatic::default();
         for _ in 0..5 {
-            automatic.observe(80.0, None);
+            // Real GPU evidence: a downstep has to be the GPU's doing.
+            automatic.observe(80.0, Some(80.0));
         }
         assert_eq!(automatic.level, START_LEVEL - 1);
         for _ in 0..149 {
@@ -1119,7 +1215,7 @@ mod tests {
         // 28 ms and 35.5 ms must never step up or down.
         for i in 0..400 {
             let ms = if i % 2 == 0 { 28.0 } else { 35.5 };
-            automatic.observe(ms, None);
+            automatic.observe(ms, Some(ms));
         }
         assert_eq!(automatic.level, START_LEVEL);
     }
@@ -1129,15 +1225,15 @@ mod tests {
         let mut automatic = Automatic::default();
         // Trigger a normal downshift after the initial 100-frame down_delay.
         for _ in 0..100 {
-            automatic.observe(45.0, None);
+            automatic.observe(45.0, Some(45.0));
         }
         assert_eq!(automatic.level, START_LEVEL - 1);
         // Immediately continuing at 45 ms must wait the full 100-frame down_delay.
         for _ in 0..99 {
-            automatic.observe(45.0, None);
+            automatic.observe(45.0, Some(45.0));
         }
         assert_eq!(automatic.level, START_LEVEL - 1);
-        automatic.observe(45.0, None);
+        automatic.observe(45.0, Some(45.0));
         assert_eq!(automatic.level, START_LEVEL - 2);
     }
 
@@ -1155,7 +1251,7 @@ mod tests {
 
         // Immediately push over budget to step back down after down_delay (100 frames).
         for _ in 0..100 {
-            automatic.observe(45.0, None);
+            automatic.observe(45.0, Some(45.0));
         }
         assert_eq!(automatic.level, START_LEVEL);
         assert!(automatic.backoff > initial_backoff);
@@ -1169,9 +1265,96 @@ mod tests {
         .max(17.5);
         // Feed frames just above the tightened threshold (but below the un-penalized threshold).
         for _ in 0..200 {
-            automatic.observe(tightened_threshold + 0.3, None);
+            automatic.observe(tightened_threshold + 0.3, Some(tightened_threshold + 0.3));
         }
         assert_eq!(automatic.level, START_LEVEL);
+    }
+
+    /// The phone bug: a healthy device renders at 5.8 ms against a 16.7 ms
+    /// budget, so `wants_gpu()` disarms the timestamp queries -- and the detail
+    /// controller read the missing sample as "the GPU did it", letting any CPU
+    /// spike walk the level down with no GPU evidence at all.
+    #[test]
+    fn a_slow_frame_with_no_gpu_evidence_does_not_lower_quality() {
+        let mut automatic = Automatic::default();
+        for _ in 0..400 {
+            automatic.observe(50.0, None);
+        }
+        assert_eq!(automatic.level, START_LEVEL, "no evidence is not the GPU's fault");
+    }
+
+    #[test]
+    fn the_two_governors_answer_missing_evidence_the_same_way() {
+        // AdaptiveScale has always fallen back to 0.0 (not render-bound). The
+        // detail controller used to fall back to the frame interval, which made
+        // the answer unconditionally true. Same question, same answer now.
+        let mut automatic = Automatic::default();
+        for _ in 0..40 {
+            automatic.observe(30.0, None);
+        }
+        assert!(!automatic.render_bound(30.0));
+        let mut g = AdaptiveScale::new(true);
+        for _ in 0..40 {
+            g.observe(30.0, None, PX_LARGE, true);
+        }
+        // Neither has GPU evidence, so neither may blame the GPU: detail holds
+        // its level and resolution holds native.
+        assert!(!automatic.render_bound(30.0));
+        assert_eq!(automatic.level, START_LEVEL);
+        assert!(g.at_native(), "resolution did not move either");
+    }
+
+    #[test]
+    fn the_cpu_scene_cost_is_the_second_choice_evidence() {
+        let mut automatic = Automatic::default();
+        automatic.set_cpu_ms(45.0);
+        for _ in 0..100 {
+            automatic.observe(50.0, None);
+        }
+        assert_eq!(automatic.level, START_LEVEL - 1, "a measured 45 ms scene is evidence");
+    }
+
+    #[test]
+    fn a_real_gpu_span_outranks_the_cpu_cost() {
+        let mut automatic = Automatic::default();
+        automatic.set_cpu_ms(45.0);
+        for _ in 0..100 {
+            // The GPU says 6 ms: the frame is not the scene's fault, so the
+            // level must not fall (it may climb -- 6 ms has room).
+            automatic.observe(50.0, Some(6.0));
+        }
+        assert!(automatic.level >= START_LEVEL, "level {}", automatic.level);
+    }
+
+    #[test]
+    fn a_fast_viewport_climbs_back_off_the_lowest_level() {
+        let mut automatic = Automatic::default();
+        automatic.level = 1;
+        for _ in 0..200 {
+            automatic.observe(6.0, Some(5.0));
+        }
+        assert!(automatic.level > 1, "5.8 ms against a 16.7 ms budget must climb");
+    }
+
+    #[test]
+    fn the_recovery_delay_is_bounded() {
+        let mut automatic = Automatic::default();
+        automatic.backoff = 10;
+        automatic.step(false, false);
+        // 150 * 10 was 1500 frames -- 25 s at 60 fps of refusing to recover.
+        assert!(automatic.up_delay <= 600, "up_delay {}", automatic.up_delay);
+    }
+
+    #[test]
+    fn hold_clears_the_evidence_histories_too() {
+        let mut automatic = Automatic::default();
+        for _ in 0..40 {
+            automatic.observe(50.0, Some(48.0));
+        }
+        assert!(automatic.gpu_times.count > 0);
+        automatic.hold(CHROME_SETTLE);
+        assert_eq!(automatic.gpu_times.count, 0);
+        assert_eq!(automatic.cpu_times.count, 0);
     }
 
     // ---------------------------------------------- adaptive resolution (G2)

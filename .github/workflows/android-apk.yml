@@ -217,6 +217,41 @@ jobs:
             exit 1
           fi
 
+      # The terrain/grass recycle pool was capped at 32 entries with no byte
+      # limit, so evicted grass buffers piled up: 357.0 MB on a Flat Place.
+      - name: Terrain buffer pool budget unit tests
+        env:
+          CARGO_PROFILE_TEST_DEBUG: 0
+          CARGO_INCREMENTAL: 0
+        run: |
+          set -o pipefail
+          if ! cargo test --locked -p rustudio-render --lib terrain_pool_tests 2>&1 | tee /tmp/render-terrainpool.log; then
+            python3 tools/ci/annotate-errors.py /tmp/render-terrainpool.log
+            exit 1
+          fi
+          if grep -qE 'test result: ok\. 0 passed' /tmp/render-terrainpool.log; then
+            echo "::error::the terrain_pool filter matched no tests (module renamed?)"
+            exit 1
+          fi
+
+      # GPU memory is not process RSS: subtracting one from the other clamped
+      # "Unattributed" to 0.0 on a capture whose rows summed to 531 MB against
+      # a 290.7 MB RSS.
+      - name: Memory ledger unit tests
+        env:
+          CARGO_PROFILE_TEST_DEBUG: 0
+          CARGO_INCREMENTAL: 0
+        run: |
+          set -o pipefail
+          if ! cargo test --locked -p rustudio-core --lib ledger_tests 2>&1 | tee /tmp/core-ledgers.log; then
+            python3 tools/ci/annotate-errors.py /tmp/core-ledgers.log
+            exit 1
+          fi
+          if grep -qE 'test result: ok\. 0 passed' /tmp/core-ledgers.log; then
+            echo "::error::the ledger_tests filter matched no tests (module renamed?)"
+            exit 1
+          fi
+
       # gpu_timing_end_frame polled the GPU and scanned the ring even on frames
       # that recorded no timestamps -- every frame of a chrome animation.
       - name: GPU timing idle skip unit tests

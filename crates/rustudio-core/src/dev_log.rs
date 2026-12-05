@@ -234,22 +234,40 @@ pub fn text_bytes() -> usize {
 
 /// A named allocation the app can account for. The order here is the order the
 /// breakdown shows, biggest-picture first.
-pub const MEM_KEYS: &[(&str, &str)] = &[
-    ("Font atlas (CPU)", "The glyph atlas image kept in RAM by epaint."),
-    ("Font atlas (GPU)", "The same atlas as a GPU texture."),
-    ("Atlas prewarm pool", "GPU textures made ahead of an atlas doubling, not yet used."),
-    ("3D render targets", "Scene colour, depth, MSAA and post-FX textures at the current scale."),
-    ("Panel snapshots", "Retained paint of inactive docked panels (Explorer / Properties / Output)."),
-    ("Texture pixels (loose)", "Decoded image pixels held in RAM before upload, capped by the texture cache."),
-    ("Meshes", "GPU vertex + index slabs holding every loaded mesh."),
-    ("Part textures (GPU)", "Uploaded part textures with their mip chains, SurfaceAppearance maps and emissive masks."),
-    ("Material arrays (GPU)", "Studio's material albedo, surface and emission arrays, every layer and mip."),
-    ("Material packs (CPU)", "Material packs' retained colour previews and shader constants in RAM."),
-    ("Terrain & grass (GPU)", "Terrain and decoration-grass vertex buffers, including the recycled pool."),
-    ("Instances (GPU)", "Per-frame and static instance buffers."),
-    ("Luau heaps", "Play VM heaps (server + client); 0 while not playing."),
-    ("Output log", "The Output panel's retained lines."),
-    ("Dev Log buffer", "This console's own capped text."),
+/// Which ledger a pool belongs to.
+///
+/// GPU memory is not process RSS. A Vulkan buffer or texture the driver holds
+/// need not be resident in this process at all, so subtracting GPU bytes from
+/// RSS is arithmetic on two different quantities. Doing it anyway produced
+/// "Unattributed 0.0 MB" on a capture whose rows summed to 531.0 MB against a
+/// 290.7 MB RSS -- the remainder clamped to zero instead of admitting the
+/// subtraction was wrong.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MemKind {
+    /// Resident in this process: counts against RSS.
+    Cpu,
+    /// Device memory: its own total, never subtracted from RSS.
+    Gpu,
+}
+
+pub const MEM_KEYS: &[(&str, &str, MemKind)] = &[
+    ("Font atlas (CPU)", "The glyph atlas image kept in RAM by epaint.", MemKind::Cpu),
+    ("Font atlas (GPU)", "The same atlas as a GPU texture.", MemKind::Gpu),
+    ("Atlas prewarm pool", "GPU textures made ahead of an atlas doubling, not yet used.", MemKind::Gpu),
+    ("3D render targets", "Scene colour, depth, MSAA and post-FX textures at the current scale.", MemKind::Gpu),
+    ("Panel snapshots", "Retained paint of inactive docked panels (Explorer / Properties / Output).", MemKind::Cpu),
+    ("Texture pixels (loose)", "Decoded image pixels held in RAM before upload, capped by the texture cache.", MemKind::Cpu),
+    ("Meshes", "GPU vertex + index slabs holding every loaded mesh.", MemKind::Gpu),
+    ("Part textures (GPU)", "Uploaded part textures with their mip chains, SurfaceAppearance maps and emissive masks.", MemKind::Gpu),
+    ("Material arrays (GPU)", "Studio's material albedo, surface and emission arrays, every layer and mip.", MemKind::Gpu),
+    ("Material packs (CPU)", "Material packs' retained colour previews and shader constants in RAM.", MemKind::Cpu),
+    ("Terrain (GPU)", "Terrain surface vertex buffers in the chunk map.", MemKind::Gpu),
+    ("Grass (GPU)", "Decoration-grass vertex buffers in the chunk map.", MemKind::Gpu),
+    ("Recycled buffers (GPU)", "Buffers held for reuse on brush edits: allocated, in no map, drawn by nothing.", MemKind::Gpu),
+    ("Instances (GPU)", "Per-frame and static instance buffers.", MemKind::Gpu),
+    ("Luau heaps", "Play VM heaps (server + client); 0 while not playing.", MemKind::Cpu),
+    ("Output log", "The Output panel's retained lines.", MemKind::Cpu),
+    ("Dev Log buffer", "This console's own capped text.", MemKind::Cpu),
 ];
 
 static MEM: Mutex<Vec<(&'static str, u64)>> = Mutex::new(Vec::new());
@@ -271,39 +289,67 @@ pub struct MemRow {
     pub name: String,
     pub note: String,
     pub bytes: u64,
+    /// Which ledger this row belongs to (see [`MemKind`]).
+    pub kind: MemKind,
     /// False when no subsystem has reported this pool yet. H1's lesson: a
     /// figure the app cannot measure must not be printed as if it could, so
     /// these rows read "not measured" rather than a confident 0.0 MB.
     pub reported: bool,
 }
 
-/// The breakdown in display order, plus the resident size and the part no
-/// subsystem has accounted for. The remainder is shown on purpose: it is the
-/// honest answer to "where did the rest go".
+/// The breakdown in display order, the resident size, and the part of **RSS**
+/// no subsystem has accounted for.
+///
+/// Only [`MemKind::Cpu`] rows are subtracted from RSS. GPU rows are reported in
+/// their own total ([`gpu_attributed_bytes`]) because device memory is a
+/// different quantity; mixing them is what made the remainder clamp to zero.
+/// The remainder is shown on purpose: it is the honest answer to "where did the
+/// rest of the process go".
 pub fn mem_rows() -> (Vec<MemRow>, u64, u64) {
     let reported = MEM.lock().map(|m| m.clone()).unwrap_or_default();
     let mut rows = Vec::new();
-    let mut attributed = 0u64;
-    for (key, note) in MEM_KEYS {
+    let mut cpu = 0u64;
+    for (key, note, kind) in MEM_KEYS {
         let found = reported.iter().find(|(k, _)| k == key);
         let bytes = found.map(|(_, b)| *b).unwrap_or(0);
-        attributed += bytes;
+        if *kind == MemKind::Cpu {
+            cpu += bytes;
+        }
         rows.push(MemRow {
             name: (*key).to_string(),
             note: (*note).to_string(),
             bytes,
+            kind: *kind,
             reported: found.is_some(),
         });
     }
     for (key, bytes) in &reported {
-        if MEM_KEYS.iter().any(|(k, _)| k == key) {
+        if MEM_KEYS.iter().any(|(k, _, _)| k == key) {
             continue;
         }
-        attributed += bytes;
-        rows.push(MemRow { name: (*key).to_string(), note: String::new(), bytes: *bytes, reported: true });
+        // An unlisted pool is a subsystem's own report; those are RAM. A new
+        // GPU pool has to be added to MEM_KEYS to be counted as device memory.
+        cpu += bytes;
+        rows.push(MemRow {
+            name: (*key).to_string(),
+            note: String::new(),
+            bytes: *bytes,
+            kind: MemKind::Cpu,
+            reported: true,
+        });
     }
     let rss = crate::platform::resident_bytes().unwrap_or(0);
-    (rows, rss, rss.saturating_sub(attributed))
+    (rows, rss, rss.saturating_sub(cpu))
+}
+
+/// Bytes attributed to pools resident in this process.
+pub fn cpu_attributed_bytes() -> u64 {
+    mem_rows().0.iter().filter(|r| r.kind == MemKind::Cpu).map(|r| r.bytes).sum()
+}
+
+/// Bytes attributed to device memory. Its own total, not part of RSS.
+pub fn gpu_attributed_bytes() -> u64 {
+    mem_rows().0.iter().filter(|r| r.kind == MemKind::Gpu).map(|r| r.bytes).sum()
 }
 
 /// Bytes reported for one key, 0 if nothing has reported it yet.
@@ -362,11 +408,20 @@ pub fn report_text() -> String {
     out.push_str("\n-- Memory --\n");
     let (rows, rss, rest) = mem_rows();
     out.push_str(&format!("Resident (RSS): {}\n", fmt_bytes(rss)));
-    for r in &rows {
+    out.push_str("-- in this process (counts against RSS) --\n");
+    for r in rows.iter().filter(|r| r.kind == MemKind::Cpu) {
         let figure = if r.reported { fmt_bytes(r.bytes) } else { "not measured".to_string() };
-        out.push_str(&format!("{:<22} {:>12}\n", r.name, figure));
+        out.push_str(&format!("{:<26} {:>12}\n", r.name, figure));
     }
-    out.push_str(&format!("{:<22} {:>10}\n", "Unattributed", fmt_bytes(rest)));
+    out.push_str(&format!("{:<26} {:>10}\n", "Unattributed", fmt_bytes(rest)));
+    // Device memory is a separate quantity: a Vulkan allocation need not be
+    // resident here, so it is totalled on its own and never subtracted from RSS.
+    out.push_str("-- GPU / device memory (not part of RSS) --\n");
+    for r in rows.iter().filter(|r| r.kind == MemKind::Gpu) {
+        let figure = if r.reported { fmt_bytes(r.bytes) } else { "not measured".to_string() };
+        out.push_str(&format!("{:<26} {:>12}\n", r.name, figure));
+    }
+    out.push_str(&format!("{:<26} {:>10}\n", "GPU total", fmt_bytes(gpu_attributed_bytes())));
     out.push_str("\n-- Timings (cumulative ms; only while the Dev Log page is open) --\n");
     let (timings, counters) = crate::bench::split_totals();
     for (name, ms, calls) in &timings {
@@ -404,7 +459,7 @@ mod tests {
     /// keeps cargo's parallel test threads from interleaving.
     static TEST_LOCK: Mutex<()> = Mutex::new(());
 
-    fn reset() -> std::sync::MutexGuard<'static, ()> {
+    pub(super) fn reset() -> std::sync::MutexGuard<'static, ()> {
         let guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         clear();
         set_paused(false);
@@ -474,8 +529,8 @@ mod tests {
         let atlas = rows.iter().find(|r| r.name == "Font atlas (CPU)").unwrap();
         assert_eq!(atlas.bytes, 32 * 1024 * 1024);
         // RSS is whatever this test process uses; the remainder must never
-        // underflow, and attribution must never exceed it in the report.
-        assert_eq!(rest, rss.saturating_sub(attributed_bytes()));
+        // underflow, and only CPU rows may be subtracted from it.
+        assert_eq!(rest, rss.saturating_sub(cpu_attributed_bytes()));
         set_bytes("Font atlas (CPU)", 0);
     }
 
@@ -523,5 +578,87 @@ mod tests {
         assert_eq!(fmt_bytes(1024 * 1024), "1.0 MB");
         assert_eq!(fmt_bytes(192 * 1024 * 1024), "192.0 MB");
         assert_eq!(fmt_bytes(2 * 1024 * 1024 * 1024), "2.00 GB");
+    }
+}
+
+/// GPU memory is not process RSS. Subtracting one from the other produced
+/// "Unattributed 0.0 MB" on a capture whose rows summed to 531.0 MB against a
+/// 290.7 MB RSS.
+#[cfg(test)]
+mod ledger_tests {
+    use super::*;
+    // The same lock the other dev_log tests hold: these registries are
+    // process-global, so a second lock would let the two modules interleave.
+    use super::tests::reset;
+
+    #[test]
+    fn a_gpu_pool_does_not_shrink_the_rss_remainder() {
+        let _g = reset();
+        // Compare the attributed CPU total, not two absolute remainders: RSS is
+        // read live on every `mem_rows()` call, so two calls apart it has moved
+        // on its own and the comparison would be about that, not about the rule.
+        let before = cpu_attributed_bytes();
+        // 512 MB of device memory on a process whose RSS is far smaller.
+        set_bytes("Grass (GPU)", 512 * 1024 * 1024);
+        assert_eq!(cpu_attributed_bytes(), before, "device memory is not resident here");
+        assert!(gpu_attributed_bytes() >= 512 * 1024 * 1024);
+        // And within a single reading, the remainder is RSS minus CPU only.
+        let (_, rss, rest) = mem_rows();
+        assert_eq!(rest, rss.saturating_sub(before));
+        set_bytes("Grass (GPU)", 0);
+    }
+
+    #[test]
+    fn a_cpu_pool_does_shrink_it() {
+        let _g = reset();
+        let before = cpu_attributed_bytes();
+        set_bytes("Output log", 8 * 1024 * 1024);
+        let cpu = cpu_attributed_bytes();
+        assert_eq!(cpu, before + 8 * 1024 * 1024);
+        let (_, rss, rest) = mem_rows();
+        assert_eq!(rest, rss.saturating_sub(cpu));
+        set_bytes("Output log", 0);
+    }
+
+    #[test]
+    fn the_phone_capture_no_longer_clamps_to_zero() {
+        let _g = reset();
+        // The Flat Place capture: 357 MB of grass plus the rest of the GPU
+        // pools, against a 290.7 MB RSS.
+        set_bytes("Grass (GPU)", 357 * 1024 * 1024);
+        set_bytes("Material arrays (GPU)", 53 * 1024 * 1024);
+        set_bytes("Font atlas (GPU)", 32 * 1024 * 1024);
+        set_bytes("Atlas prewarm pool", 43 * 1024 * 1024);
+        set_bytes("Font atlas (CPU)", 32 * 1024 * 1024);
+        let (_, rss, rest) = mem_rows();
+        assert!(gpu_attributed_bytes() > rss, "the GPU total exceeds RSS, legitimately");
+        // The remainder is RSS minus the 32 MB CPU atlas only -- not zero.
+        assert_eq!(rest, rss.saturating_sub(32 * 1024 * 1024));
+        for k in ["Grass (GPU)", "Material arrays (GPU)", "Font atlas (GPU)", "Atlas prewarm pool", "Font atlas (CPU)"] {
+            set_bytes(k, 0);
+        }
+    }
+
+    #[test]
+    fn every_known_pool_is_tagged_and_the_report_splits_them() {
+        let _g = reset();
+        let (rows, _, _) = mem_rows();
+        assert_eq!(rows.iter().filter(|r| r.kind == MemKind::Gpu).count(), 10);
+        assert!(rows.iter().any(|r| r.name == "Font atlas (CPU)" && r.kind == MemKind::Cpu));
+        assert!(rows.iter().any(|r| r.name == "Font atlas (GPU)" && r.kind == MemKind::Gpu));
+        let text = report_text();
+        assert!(text.contains("in this process (counts against RSS)"));
+        assert!(text.contains("GPU / device memory (not part of RSS)"));
+        assert!(text.contains("GPU total"));
+    }
+
+    #[test]
+    fn an_unlisted_pool_is_counted_as_ram() {
+        let _g = reset();
+        set_bytes("Some new pool", 4096);
+        let (rows, _, _) = mem_rows();
+        let r = rows.iter().find(|r| r.name == "Some new pool").unwrap();
+        assert_eq!(r.kind, MemKind::Cpu);
+        set_bytes("Some new pool", 0);
     }
 }

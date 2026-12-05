@@ -1609,11 +1609,64 @@ impl TerrainChunk {
 }
 
 const TERRAIN_BUF_POOL_MAX: usize = 32;
+/// The recycle pool's share of the live working set. The pool exists to spare
+/// `wgpu::Buffer` churn on brush edits, so it needs to cover a few chunk
+/// rebuilds -- not to hoard every chunk the camera ever passed.
+const TERRAIN_POOL_SHARE: u64 = 8;
+/// Floor so a small place still recycles, ceiling so a huge one cannot turn the
+/// pool into the leak it was.
+const TERRAIN_POOL_MIN: u64 = 1 << 20;
+const TERRAIN_POOL_MAX: u64 = 32 << 20;
 
-fn recycle_terrain_buf(pool: &mut Vec<(wgpu::Buffer, u64)>, vbuf: wgpu::Buffer, capacity: u64) {
-    if pool.len() < TERRAIN_BUF_POOL_MAX {
-        pool.push((vbuf, capacity));
+/// Bytes the recycle pool may hold, from the live terrain + grass working set.
+///
+/// The cap used to be 32 *entries* with no byte limit, and terrain (small
+/// buffers) shares the pool with decoration grass (enormous ones). Distance
+/// eviction did remove far chunks from the map -- and handed their buffers
+/// here, where they stayed. 32 recycled grass buffers is how a Flat Place came
+/// to report 357.0 MB of terrain and grass.
+fn terrain_pool_budget(live_bytes: u64) -> u64 {
+    (live_bytes / TERRAIN_POOL_SHARE).clamp(TERRAIN_POOL_MIN, TERRAIN_POOL_MAX)
+}
+
+/// Keep a buffer for reuse, largest-first eviction once over budget. A buffer
+/// bigger than the whole budget is dropped rather than hoarded: it is exactly
+/// the grass-sized case that caused the leak.
+fn recycle_terrain_buf(
+    pool: &mut Vec<(wgpu::Buffer, u64)>,
+    vbuf: wgpu::Buffer,
+    capacity: u64,
+    budget: u64,
+) {
+    if capacity > budget || pool.len() >= TERRAIN_BUF_POOL_MAX {
+        return;
     }
+    pool.push((vbuf, capacity));
+    let caps: Vec<u64> = pool.iter().map(|(_, c)| *c).collect();
+    let mut drop = evict_over_budget(&caps, budget);
+    // Descending, so removing one does not shift the indices still to come.
+    drop.sort_unstable_by(|a, b| b.cmp(a));
+    for i in drop {
+        pool.remove(i);
+    }
+}
+
+/// Which entries to evict, largest first, until the kept total fits `budget`.
+/// Pure so the policy is testable without a device: the big grass buffers go
+/// before the small terrain ones a brush edit actually wants back.
+fn evict_over_budget(capacities: &[u64], budget: u64) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..capacities.len()).collect();
+    order.sort_by_key(|&i| std::cmp::Reverse(capacities[i]));
+    let mut total: u64 = capacities.iter().sum();
+    let mut drop = Vec::new();
+    for i in order {
+        if total <= budget {
+            break;
+        }
+        total = total.saturating_sub(capacities[i]);
+        drop.push(i);
+    }
+    drop
 }
 
 fn acquire_terrain_buf(
@@ -1655,10 +1708,11 @@ fn upsert_terrain_chunk(
     verts: &[rustudio_core::terrain::TerrainVertex],
     label: &str,
     compute_wind_pad: bool,
+    pool_budget: u64,
 ) -> bool {
     if verts.is_empty() {
         if let Some(old) = map.remove(&key) {
-            recycle_terrain_buf(pool, old.vbuf, old.capacity);
+            recycle_terrain_buf(pool, old.vbuf, old.capacity, pool_budget);
             return true;
         }
         return false;
@@ -1691,7 +1745,7 @@ fn upsert_terrain_chunk(
             let (new_buf, new_cap) = acquire_terrain_buf(device, queue, pool, bytes, label);
             let old_buf = std::mem::replace(&mut chunk.vbuf, new_buf);
             let old_cap = std::mem::replace(&mut chunk.capacity, new_cap);
-            recycle_terrain_buf(pool, old_buf, old_cap);
+            recycle_terrain_buf(pool, old_buf, old_cap, pool_budget);
         }
         chunk.grass_ranges.clear();
         if want_diag {
@@ -5669,6 +5723,10 @@ impl Renderer {
         verts: &[rustudio_core::terrain::TerrainVertex],
     ) {
         // (the sun's cascades and the lights' shadow maps hold the terrain)
+        // Hoisted: `&mut self.terrain_*` is already outstanding when the
+        // arguments are evaluated, so `self.terrain_pool_budget()` cannot
+        // take `&self` there.
+        let pool_budget = self.terrain_pool_budget();
         if upsert_terrain_chunk(
             device,
             &self.queue,
@@ -5678,6 +5736,7 @@ impl Renderer {
             verts,
             "terrain chunk",
             false,
+            pool_budget,
         ) {
             self.static_gen += 1;
             self.caster_gen += 1;
@@ -5701,6 +5760,10 @@ impl Renderer {
         key: [i32; 3],
         verts: &[rustudio_core::terrain::TerrainVertex],
     ) {
+        // Hoisted: `&mut self.terrain_*` is already outstanding when the
+        // arguments are evaluated, so `self.terrain_pool_budget()` cannot
+        // take `&self` there.
+        let pool_budget = self.terrain_pool_budget();
         if upsert_terrain_chunk(
             device,
             &self.queue,
@@ -5710,6 +5773,7 @@ impl Renderer {
             verts,
             "terrain grass",
             true,
+            pool_budget,
         ) {
             self.static_gen += 1;
             self.caster_gen += 1;
@@ -6263,13 +6327,26 @@ impl Renderer {
         self.materials.cpu_bytes()
     }
 
-    /// GPU bytes of the terrain and decoration-grass vertex buffers, including
-    /// the recycled ones held for brush edits.
-    pub fn terrain_bytes(&self) -> u64 {
-        let chunks = self.terrain_chunks.values().map(|c| c.capacity).sum::<u64>();
-        let grass = self.terrain_grass.values().map(|c| c.capacity).sum::<u64>();
-        let pooled = self.terrain_buf_pool.iter().map(|(_, b)| *b).sum::<u64>();
-        chunks + grass + pooled
+    /// GPU bytes of the terrain surface vertex buffers actually in the map.
+    pub fn terrain_chunk_bytes(&self) -> u64 {
+        self.terrain_chunks.values().map(|c| c.capacity).sum()
+    }
+
+    /// GPU bytes of the decoration-grass vertex buffers actually in the map.
+    pub fn grass_bytes(&self) -> u64 {
+        self.terrain_grass.values().map(|c| c.capacity).sum()
+    }
+
+    /// GPU bytes held by the recycle pool: allocated, in no map, drawn by
+    /// nothing. Split out from the two above because this is the part that was
+    /// growing without bound.
+    pub fn recycled_buffer_bytes(&self) -> u64 {
+        self.terrain_buf_pool.iter().map(|(_, b)| *b).sum()
+    }
+
+    /// The pool's byte budget for the current working set.
+    fn terrain_pool_budget(&self) -> u64 {
+        terrain_pool_budget(self.terrain_chunk_bytes() + self.grass_bytes())
     }
 
     /// GPU bytes of the per-frame and static instance buffers.
@@ -10954,5 +11031,78 @@ mod gpu_pool_bytes_tests {
         let mask = texture_bytes(wgpu::TextureFormat::Rgba8Unorm, [256, 256], 1, 1);
         assert_eq!(colour, surface);
         assert_eq!(colour + surface + mask, 2 * colour + 256 * 256 * 4);
+    }
+}
+
+/// The recycle pool's budget. It was capped at 32 *entries* with no byte limit,
+/// and terrain (small buffers) shares it with decoration grass (enormous ones),
+/// so distance eviction moved far chunks' buffers into the pool and left them
+/// there -- 357.0 MB on a Flat Place.
+#[cfg(test)]
+mod terrain_pool_tests {
+    use super::{
+        evict_over_budget, terrain_pool_budget, TERRAIN_POOL_MAX, TERRAIN_POOL_MIN,
+        TERRAIN_POOL_SHARE,
+    };
+
+    const MB: u64 = 1 << 20;
+
+    #[test]
+    fn a_small_place_still_gets_a_working_pool() {
+        // The floor: brush edits on a tiny terrain must still recycle.
+        assert_eq!(terrain_pool_budget(0), TERRAIN_POOL_MIN);
+        assert_eq!(terrain_pool_budget(2 * MB), TERRAIN_POOL_MIN);
+    }
+
+    #[test]
+    fn the_budget_follows_the_live_working_set() {
+        let live = 80 * MB;
+        assert_eq!(terrain_pool_budget(live), live / TERRAIN_POOL_SHARE);
+        assert_eq!(terrain_pool_budget(160 * MB), 20 * MB);
+    }
+
+    #[test]
+    fn a_huge_place_cannot_turn_the_pool_into_a_leak() {
+        assert_eq!(terrain_pool_budget(4096 * MB), TERRAIN_POOL_MAX);
+        assert!(TERRAIN_POOL_MAX <= 32 * MB);
+    }
+
+    #[test]
+    fn the_thirty_two_grass_buffers_that_caused_the_report_do_not_fit() {
+        // The capture: ~8 MB grass buffers, 32 of them, against a live working
+        // set of roughly 100 MB. The old entry cap kept every one.
+        let caps = vec![8 * MB; 32];
+        let budget = terrain_pool_budget(100 * MB);
+        let drop = evict_over_budget(&caps, budget);
+        let kept: u64 = caps.iter().enumerate()
+            .filter(|(i, _)| !drop.contains(i))
+            .map(|(_, c)| *c)
+            .sum();
+        assert!(kept <= budget, "kept {kept} over budget {budget}");
+        assert!(drop.len() >= 30, "only a couple survive, not 32");
+    }
+
+    #[test]
+    fn the_big_buffers_go_before_the_small_ones_a_brush_edit_wants() {
+        // One 8 MB grass buffer and four 256 KB terrain buffers, 2 MB budget.
+        let caps = vec![256 * 1024, 8 * MB, 256 * 1024, 256 * 1024, 256 * 1024];
+        let drop = evict_over_budget(&caps, 2 * MB);
+        assert_eq!(drop, vec![1], "the grass buffer goes, the terrain ones stay");
+    }
+
+    #[test]
+    fn a_pool_already_inside_the_budget_is_left_alone() {
+        let caps = vec![MB, MB, MB];
+        assert!(evict_over_budget(&caps, 8 * MB).is_empty());
+    }
+
+    #[test]
+    fn a_single_buffer_over_the_whole_budget_is_dropped() {
+        assert_eq!(evict_over_budget(&[64 * MB], 8 * MB), vec![0]);
+    }
+
+    #[test]
+    fn an_empty_pool_evicts_nothing() {
+        assert!(evict_over_budget(&[], 8 * MB).is_empty());
     }
 }

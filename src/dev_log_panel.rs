@@ -281,7 +281,7 @@ impl DevLogPanel {
         );
         ui.label(
             egui::RichText::new(rustudio_core::i18n::t(
-                "What each part holds. The unattributed row is the rest of the process: allocator overhead, driver allocations and anything not yet instrumented.",
+                "What each part holds. GPU memory is a separate total: it is device memory, not resident in this process, so it is never subtracted from RSS.",
             ))
             .size(SMALL)
             .color(t.text_muted),
@@ -289,7 +289,14 @@ impl DevLogPanel {
         ui.add_space(4.0);
         let w = ui.available_width();
         let max = rows.iter().map(|r| r.bytes).max().unwrap_or(1).max(1);
-        for r in &rows {
+        // Two ledgers. GPU bytes are device memory, not resident here, so they
+        // get their own total and are never subtracted from RSS.
+        ui.label(
+            egui::RichText::new(rustudio_core::i18n::t("In this process (counts against RSS)"))
+                .size(SMALL)
+                .color(t.text_muted),
+        );
+        for r in rows.iter().filter(|r| r.kind == dl::MemKind::Cpu) {
             let frac = (r.bytes as f32 / max as f32).clamp(0.0, 1.0);
             let (bar, _) = ui.allocate_exact_size(Vec2::new(w, 30.0), Sense::hover());
             let p = ui.painter().clone();
@@ -320,21 +327,58 @@ impl DevLogPanel {
             &format!("{}  ·  {}", rustudio_core::i18n::t("Unattributed"), dl::fmt_bytes(rest)),
             t.text_dim,
         );
+        ui.add_space(6.0);
+        ui.label(
+            egui::RichText::new(rustudio_core::i18n::t("GPU / device memory (not part of RSS)"))
+                .size(SMALL)
+                .color(t.text_muted),
+        );
+        for r in rows.iter().filter(|r| r.kind == dl::MemKind::Gpu) {
+            let frac = (r.bytes as f32 / max as f32).clamp(0.0, 1.0);
+            let (bar, _) = ui.allocate_exact_size(Vec2::new(w, 30.0), Sense::hover());
+            let p = ui.painter().clone();
+            p.rect_filled(bar, 4.0, t.panel_alt);
+            if r.reported && frac > 0.0 {
+                let fill = Rect::from_min_size(bar.min, Vec2::new(bar.width() * frac, bar.height()));
+                p.rect_filled(fill, 4.0, t.accent.gamma_multiply(0.35));
+            }
+            let figure = if r.reported {
+                dl::fmt_bytes(r.bytes)
+            } else {
+                rustudio_core::i18n::t("not measured").into_owned()
+            };
+            let colour = if r.reported { t.text } else { t.text_dim };
+            paint_clipped(ui, bar.shrink2(Vec2::new(6.0, 0.0)), &format!("{}  ·  {}", r.name, figure), colour);
+            if !r.note.is_empty() {
+                ui.label(egui::RichText::new(&r.note).size(SMALL).color(t.text_muted));
+            }
+        }
+        let (r, _) = ui.allocate_exact_size(Vec2::new(w, 26.0), Sense::hover());
+        ui.painter().rect_filled(r, 4.0, t.chrome);
+        paint_clipped(
+            ui,
+            r.shrink2(Vec2::new(6.0, 0.0)),
+            &format!("{}  ·  {}", rustudio_core::i18n::t("GPU total"), dl::fmt_bytes(dl::gpu_attributed_bytes())),
+            t.text_dim,
+        );
         ui.add_space(4.0);
         if ui
             .button(egui::RichText::new(rustudio_core::i18n::t("Copy memory breakdown")).size(FONT))
             .clicked()
         {
             let mut text = format!("Resident (RSS): {}\n", dl::fmt_bytes(rss));
-            for r in &rows {
-                let figure = if r.reported {
-                    dl::fmt_bytes(r.bytes)
-                } else {
-                    "not measured".to_string()
-                };
-                text.push_str(&format!("{:<22} {:>12}\n", r.name, figure));
-            }
-            text.push_str(&format!("{:<22} {:>10}\n", "Unattributed", dl::fmt_bytes(rest)));
+            let mut block = |text: &mut String, kind: dl::MemKind, header: &str| {
+                text.push_str(header);
+                text.push('\n');
+                for r in rows.iter().filter(|r| r.kind == kind) {
+                    let figure = if r.reported { dl::fmt_bytes(r.bytes) } else { "not measured".to_string() };
+                    text.push_str(&format!("{:<26} {:>12}\n", r.name, figure));
+                }
+            };
+            block(&mut text, dl::MemKind::Cpu, "-- in this process (counts against RSS) --");
+            text.push_str(&format!("{:<26} {:>10}\n", "Unattributed", dl::fmt_bytes(rest)));
+            block(&mut text, dl::MemKind::Gpu, "-- GPU / device memory (not part of RSS) --");
+            text.push_str(&format!("{:<26} {:>10}\n", "GPU total", dl::fmt_bytes(dl::gpu_attributed_bytes())));
             ui.ctx().copy_text(text);
             self.copied = Some(Instant::now());
         }

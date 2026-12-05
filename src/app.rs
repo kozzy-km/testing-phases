@@ -6936,7 +6936,9 @@ impl RustudioApp {
                 dl::set_bytes("Part textures (GPU)", r.map(|r| r.part_texture_bytes()).unwrap_or(0));
                 dl::set_bytes("Material arrays (GPU)", r.map(|r| r.material_gpu_bytes()).unwrap_or(0));
                 dl::set_bytes("Material packs (CPU)", r.map(|r| r.material_cpu_bytes()).unwrap_or(0));
-                dl::set_bytes("Terrain & grass (GPU)", r.map(|r| r.terrain_bytes()).unwrap_or(0));
+                dl::set_bytes("Terrain (GPU)", r.map(|r| r.terrain_chunk_bytes()).unwrap_or(0));
+                dl::set_bytes("Grass (GPU)", r.map(|r| r.grass_bytes()).unwrap_or(0));
+                dl::set_bytes("Recycled buffers (GPU)", r.map(|r| r.recycled_buffer_bytes()).unwrap_or(0));
                 dl::set_bytes("Instances (GPU)", r.map(|r| r.instance_bytes()).unwrap_or(0));
                 // Section timing only while the Dev Log page is actually open:
                 // a phone that is not being measured pays nothing for it. This
