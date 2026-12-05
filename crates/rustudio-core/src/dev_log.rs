@@ -594,22 +594,29 @@ mod ledger_tests {
     #[test]
     fn a_gpu_pool_does_not_shrink_the_rss_remainder() {
         let _g = reset();
-        let (_, rss, before) = mem_rows();
+        // Compare the attributed CPU total, not two absolute remainders: RSS is
+        // read live on every `mem_rows()` call, so two calls apart it has moved
+        // on its own and the comparison would be about that, not about the rule.
+        let before = cpu_attributed_bytes();
         // 512 MB of device memory on a process whose RSS is far smaller.
         set_bytes("Grass (GPU)", 512 * 1024 * 1024);
-        let (_, _, after) = mem_rows();
-        assert_eq!(after, before, "device memory is not resident here");
-        assert_eq!(rss.saturating_sub(cpu_attributed_bytes()), after);
+        assert_eq!(cpu_attributed_bytes(), before, "device memory is not resident here");
+        assert!(gpu_attributed_bytes() >= 512 * 1024 * 1024);
+        // And within a single reading, the remainder is RSS minus CPU only.
+        let (_, rss, rest) = mem_rows();
+        assert_eq!(rest, rss.saturating_sub(before));
         set_bytes("Grass (GPU)", 0);
     }
 
     #[test]
     fn a_cpu_pool_does_shrink_it() {
         let _g = reset();
-        let (_, _, before) = mem_rows();
+        let before = cpu_attributed_bytes();
         set_bytes("Output log", 8 * 1024 * 1024);
-        let (_, _, after) = mem_rows();
-        assert_eq!(after, before.saturating_sub(8 * 1024 * 1024));
+        let cpu = cpu_attributed_bytes();
+        assert_eq!(cpu, before + 8 * 1024 * 1024);
+        let (_, rss, rest) = mem_rows();
+        assert_eq!(rest, rss.saturating_sub(cpu));
         set_bytes("Output log", 0);
     }
 
