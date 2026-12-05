@@ -253,6 +253,35 @@ impl PropMap {
         self.keys.capacity() * std::mem::size_of::<Ustr>() + self.vals.capacity() * std::mem::size_of::<Slot>()
     }
 
+    /// The values this map holds itself, without the shared template's.
+    /// `iter` yields both; a memory walk needs only these, or it counts a
+    /// class's shared values once per instance.
+    pub fn own_values(&self) -> impl Iterator<Item = &Variant> + '_ {
+        self.vals.iter().filter_map(|s| match s {
+            Slot::Value(v) => Some(v),
+            Slot::Removed => None,
+        })
+    }
+
+    /// Identity of the shared template, so a walk can count each one once
+    /// instead of once per instance sharing it. None when nothing is shared.
+    pub fn template_id(&self) -> Option<usize> {
+        self.base.as_ref().map(|t| Arc::as_ptr(t) as usize)
+    }
+
+    /// The shared template's flat arrays. Count once per [`Self::template_id`].
+    pub fn template_flat_bytes(&self) -> usize {
+        self.base.as_ref().map_or(0, |t| {
+            t.keys.capacity() * std::mem::size_of::<Ustr>()
+                + t.vals.capacity() * std::mem::size_of::<Variant>()
+        })
+    }
+
+    /// The shared template's values, for whoever can size a `Variant`'s heap.
+    pub fn template_values(&self) -> impl Iterator<Item = &Variant> + '_ {
+        self.base.iter().flat_map(|t| t.vals.iter())
+    }
+
     /// Holds only what differs from `template`.
     fn rebase(&mut self, template: &Arc<Template>) {
         debug_assert!(self.base.is_none());

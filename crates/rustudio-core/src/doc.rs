@@ -910,11 +910,19 @@ fn estimate_instance_shell(i: &rbx_dom_weak::Instance) -> usize {
         + i.children().len() * std::mem::size_of::<Ref>()
 }
 
+/// What one instance's property map holds **itself**.
+///
+/// Not `properties.iter()`: that yields the class's shared values too, so a
+/// walk over 180 000 instances would count one template's values 180 000
+/// times -- the very sharing that saved ~1 GB. Keys are interned `Ustr`s (a
+/// pointer into a global table), so their text is not this instance's either.
+/// The shared templates are counted once each by [`Document::memory_bytes`].
 fn estimate_prop_bytes(i: &rbx_dom_weak::Instance) -> usize {
-    i.properties
-        .iter()
-        .map(|(k, v)| k.as_str().len() + 16 + estimate_variant_bytes(v))
-        .sum()
+    i.properties.own_bytes()
+        + i.properties
+            .own_values()
+            .map(estimate_variant_bytes)
+            .sum::<usize>()
 }
 
 fn estimate_variant_bytes(v: &Variant) -> usize {
@@ -1168,18 +1176,43 @@ impl Document {
     /// 100k instances is not something to traverse every 250 ms unasked.
     pub fn memory_bytes(&self) -> DocMemory {
         let mut m = DocMemory::default();
+        // One entry per class that shares, not per instance: dozens, not the
+        // tree's size.
+        let mut templates = std::collections::HashSet::new();
+        fn props(
+            i: &rbx_dom_weak::Instance,
+            templates: &mut std::collections::HashSet<usize>,
+        ) -> u64 {
+            let mut bytes = estimate_prop_bytes(i);
+            if let Some(id) = i.properties.template_id() {
+                if templates.insert(id) {
+                    bytes += i.properties.template_flat_bytes()
+                        + i.properties
+                            .template_values()
+                            .map(estimate_variant_bytes)
+                            .sum::<usize>();
+                }
+            }
+            bytes as u64
+        }
         for i in self.dom.descendants() {
             m.count += 1;
             m.instances += estimate_instance_shell(i) as u64;
-            m.properties += estimate_prop_bytes(i) as u64;
+            m.properties += props(i, &mut templates);
         }
-        for i in self.limbo.descendants() {
-            m.limbo += (estimate_instance_shell(i) + estimate_prop_bytes(i)) as u64;
+        // Skip the limbo container itself: it is one fixed synthetic Folder,
+        // not removed content, and counting it would report a non-zero limbo
+        // on a document nobody has deleted anything from.
+        for i in self.limbo.descendants().skip(1) {
+            m.limbo += estimate_instance_shell(i) as u64 + props(i, &mut templates);
         }
         m.undo = self.undo.iter().chain(self.redo.iter()).map(estimate_command_bytes).sum::<usize>() as u64;
+        // Mark is Copy (a Ref and an interned key): its size is the whole
+        // cost. Capacity, not len -- the spare slots are allocated too.
         let mark = std::mem::size_of::<Mark>() as u64;
-        let marks = |v: &Option<Vec<Mark>>| v.as_ref().map_or(0, |v| v.len() as u64 * mark);
-        m.journal = self.journal.marks.len() as u64 * mark
+        let marks = |v: &Option<Vec<Mark>>| v.as_ref().map_or(0, |v| v.capacity() as u64 * mark);
+        m.journal = std::mem::size_of::<Journal>() as u64
+            + self.journal.marks.capacity() as u64 * mark
             + marks(&self.journal.query)
             + marks(&self.journal.styles);
         m
@@ -6179,6 +6212,36 @@ mod doc_memory_tests {
         );
         let after = d.memory_bytes().properties;
         assert!(after >= before + 8192, "before {before} after {after}");
+    }
+
+    /// The sharing that saved ~1 GB on a 180 000 instance place must not be
+    /// counted back: `properties.iter()` yields the class's shared values on
+    /// every instance, so a naive walk reports 64 copies of one string.
+    #[test]
+    fn a_classs_shared_values_are_counted_once_not_once_per_instance() {
+        let mut d = Document::empty();
+        let root = d.dom.root_ref();
+        let text = "y".repeat(4096);
+        for i in 0..64 {
+            d.dom.insert(
+                root,
+                InstanceBuilder::new("StringValue")
+                    .with_name(format!("S{i}"))
+                    .with_property("Value", text.clone())
+                    .with_property("P1", true)
+                    .with_property("P2", 7i32)
+                    .with_property("P3", "same")
+                    .with_property("P4", 1.5f32),
+            );
+        }
+        let unshared = d.memory_bytes().properties;
+        assert!(d.dom.share_properties() >= 64, "the class shares");
+        let shared = d.memory_bytes().properties;
+        assert!(
+            shared < unshared / 8,
+            "unshared {unshared} shared {shared}: the template is counted per instance"
+        );
+        assert!(shared >= 4096, "the value is still reported once");
     }
 
     #[test]
