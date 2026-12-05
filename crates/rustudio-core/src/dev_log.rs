@@ -280,6 +280,22 @@ static MEM: Mutex<Vec<(&'static str, u64)>> = Mutex::new(Vec::new());
 /// they allocate; the Dev Log only reads. Keys not in [`MEM_KEYS`] are kept
 /// and shown after the known ones, so a new pool is visible without editing
 /// this list.
+/// The resident size's composition, from `/proc/self/status` (see
+/// [`crate::platform::rss_split`]). Reported, **never subtracted**: it is a
+/// breakdown of the same RSS the ledger already reads, so counting it as a
+/// pool would double-count every byte.
+static RSS_SPLIT: Mutex<Option<(u64, u64, u64)>> = Mutex::new(None);
+
+pub fn set_rss_split(anon: u64, file: u64, shmem: u64) {
+    if let Ok(mut s) = RSS_SPLIT.lock() {
+        *s = Some((anon, file, shmem));
+    }
+}
+
+pub fn rss_split() -> Option<(u64, u64, u64)> {
+    RSS_SPLIT.lock().ok().and_then(|s| *s)
+}
+
 pub fn set_bytes(key: &'static str, bytes: u64) {
     let Ok(mut m) = MEM.lock() else { return };
     match m.iter_mut().find(|(k, _)| *k == key) {
@@ -412,6 +428,17 @@ pub fn report_text() -> String {
     out.push_str("\n-- Memory --\n");
     let (rows, rss, rest) = mem_rows();
     out.push_str(&format!("Resident (RSS): {}\n", fmt_bytes(rss)));
+    if let Some((anon, file, shmem)) = rss_split() {
+        out.push_str(&format!(
+            "  heap (anon) {} | mapped files {} | shared / dma-buf {}\n",
+            fmt_bytes(anon),
+            fmt_bytes(file),
+            fmt_bytes(shmem)
+        ));
+        out.push_str(
+            "  (a large shared/file figure beside the GPU total means device memory is resident here after all)\n",
+        );
+    }
     out.push_str("-- in this process (counts against RSS) --\n");
     for r in rows.iter().filter(|r| r.kind == MemKind::Cpu) {
         let figure = if r.reported { fmt_bytes(r.bytes) } else { "not measured".to_string() };
@@ -467,6 +494,9 @@ mod tests {
         let guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         clear();
         set_paused(false);
+        if let Ok(mut s) = RSS_SPLIT.lock() {
+            *s = None;
+        }
         guard
     }
 
@@ -594,6 +624,23 @@ mod ledger_tests {
     // The same lock the other dev_log tests hold: these registries are
     // process-global, so a second lock would let the two modules interleave.
     use super::tests::reset;
+
+    /// The split explains the same RSS the ledger already reads. Subtracting it
+    /// would count every byte twice and drive the remainder to zero -- the exact
+    /// regression the two-ledger split fixed.
+    #[test]
+    fn the_rss_split_is_reported_but_never_subtracted() {
+        let _g = reset();
+        set_bytes("Output log", 4 * 1024 * 1024);
+        let before = cpu_attributed_bytes();
+        set_rss_split(300 * 1024 * 1024, 20 * 1024 * 1024, 150 * 1024 * 1024);
+        assert_eq!(cpu_attributed_bytes(), before, "not a pool");
+        let (_, rss, rest) = mem_rows();
+        assert_eq!(rest, rss.saturating_sub(before), "the remainder is untouched");
+        let text = report_text();
+        assert!(text.contains("heap (anon)"), "{text}");
+        assert!(text.contains("shared / dma-buf"), "{text}");
+    }
 
     #[test]
     fn a_gpu_pool_does_not_shrink_the_rss_remainder() {

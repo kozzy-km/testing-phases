@@ -217,6 +217,24 @@ jobs:
             exit 1
           fi
 
+      # Studio's factory EditQualityLevel ("Level 01") was pushed on load and
+      # won over the visible Graphics quality preset, pinning the viewport at
+      # the lowest tier while the governor climbed to 21 for nothing.
+      - name: Studio settings quality override unit tests
+        env:
+          CARGO_PROFILE_TEST_DEBUG: 0
+          CARGO_INCREMENTAL: 0
+        run: |
+          set -o pipefail
+          if ! cargo test --locked --lib studio_settings:: 2>&1 | tee /tmp/cargo-studio-settings.log; then
+            python3 tools/ci/annotate-errors.py /tmp/cargo-studio-settings.log
+            exit 1
+          fi
+          if grep -qE 'test result: ok\. 0 passed' /tmp/cargo-studio-settings.log; then
+            echo "::error::the studio_settings filter matched no tests (module renamed?)"
+            exit 1
+          fi
+
       # The CPU ledger had no row for the document, so a place's own instances
       # sat inside "unattributed": 267.5 MB on an empty Baseplate.
       - name: Document memory accounting unit tests
