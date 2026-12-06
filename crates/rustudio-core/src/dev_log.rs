@@ -481,6 +481,85 @@ pub fn report_text() -> String {
     out
 }
 
+/// 1 Hz telemetry for Play: the Dev Log page lives inside Settings and cannot
+/// be open while playing, so the rows that explain the play-time spike would
+/// starve exactly when they matter. This type decides when a sample is worth a
+/// console line (kept in the report even with the page closed) and what the
+/// one summary line on Play end says. One statm read + one allocator query per
+/// sample; the two-document walk is Play-only.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub struct PlayTelemetry {
+    /// Samples taken since Play entered.
+    pub samples: u64,
+    /// Resident high-water mark, bytes.
+    pub peak_resident: u64,
+    /// Luau (server + client) heap high-water mark, bytes.
+    pub peak_luau: u64,
+    /// Extra Play DataModels high-water mark, bytes.
+    pub peak_docs: u64,
+    last_posted_resident: u64,
+    last_posted_luau: u64,
+}
+
+const MB: u64 = 1024 * 1024;
+
+impl PlayTelemetry {
+    pub const fn new() -> Self {
+        Self {
+            samples: 0,
+            peak_resident: 0,
+            peak_luau: 0,
+            peak_docs: 0,
+            last_posted_resident: 0,
+            last_posted_luau: 0,
+        }
+    }
+
+    /// One 1 Hz sample. Returns `Some(line)` when the movement since the last
+    /// posted line is worth a console line (a >= 128 MB resident jump or a
+    /// >= 64 MB Luau heap jump); the first sample only arms the baseline.
+    pub fn sample(&mut self, resident: u64, luau: u64, docs: u64) -> Option<String> {
+        self.samples += 1;
+        self.peak_resident = self.peak_resident.max(resident);
+        self.peak_luau = self.peak_luau.max(luau);
+        self.peak_docs = self.peak_docs.max(docs);
+        if self.samples == 1 {
+            self.last_posted_resident = resident;
+            self.last_posted_luau = luau;
+            return None;
+        }
+        let dr = resident.saturating_sub(self.last_posted_resident);
+        let dl = luau.saturating_sub(self.last_posted_luau);
+        if dr >= 128 * MB || dl >= 64 * MB {
+            self.last_posted_resident = resident;
+            self.last_posted_luau = luau;
+            return Some(format!(
+                "play: {} MB resident (+{} MB) | Luau {} MB (+{} MB) | extra DataModels {} MB",
+                resident / MB,
+                dr / MB,
+                luau / MB,
+                dl / MB,
+                docs / MB
+            ));
+        }
+        None
+    }
+
+    /// The single line emitted when Play ends, with the high-water marks of
+    /// the session: the answer to "where did the Play spike go?" leaves the
+    /// console even when the page never opened.
+    pub fn summary_line(&self) -> String {
+        format!(
+            "play ended: peaks over {} sample(s) - resident {} MB | Luau {} MB | extra DataModels {} MB",
+            self.samples,
+            self.peak_resident / MB,
+            self.peak_luau / MB,
+            self.peak_docs / MB
+        )
+    }
+}
+
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -619,84 +698,6 @@ mod tests {
 /// "Unattributed 0.0 MB" on a capture whose rows summed to 531.0 MB against a
 /// 290.7 MB RSS.
 #[cfg(test)]
-/// 1 Hz telemetry for Play: the Dev Log page lives inside Settings and cannot
-/// be open while playing, so the rows that explain the play-time spike would
-/// starve exactly when they matter. This type decides when a sample is worth a
-/// console line (kept in the report even with the page closed) and what the
-/// one summary line on Play end says. One statm read + one allocator query per
-/// sample; the two-document walk is Play-only.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
-pub struct PlayTelemetry {
-    /// Samples taken since Play entered.
-    pub samples: u64,
-    /// Resident high-water mark, bytes.
-    pub peak_resident: u64,
-    /// Luau (server + client) heap high-water mark, bytes.
-    pub peak_luau: u64,
-    /// Extra Play DataModels high-water mark, bytes.
-    pub peak_docs: u64,
-    last_posted_resident: u64,
-    last_posted_luau: u64,
-}
-
-const MB: u64 = 1024 * 1024;
-
-impl PlayTelemetry {
-    pub const fn new() -> Self {
-        Self {
-            samples: 0,
-            peak_resident: 0,
-            peak_luau: 0,
-            peak_docs: 0,
-            last_posted_resident: 0,
-            last_posted_luau: 0,
-        }
-    }
-
-    /// One 1 Hz sample. Returns `Some(line)` when the movement since the last
-    /// posted line is worth a console line (a >= 128 MB resident jump or a
-    /// >= 64 MB Luau heap jump); the first sample only arms the baseline.
-    pub fn sample(&mut self, resident: u64, luau: u64, docs: u64) -> Option<String> {
-        self.samples += 1;
-        self.peak_resident = self.peak_resident.max(resident);
-        self.peak_luau = self.peak_luau.max(luau);
-        self.peak_docs = self.peak_docs.max(docs);
-        if self.samples == 1 {
-            self.last_posted_resident = resident;
-            self.last_posted_luau = luau;
-            return None;
-        }
-        let dr = resident.saturating_sub(self.last_posted_resident);
-        let dl = luau.saturating_sub(self.last_posted_luau);
-        if dr >= 128 * MB || dl >= 64 * MB {
-            self.last_posted_resident = resident;
-            self.last_posted_luau = luau;
-            return Some(format!(
-                "play: {} MB resident (+{} MB) | Luau {} MB (+{} MB) | extra DataModels {} MB",
-                resident / MB,
-                dr / MB,
-                luau / MB,
-                dl / MB,
-                docs / MB
-            ));
-        }
-        None
-    }
-
-    /// The single line emitted when Play ends, with the high-water marks of
-    /// the session: the answer to "where did the Play spike go?" leaves the
-    /// console even when the page never opened.
-    pub fn summary_line(&self) -> String {
-        format!(
-            "play ended: peaks over {} sample(s) - resident {} MB | Luau {} MB | extra DataModels {} MB",
-            self.samples,
-            self.peak_resident / MB,
-            self.peak_luau / MB,
-            self.peak_docs / MB
-        )
-    }
-}
-
 mod ledger_tests {
     use super::*;
     // The same lock the other dev_log tests hold: these registries are
