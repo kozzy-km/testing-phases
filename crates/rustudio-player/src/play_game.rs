@@ -3835,7 +3835,7 @@ mod scroll_tests {
         let rt = Runtime::new().unwrap();
         rt.enter(World::new(d, RunMode::Run));
         rt.bind_globals().unwrap();
-        rt.set(sf, "ScrollingEnabled", Value::Bool(false));
+        rt.set(sf, "ScrollingEnabled", Value::Boolean(false));
 
         scroll_drag(&rt, sf, [0.0, 500.0]);
         assert_eq!(canvas_y(&rt, sf), 0.0);
