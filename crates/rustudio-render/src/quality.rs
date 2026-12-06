@@ -4,9 +4,9 @@
 use rustudio_core::mech::{
     CHROME_SETTLE, COST_RATIO, MIN_STEP_GAP, RES_DOWN_STEP, RES_FIT_MAX_CUT, RES_FIT_MIN_SAMPLES,
     RES_FIT_POINTS, RES_FIT_SPREAD, RES_MAX, RES_MIN, RES_MIN_PX, RES_MIN_WEAK, RES_NO_GPU_MAX_MS,
-    RES_OVER_FRAMES, RES_OVER_MS, RES_SETTLE, RES_STALL_FRAMES, RES_TARGET_MS, RES_UNDER_FRAMES,
-    RES_UNDER_MIN_FRAMES,
-    RES_UNDER_MS, RES_UP_AIM_MS, RES_UP_MAX_GAIN, RES_UP_SOLVE_FRAMES, RES_UP_STEP,
+    RES_OVER_FRAMES, RES_OVER_MS, RES_SEVERE_MS, RES_SETTLE, RES_SETTLE_SEVERE, RES_STALL_FRAMES,
+    RES_TARGET_MS, RES_UNDER_FRAMES, RES_UNDER_MIN_FRAMES, RES_UNDER_MS, RES_UP_AIM_MS,
+    RES_UP_MAX_GAIN, RES_UP_SOLVE_FRAMES, RES_UP_STEP,
 };
 
 /// One row per quality level. Every table below is sized by this and
@@ -957,7 +957,11 @@ impl AdaptiveScale {
                 } else {
                     self.factor * RES_DOWN_STEP
                 };
-                self.step(next);
+                // I7: a window half again over the target is not a brush but
+                // a miss — the realloc hitch still paces the cuts, but the
+                // next may be decided sooner on a plunging frame rate.
+                let settle = if mean > RES_SEVERE_MS { RES_SETTLE_SEVERE } else { RES_SETTLE };
+                self.step_settle(next, settle);
             }
             // I2's safety valve: over target for a long time without moving
             // means this knob cannot help (no timestamp evidence, already at
@@ -1224,26 +1228,58 @@ impl AdaptiveScale {
     }
 
     fn step(&mut self, next: f32) {
+        self.step_settle(next, RES_SETTLE);
+    }
+
+    /// Down-cut with the settle chosen by severity (I7); the raise path keeps
+    /// the full RES_SETTLE through `step`.
+    fn step_settle(&mut self, next: f32, settle: u16) {
         self.factor = next.clamp(self.floor, RES_MAX);
         self.stalled_for = 0;
         self.stalled = false;
-        self.reset_window();
+        self.reset_window_settle(settle);
     }
 
     fn reset_window(&mut self) {
+        self.reset_window_settle(RES_SETTLE);
+    }
+
+    fn reset_window_settle(&mut self, settle: u16) {
         self.times = History::default();
         self.gpu_times = History::default();
         self.cpu_times = History::default();
         self.over = 0;
         self.under = 0;
         self.up_soft = 0;
-        self.settle = RES_SETTLE;
+        self.settle = settle;
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_severe_window_shortens_the_post_cut_settle() {
+        const NATIVE_TEST: u32 = 2146 * 677;
+        let mut g = AdaptiveScale::with_floor(true, RES_MIN);
+        // ~100 ms frames: half again over the 16.67 ms target, GPU-bound.
+        for _ in 0..(HISTORY + RES_OVER_FRAMES - 1) {
+            g.observe(100.0, Some(80.0), NATIVE_TEST, true);
+        }
+        assert_eq!(g.settle, RES_SETTLE_SEVERE, "a severe miss hands the next decision back sooner");
+    }
+
+    #[test]
+    fn a_mild_window_keeps_the_full_settle() {
+        const NATIVE_TEST: u32 = 2146 * 677;
+        let mut g = AdaptiveScale::with_floor(true, RES_MIN);
+        // ~20 ms frames: over the 17.33 ms band but nowhere near a miss.
+        for _ in 0..(HISTORY + RES_OVER_FRAMES - 1) {
+            g.observe(20.0, Some(15.0), NATIVE_TEST, true);
+        }
+        assert_eq!(g.settle, RES_SETTLE);
+    }
 
     #[test]
     fn restore_hands_back_the_pre_play_level_without_raising() {
@@ -2537,7 +2573,7 @@ mod tests {
             assert!((ideal - 0.514).abs() < 0.01, "the curve should model the capture: {ideal}");
             // Reaching it by hand takes eight steps, and each step is ~97 frames.
             assert_eq!(crawl_steps_to(ideal), 8);
-            assert!(crawl_frames_per_step() >= 90);
+            assert!(crawl_frames_per_step() >= 80, "~89 frames with the I7 cuts");
 
             let r = run(&scene, RES_MIN, 120.0);
             assert!(r.steps <= 3, "the ramp must be solved, not crawled: {} steps", r.steps);

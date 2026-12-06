@@ -1304,16 +1304,26 @@ pub const RES_UP_STEP: f32 = 1.04;
 /// scene textures and bind groups, and those first frames measure the
 /// reallocation, not the workload.
 pub const RES_SETTLE: u16 = 45;
-/// Sustained over-target frames before shrinking (~0.3 s at 60 fps).
-pub const RES_OVER_FRAMES: u16 = 20;
+/// Sustained over-target frames before shrinking (~0.2 s at 60 fps).
+pub const RES_OVER_FRAMES: u16 = 12;
 /// Sustained frames with headroom before growing back (~2.5 s). Deliberately
 /// much longer than the shrink: giving pixels back is the risky direction.
 pub const RES_UNDER_FRAMES: u16 = 150;
-/// Floor for that wait when the headroom is deep. Same 20 frames the shrink
+/// Floor for that wait when the headroom is deep. Same 12 frames the shrink
 /// direction waits (`RES_OVER_FRAMES`): handing pixels back with 2x room is no
 /// riskier than taking them away when over target. Without a floor the wait
 /// would scale to zero and a single fast frame could step.
 pub const RES_UNDER_MIN_FRAMES: u16 = 20;
+/// The mean frame time at which "over target" is not a brush but a miss by
+/// half again. Evidence this far over is deciding on the whole window, not a
+/// jitter: the settle after a down-cut taken on it shrinks (below).
+pub const RES_SEVERE_MS: f32 = RES_TARGET_MS * 1.4;
+/// The settle after a down-cut taken on a severely over-budget window
+/// (~0.25 s at 60 fps). Halves the time between consecutive cuts on a
+/// plunging frame rate, while the realloc hitch per cut still paces the
+/// cuts — mild overshoot keeps RES_SETTLE untouched, and this floor still
+/// allows no more than ~4 cuts per second.
+pub const RES_SETTLE_SEVERE: u16 = 15;
 /// Below this many pixels there is nothing worth reclaiming.
 pub const RES_MIN_PX: u32 = 200_000;
 /// I5: how far the scene's own cost has to drift before the evidence gathered
