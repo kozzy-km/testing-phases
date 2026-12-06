@@ -2248,8 +2248,10 @@ mod tests {
             a.observe_gated_static(6.0, Some(5.0), true);
         }
         assert_eq!(a.level, high, "a still scene handed detail back");
-        // Pressure evidence still steps it down.
-        for _ in 0..6 {
+        // Pressure evidence still steps it down. The 32-frame window dilutes
+        // a few bad frames, so give it enough heavy frames to read over the
+        // Studio fast-down gate.
+        for _ in 0..45 {
             a.observe_gated_static(90.0, Some(85.0), true);
         }
         assert!(a.level < high, "an overloaded still scene was not pulled down");
