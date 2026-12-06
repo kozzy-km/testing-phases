@@ -50,6 +50,11 @@ pub struct Game {
     pub account: crate::account::Account,
     /// The running Play / Run session, if any.
     pub play: Option<crate::play::PlaySession>,
+    /// Edit-mode interactive UI tool: gliding ScrollingFrames in the edit
+    /// document (see [`crate::play::game::EditScrolls`]), and whether the
+    /// tool is on this frame (set by `draw_view_gui`).
+    pub(crate) edit_scrolls: crate::play::game::EditScrolls,
+    pub(crate) edit_interactive: bool,
     /// Edit-mode on-demand Sound loading and preview playback.
     pub edit_audio: crate::edit_audio::EditAudio,
     pub(crate) play_thread: Option<crate::play_worker::ThreadedPlay>,
@@ -228,6 +233,8 @@ impl Game {
             log: Vec::new(),
             account: crate::account::Account::new(),
             play: None,
+            edit_scrolls: Default::default(),
+            edit_interactive: false,
             edit_audio: Default::default(),
             play_thread: None,
             play_starting: None,

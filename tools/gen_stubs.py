@@ -26,6 +26,13 @@ EDITOR_ONLY = {
     "QWidgetPluginGui", "ScriptRegistrationService", "PackageUIService", "TestService",
 }
 
+# Fresh-instance values Roblox documents but api-dump.json doesn't carry
+# (a bool default would otherwise read false, an enum item 0).
+DEFAULT_OVERRIDES = {
+    ("ScrollingFrame", "ScrollingEnabled"): "true",
+    ("ScrollingFrame", "ScrollingDirection"): "Enum.ScrollingDirection.XY",
+}
+
 # Typed empty values (Luau expressions rustudio's runtime evaluates; "" =
 # nothing returned; "@signal" = a connectable signal).
 DATATYPE = {
@@ -97,7 +104,7 @@ def main():
                 if sec["Read"] != "None":
                     continue
                 read_only = "ReadOnly" in tags or sec["Write"] != "None"
-                d = default(m["ValueType"], enums)
+                d = DEFAULT_OVERRIDES.get((c["Name"], m["Name"]), default(m["ValueType"], enums))
             elif kind in ("Function", "Event", "Callback"):
                 if sec != "None":
                     continue

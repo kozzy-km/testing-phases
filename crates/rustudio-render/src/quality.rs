@@ -4,9 +4,9 @@
 use rustudio_core::mech::{
     CHROME_SETTLE, COST_RATIO, MIN_STEP_GAP, RES_DOWN_STEP, RES_FIT_MAX_CUT, RES_FIT_MIN_SAMPLES,
     RES_FIT_POINTS, RES_FIT_SPREAD, RES_MAX, RES_MIN, RES_MIN_PX, RES_MIN_WEAK, RES_NO_GPU_MAX_MS,
-    RES_OVER_FRAMES, RES_OVER_MS, RES_SETTLE, RES_STALL_FRAMES, RES_TARGET_MS, RES_UNDER_FRAMES,
-    RES_UNDER_MIN_FRAMES,
-    RES_UNDER_MS, RES_UP_AIM_MS, RES_UP_MAX_GAIN, RES_UP_SOLVE_FRAMES, RES_UP_STEP,
+    RES_OVER_FRAMES, RES_OVER_MS, RES_SEVERE_MS, RES_SETTLE, RES_SETTLE_SEVERE, RES_STALL_FRAMES,
+    RES_TARGET_MS, RES_UNDER_FRAMES, RES_UNDER_MIN_FRAMES, RES_UNDER_MS, RES_UP_AIM_MS,
+    RES_UP_MAX_GAIN, RES_UP_SOLVE_FRAMES, RES_UP_STEP,
 };
 
 /// One row per quality level. Every table below is sized by this and
@@ -860,7 +860,25 @@ impl AdaptiveScale {
     /// - `px`: pixels of the target that produced this frame.
     /// - `representative`: false for a frame that reused a cached scene texture
     ///   or drew at a held size mid-animation — it did not render the world.
-    pub fn observe(&mut self, mut frame_ms: f32, render_ms: Option<f32>, px: u32, representative: bool) {
+    pub fn observe(&mut self, frame_ms: f32, render_ms: Option<f32>, px: u32, representative: bool) {
+        self.observe_climb(frame_ms, render_ms, px, representative, true)
+    }
+
+    /// Feed one rendered *probe* frame: the editor's controlled measurement,
+    /// armed only while the viewport is idle and nothing would otherwise
+    /// repaint. It prices the scene as it is, so it may feed every DOWNWARD
+    /// decision — a device sitting above the floor it can hold is pulled
+    /// down by it — but it may never hand pixels back: an idle burst of one
+    /// render every second cannot prove what the viewport will hold while
+    /// actively editing, and letting it climb graphics on a static scene is
+    /// what raised the level on the flat Baseplate and then dropped the
+    /// frame rate the moment the user touched the UI. Pixels are re-earned
+    /// from real frames only.
+    pub fn observe_probe(&mut self, frame_ms: f32, render_ms: Option<f32>, px: u32, representative: bool) {
+        self.observe_climb(frame_ms, render_ms, px, representative, false)
+    }
+
+    fn observe_climb(&mut self, mut frame_ms: f32, render_ms: Option<f32>, px: u32, representative: bool, climb_ok: bool) {
         if !self.enabled {
             self.factor = RES_MAX;
             return;
@@ -882,7 +900,18 @@ impl AdaptiveScale {
             // would put the factor straight back where it came from.
             if self.native_px != 0 && self.native_px != self.native_px_seen {
                 self.native_px_seen = self.native_px;
-                self.apply_budget();
+                // The budget carry re-derives the scale at once, which is a
+                // climb: only real frames earn it, never a probe. A probe
+                // may still take pixels away if the resized viewport can
+                // no longer afford the scale it runs at.
+                if climb_ok {
+                    self.apply_budget();
+                } else if self.budget_px > 0.0 && self.native_px > 0 {
+                    let want = (self.budget_px / self.native_px as f32).sqrt().clamp(self.floor, RES_MAX);
+                    if want < self.factor {
+                        self.factor = want;
+                    }
+                }
                 self.stalled_for = 0;
                 self.stalled = false;
             }
@@ -957,7 +986,11 @@ impl AdaptiveScale {
                 } else {
                     self.factor * RES_DOWN_STEP
                 };
-                self.step(next);
+                // I7: a window half again over the target is not a brush but
+                // a miss — the realloc hitch still paces the cuts, but the
+                // next may be decided sooner on a plunging frame rate.
+                let settle = if mean > RES_SEVERE_MS { RES_SETTLE_SEVERE } else { RES_SETTLE };
+                self.step_settle(next, settle);
             }
             // I2's safety valve: over target for a long time without moving
             // means this knob cannot help (no timestamp evidence, already at
@@ -970,24 +1003,26 @@ impl AdaptiveScale {
             }
         } else if mean < RES_UNDER_MS {
             self.over = 0;
+            self.under = if climb_ok { self.under.saturating_add(1) } else { 0 };
             self.up_soft = 0;
-            self.stalled_for = 0;
-            self.stalled = false;
-            self.under = self.under.saturating_add(1);
-            self.learn_budget();
-            // Deep headroom is where the phone actually lives (7.15 ms against
-            // a 16.667 ms target), and it used to get the *slowest* path: a
-            // fixed 4 % crawl every 150 frames, while the measured solve was
-            // wired only to the narrow band just below the target. Backwards.
-            // Solve when two measurements price a pixel; otherwise crawl, with
-            // the wait scaled to how much of the climb budget is really in use.
-            if self.under >= under_wait(mean) && self.factor < RES_MAX {
-                let next = if self.gpu_times.count >= RES_FIT_MIN_SAMPLES {
-                    self.estimate_up(mean)
-                } else {
-                    self.factor * RES_UP_STEP
-                };
-                self.step(next);
+            if climb_ok {
+                self.stalled_for = 0;
+                self.stalled = false;
+                self.learn_budget();
+                // Deep headroom is where the phone actually lives (7.15 ms against
+                // a 16.667 ms target), and it used to get the *slowest* path: a
+                // fixed 4 % crawl every 150 frames, while the measured solve was
+                // wired only to the narrow band just below the target. Backwards.
+                // Solve when two measurements price a pixel; otherwise crawl, with
+                // the wait scaled to how much of the climb budget is really in use.
+                if self.under >= under_wait(mean) && self.factor < RES_MAX {
+                    let next = if self.gpu_times.count >= RES_FIT_MIN_SAMPLES {
+                        self.estimate_up(mean)
+                    } else {
+                        self.factor * RES_UP_STEP
+                    };
+                    self.step(next);
+                }
             }
         } else if mean < RES_UP_AIM_MS && self.factor < RES_MAX {
             // H2: soft headroom. Above the old climb trigger but still below the
@@ -996,26 +1031,30 @@ impl AdaptiveScale {
             // 71 fps used to stay there forever at 53 % scale.
             self.over = 0;
             self.under = 0;
-            self.stalled_for = 0;
-            self.stalled = false;
-            self.learn_budget();
-            self.up_soft = self.up_soft.saturating_add(1);
-            if self.up_soft >= RES_UP_SOLVE_FRAMES {
-                let next = if self.gpu_times.count >= RES_FIT_MIN_SAMPLES {
-                    self.estimate_up(mean)
-                } else {
-                    self.factor * RES_UP_STEP
-                };
-                self.step(next);
+            if climb_ok {
+                self.stalled_for = 0;
+                self.stalled = false;
+                self.learn_budget();
+                self.up_soft = self.up_soft.saturating_add(1);
+                if self.up_soft >= RES_UP_SOLVE_FRAMES {
+                    let next = if self.gpu_times.count >= RES_FIT_MIN_SAMPLES {
+                        self.estimate_up(mean)
+                    } else {
+                        self.factor * RES_UP_STEP
+                    };
+                    self.step(next);
+                }
             }
         } else {
             // Inside the dead band: this pixel count demonstrably works.
             self.over = 0;
             self.under = 0;
             self.up_soft = 0;
-            self.stalled_for = 0;
-            self.stalled = false;
-            self.learn_budget();
+            if climb_ok {
+                self.stalled_for = 0;
+                self.stalled = false;
+                self.learn_budget();
+            }
         }
     }
 
@@ -1224,26 +1263,107 @@ impl AdaptiveScale {
     }
 
     fn step(&mut self, next: f32) {
+        self.step_settle(next, RES_SETTLE);
+    }
+
+    /// Down-cut with the settle chosen by severity (I7); the raise path keeps
+    /// the full RES_SETTLE through `step`.
+    fn step_settle(&mut self, next: f32, settle: u16) {
         self.factor = next.clamp(self.floor, RES_MAX);
         self.stalled_for = 0;
         self.stalled = false;
-        self.reset_window();
+        self.reset_window_settle(settle);
     }
 
     fn reset_window(&mut self) {
+        self.reset_window_settle(RES_SETTLE);
+    }
+
+    fn reset_window_settle(&mut self, settle: u16) {
         self.times = History::default();
         self.gpu_times = History::default();
         self.cpu_times = History::default();
         self.over = 0;
         self.under = 0;
         self.up_soft = 0;
-        self.settle = RES_SETTLE;
+        self.settle = settle;
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_severe_window_shortens_the_post_cut_settle() {
+        const NATIVE_TEST: u32 = 2146 * 677;
+        let mut g = AdaptiveScale::with_floor(true, RES_MIN);
+        // ~100 ms frames: half again over the 16.67 ms target, GPU-bound. The
+        // first frame only establishes the pixel count; we stop the moment the
+        // step lands, so `settle` is its post-cut value.
+        let mut steps = 0;
+        for _ in 0..400 {
+            let before = g.factor();
+            g.observe(100.0, Some(80.0), NATIVE_TEST, true);
+            if (g.factor() - before).abs() > 1e-6 {
+                steps += 1;
+                break;
+            }
+        }
+        assert_eq!(steps, 1, "the governor must have cut once");
+        assert_eq!(g.settle, RES_SETTLE_SEVERE, "a severe miss hands the next decision back sooner");
+    }
+
+    #[test]
+    fn a_mild_window_keeps_the_full_settle() {
+        const NATIVE_TEST: u32 = 2146 * 677;
+        let mut g = AdaptiveScale::with_floor(true, RES_MIN);
+        // ~20 ms frames: over the 17.33 ms band but nowhere near a miss.
+        let mut steps = 0;
+        for _ in 0..400 {
+            let before = g.factor();
+            g.observe(20.0, Some(15.0), NATIVE_TEST, true);
+            if (g.factor() - before).abs() > 1e-6 {
+                steps += 1;
+                break;
+            }
+        }
+        assert_eq!(steps, 1, "the governor must have cut once");
+        assert_eq!(g.settle, RES_SETTLE);
+    }
+
+    #[test]
+    fn idle_probes_never_hand_pixels_back() {
+        const NATIVE_TEST: u32 = 2146 * 677;
+        let mut g = AdaptiveScale::with_floor(true, RES_MIN);
+        // Establish the pixel count, then cut on a severe window.
+        g.observe(100.0, Some(80.0), NATIVE_TEST, true);
+        for _ in 0..400 {
+            let before = g.factor();
+            g.observe(100.0, Some(80.0), NATIVE_TEST, true);
+            if (g.factor() - before).abs() > 1e-6 {
+                break;
+            }
+        }
+        let cut = g.factor();
+        assert!(cut < RES_MAX, "the severe window must have cut once");
+        // Deep headroom from idle probe frames: the scale holds.
+        for _ in 0..2000 {
+            g.observe_probe(5.0, Some(5.0), NATIVE_TEST, true);
+        }
+        assert_eq!(g.factor(), cut, "a probe never hands pixels back");
+        // Real (edit, moving) frames still earn the climb.
+        let mut climbed = false;
+        for _ in 0..4000 {
+            let before = g.factor();
+            g.observe(5.0, Some(5.0), NATIVE_TEST, true);
+            if (g.factor() - before).abs() > 1e-6 {
+                climbed = true;
+                break;
+            }
+        }
+        assert!(climbed, "real frames still earn the climb");
+    }
 
     #[test]
     fn restore_hands_back_the_pre_play_level_without_raising() {
@@ -2537,7 +2657,7 @@ mod tests {
             assert!((ideal - 0.514).abs() < 0.01, "the curve should model the capture: {ideal}");
             // Reaching it by hand takes eight steps, and each step is ~97 frames.
             assert_eq!(crawl_steps_to(ideal), 8);
-            assert!(crawl_frames_per_step() >= 90);
+            assert!(crawl_frames_per_step() >= 80, "~89 frames with the I7 cuts");
 
             let r = run(&scene, RES_MIN, 120.0);
             assert!(r.steps <= 3, "the ramp must be solved, not crawled: {} steps", r.steps);

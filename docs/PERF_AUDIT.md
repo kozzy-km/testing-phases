@@ -1758,3 +1758,75 @@ Tests: `quality::tests::an_idle_gap_with_a_cheap_scene_is_not_evidence`
 (300 ms de intervalo con span de 8 ms ya no puede empujar al gobernador a
 "stalled"; fallaba antes de este cambio). El contrato previo de
 `an_idle_edit_viewports_long_gaps_are_not_pressure` se conserva intacto.
+
+## 20. La capa perceptual (en progreso)
+
+Con B1–B3 ya en main, toca la siguiente capa del roadmap: que los objetos que
+la vista percibe **se muevan** no pierdan calidad cuando el resto del frame
+baja, y que bajar donde el ojo no lo nota cuente como subir donde sí. §16.5 lo
+llamó "por zonas (propuesta)"; ahora está en marcha y esto es el estado real.
+
+**Lo que ya existe (no se toca):** LOD por huella en pantalla (`LOD_MIN_PX`,
+`Profile::lod_radius_pixels`), culling de oclusión, expulsión de pasto por
+distancia, el rebuild estático incremental (B2) y el escaneo de partes quietas.
+
+**Lo que no existe todavía:** velocity buffers, motion vectors por objeto, VRS
+/ fragment density maps (wgpu #10898 sigue abierto; en Apple no hay VRS), y
+cualquier política que **decida** según movimiento. Nada de eso se inventó:
+este ladrillo no cambia ni un píxel de comportamiento.
+
+### 20.1 Primer ladrillo (esta rama): `rustudio_render::motion`
+
+`CameraMotion` (unidades mundo/s de traslación y rad/s de giro, a partir de
+poses sucesivas de la cámara — sólo matemática de CPU sobre transforms que el
+render ya tiene: sin readback, sin buffers nuevos, sin sincronización):
+
+- El primer frame no tiene base (cero); un dt ≤ 0 o entradas no-finitas dan
+  cero, nunca NaN.
+- Un salto > 50 m/frame o un giro > 90°/frame es un teleport/snap: se rebasea
+  la base y se reporta cero, para que Play/respawn no cuenten como "movimiento".
+- `MotionSample::smear_px(fov_y, viewport_h)` — cuántos píxeles barre el frame
+  completo por segundo por giro de cámara (la traslación depende de la
+  profundidad y es menor al importar): una órbita de 2 rad/s con fov 90° en
+  1080 px desplaza todo el frame ~1080 px/s **a cualquier profundidad**. Es el
+  número para detectar "el usuario está barriendo el mundo y cualquier pop es
+  invisible".
+
+Tests: `motion::tests` — línea recta (u/s), giro de 90° en 0.5 s (rad/s),
+estática (cero), dt = 0 (cero, no NaN), poses NaN (cero), teleport (cero y
+rebase), `smear_px` contra un caso conocido y entradas degeneradas.
+
+Sin wiring todavía a propósito: el primer cableado debe poder verificarse en
+device, y las políticas que siguen (en orden) son:
+
+1. **Telemetría observe-only** — contador en el Dev Log con la velocidad
+   angular de cámara (rad/s o smear px/s). Sin decisiones. Sirve para saber
+   cuánto del tiempo de uso real hay cámara en movimiento — condición de que
+   el resto valga algo.
+2. **Escalado de settle por movimiento** — cuando el smear supera un umbral
+   sostenido, la secuencia de cortes de resolución se comporta como el caso
+   I7 severo (el error bajo movimiento se nota menos); restore inmediato al
+   quietarse. Es el mismo `RES_SETTLE_SEVERE` de §los cortes de esta rama,
+   activado por señal de cámara en vez de sólo por promedio.
+3. **Sin expulsión / sin re-agregar durante movimiento** — no soltar pasto ni
+   props pequeños cerca de la trayectoria mientras la cámara vuela, y no
+   reponer detalle hasta que el movimiento cese (el pop ocurre igual de
+   visible con movimiento).
+4. **Residencia de texturas por huella × velocidad** — presupuestar las
+   ~70 MB de texturas de partes por huella en pantalla y velocidad aparente;
+   las texturas frías lejanas/dadas por estáticas se expulsan primero. Sólo si
+   1–3 demuestran valor en device.
+5. **VRS por región** — no: wgpu #10898 abierto y en Apple no existe; por
+   objeto sí es camino (LOD por velocidad aparente), por región no.
+
+Reglas para todos: CPU-only, cero readbacks, los picos de movimiento nunca
+*suben* calidad (sólo permiten bajar/quedarse), y nada se decide sin
+telemetría previa en el teléfono. Los números de las políticas (umbral de
+earm, duración del restore) se fijan con el Dev Log de §20.1 en mano, no a
+ojo.
+
+### 20.2 Verificación
+
+El Dev Log y el reporte actual son la base: ver `docs/DEVICE_VERIFICATION.md`
+(sección "La capa perceptual"). Nada de este ladrillo se observa en device —
+córralo, orbite, y confirmá que no hay regresión.

@@ -497,12 +497,59 @@ fn scroll_range(rt: &rustudio_engine::runtime::Runtime, r: Ref) -> Option<(glam:
     Some((cp, glam::Vec2::new(max_x, max_y)))
 }
 
+/// The ElasticBehavior for the frame at this scroll range, per axis:
+/// `Always` overshoots both axes, `Never` neither, `WhenScrollable` (the
+/// default, and what a missing property reads as) the axes whose content
+/// overflows the frame. Roblox's `Enum.ElasticBehavior`.
+fn elastic_axes(rt: &rustudio_engine::runtime::Runtime, r: Ref, max: glam::Vec2) -> (bool, bool) {
+    let w = match rt.world_mut() {
+        Some(w) => w,
+        None => return (false, false),
+    };
+    let doc = w.d();
+    let eb = rustudio_render::scene::enum_u32(doc.prop(r, "ElasticBehavior")).unwrap_or(0);
+    match eb {
+        1 => (true, true),
+        2 => (false, false),
+        // WhenScrollable (0 or anything unexpected): only the axes that scroll.
+        _ => (max.x > 0.0, max.y > 0.0),
+    }
+}
+
+/// Whether the frame's user scrolling is enabled (`ScrollingEnabled`, true
+/// by default). Gates input only — scripts can always write CanvasPosition.
+fn scrolling_enabled(rt: &rustudio_engine::runtime::Runtime, r: Ref) -> bool {
+    let Some(w) = rt.world_mut() else {
+        return true;
+    };
+    match w.d().prop(r, "ScrollingEnabled") {
+        Some(Variant::Bool(b)) => b,
+        // A missing property reads as the class default (true).
+        _ => true,
+    }
+}
+
+/// Rubber band: the share of an overshoot this side of the end the canvas
+/// actually moves (ElasticBehavior WhenScrollable/Always).
+fn elastic_rubber(v: f32, max: f32) -> f32 {
+    if v < 0.0 {
+        v * mech::GUI_ELASTIC_RESIST
+    } else if v > max {
+        max + (v - max) * mech::GUI_ELASTIC_RESIST
+    } else {
+        v
+    }
+}
+
 /// The wheel over a ScrollingFrame: its target moves by the notches
 /// (ScrollWheelDeltaAmount pixels each), within the canvas; the canvas
 /// glides there in `step_smooth_scrolls`. Another notch during a glide
 /// adds to its target (Studio's two-notch capture); after a script wrote
 /// CanvasPosition the next notch starts from the script's value.
 fn scroll_by(rt: &rustudio_engine::runtime::Runtime, r: Ref, d: [f32; 2]) {
+    if !scrolling_enabled(rt, r) {
+        return;
+    }
     let Some((cur, max)) = scroll_range(rt, r) else {
         return;
     };
@@ -518,8 +565,9 @@ fn scroll_by(rt: &rustudio_engine::runtime::Runtime, r: Ref, d: [f32; 2]) {
 }
 
 /// A finger dragging a ScrollingFrame (gui_input.rs `touch_input`): the
-/// canvas follows it at once, within its range, and any glide or fling
-/// under way ends (a landing finger sends a zero drag for that).
+/// canvas follows it at once, within its range — rubber-banding past an
+/// end where the frame's ElasticBehavior allows it — and any glide or
+/// fling under way ends (a landing finger sends a zero drag for that).
 fn scroll_drag(rt: &rustudio_engine::runtime::Runtime, r: Ref, d: [f32; 2]) {
     let Some((cur, max)) = scroll_range(rt, r) else {
         return;
@@ -529,6 +577,26 @@ fn scroll_drag(rt: &rustudio_engine::runtime::Runtime, r: Ref, d: [f32; 2]) {
     scrolls_mut(&rt.lua).0.remove(&r);
     if delta == glam::Vec2::ZERO {
         drag_rem_mut(&rt.lua).0.remove(&r);
+        // A landing finger over an overscrolled canvas: spring it home
+        // (ElasticBehavior). A wheel can never get here — its targets
+        // never leave the range.
+        if cur.x < 0.0 || cur.y < 0.0 || cur.x > max.x || cur.y > max.y {
+            let target = cur.clamp(glam::Vec2::ZERO, max).round();
+            scrolls_mut(&rt.lua).0.insert(
+                r,
+                SmoothScroll {
+                    pos: cur,
+                    vel: glam::Vec2::ZERO,
+                    target,
+                    written: cur,
+                    acc: 0.0,
+                    fling: false,
+                },
+            );
+        }
+        return;
+    }
+    if !scrolling_enabled(rt, r) {
         return;
     }
     let rem = drag_rem_mut(&rt.lua)
@@ -537,7 +605,19 @@ fn scroll_drag(rt: &rustudio_engine::runtime::Runtime, r: Ref, d: [f32; 2]) {
         .filter(|(written, _)| *written == cur)
         .map(|(_, rem)| *rem)
         .unwrap_or(glam::Vec2::ZERO);
-    let exact = (cur + rem + delta).clamp(glam::Vec2::ZERO, max);
+    let (elastic_x, elastic_y) = elastic_axes(rt, r, max);
+    let raw = cur + rem + delta;
+    let rubber = |axis: f32, max: f32, elastic: bool| {
+        if elastic {
+            elastic_rubber(axis, max)
+        } else {
+            axis.clamp(0.0, max)
+        }
+    };
+    let exact = glam::Vec2::new(
+        rubber(raw.x, max.x, elastic_x),
+        rubber(raw.y, max.y, elastic_y),
+    );
     let next = exact.round();
     drag_rem_mut(&rt.lua).0.insert(r, (next, exact - next));
     if next != cur {
@@ -549,8 +629,12 @@ fn scroll_drag(rt: &rustudio_engine::runtime::Runtime, r: Ref, d: [f32; 2]) {
 
 /// A finger that left a ScrollingFrame moving: the canvas goes on at the
 /// finger's speed (pixels a second) and slows down each frame
-/// (`step_smooth_scrolls`).
+/// (`step_smooth_scrolls`). A fling into an end stops there; the
+/// elastic overshoot lives in the drag under a finger and its release.
 fn scroll_fling(rt: &rustudio_engine::runtime::Runtime, r: Ref, v: [f32; 2]) {
+    if !scrolling_enabled(rt, r) {
+        return;
+    }
     let Some((cur, _)) = scroll_range(rt, r) else {
         return;
     };
@@ -564,14 +648,15 @@ fn scroll_fling(rt: &rustudio_engine::runtime::Runtime, r: Ref, v: [f32; 2]) {
         .insert(r, SmoothScroll { pos: cur, vel: per_frame, target: cur, written: cur, acc: 0.0, fling: true });
 }
 
-/// One frame of the gliding ScrollingFrames (`scroll_by`), in steps of
-/// Studio's 60 Hz frame (assumed: the capture has no timestamps): the speed
-/// eases toward a share of the distance left (mech GUI_SCROLL_EASE_*),
-/// CanvasPosition takes whole pixels as Studio reports them, and lands
-/// exactly on the target. The scroll range is read again each frame: a
-/// canvas that shrank mid-glide pulls the target in, and the canvas never
-/// goes past either end (rustudio's rule; no Studio capture of a resize
-/// mid-glide).
+/// One frame of the gliding ScrollingFrames (`scroll_by`, `scroll_fling`,
+/// `scroll_drag`'s spring-back), in steps of Studio's 60 Hz frame
+/// (assumed: the capture has no timestamps): the speed eases toward a
+/// share of the distance left (mech GUI_SCROLL_EASE_*), CanvasPosition
+/// takes whole pixels as Studio reports them, and lands exactly on the
+/// target. The scroll range is read again each frame: a canvas that shrank
+/// mid-glide pulls the target in. Without ElasticBehavior the canvas stops
+/// at either end; with it an overshoot rides a spring home (mech
+/// GUI_ELASTIC_*).
 pub fn step_smooth_scrolls(rt: &rustudio_engine::runtime::Runtime, dt: f32) {
     let lua = &rt.lua;
     let todo: Vec<Ref> = match lua.app_data_ref::<SmoothScrolls>() {
@@ -580,6 +665,18 @@ pub fn step_smooth_scrolls(rt: &rustudio_engine::runtime::Runtime, dt: f32) {
     };
     for r in todo {
         let range = scroll_range(rt, r);
+        let mut elastic = match &range {
+            Some((_, max)) => elastic_axes(rt, r, *max),
+            None => (false, false),
+        };
+        // A fling carries real velocity the spring cannot dissipate without
+        // slinging the canvas back into the interior; it stops at the end
+        // (the elastic effect belongs to the drag under a finger and its
+        // release, which the ease glide springs back without gaining energy).
+        let is_fling = lua.app_data_ref::<SmoothScrolls>().and_then(|m| m.0.get(&r).map(|s| s.fling)).unwrap_or(false);
+        if is_fling {
+            elastic = (false, false);
+        }
         let next = {
             let mut m = scrolls_mut(lua);
             let Some(s) = m.0.get_mut(&r) else { continue };
@@ -602,15 +699,28 @@ pub fn step_smooth_scrolls(rt: &rustudio_engine::runtime::Runtime, dt: f32) {
                     s.vel += (want - s.vel) * mech::GUI_SCROLL_EASE_BLEND;
                     s.pos += s.vel;
                 }
-                // Past an end (the canvas shrank, or the fling reached it):
-                // stop there on that axis.
+                // Past an end: with ElasticBehavior the canvas rides a spring
+                // home (the rubber band under a finger, the settle for a
+                // fling); without it the canvas stops there on that axis.
                 let held = s.pos.clamp(glam::Vec2::ZERO, max);
-                s.vel = glam::Vec2::select(held.cmpne(s.pos), glam::Vec2::ZERO, s.vel);
-                s.pos = held;
+                for axis in 0..2 {
+                    let over = s.pos[axis] != held[axis];
+                    if !over {
+                        continue;
+                    }
+                    if (axis == 0 && elastic.0) || (axis == 1 && elastic.1) {
+                        s.vel[axis] = (s.vel[axis] + (held[axis] - s.pos[axis]) * mech::GUI_ELASTIC_PULL)
+                            * mech::GUI_ELASTIC_DAMP;
+                    } else {
+                        s.vel[axis] = 0.0;
+                        s.pos[axis] = held[axis];
+                    }
+                }
             }
             if s.fling {
-                // (it stops where it is: the target is wherever it got to)
-                s.target = s.pos.round();
+                // (it stops where it is: the target is wherever it got to,
+                // clamped to the canvas)
+                s.target = s.pos.clamp(glam::Vec2::ZERO, max).round();
             }
             let done = (s.target - s.pos).abs().max_element() < 0.5 && s.vel.abs().max_element() < 0.5;
             let out = if done { s.target } else { s.pos.round() };
@@ -628,6 +738,304 @@ pub fn step_smooth_scrolls(rt: &rustudio_engine::runtime::Runtime, dt: f32) {
         }
     }
     rt.dispatch();
+}
+
+// ---------------------------------------------------------------------------
+// Edit-mode interactive UI tool (src/viewport.rs): the editor has no game
+// runtime, so the ScrollingFrame glide/fling/rubber-band runs against the
+// edit document itself. Same physics as the Play session above; CanvasPosition
+// is written live (no undo entries — scrolling is not a document edit).
+
+/// The edit view's drag/glide state: held by `Game` while the interactive
+/// UI tool is in use.
+#[derive(Default)]
+pub struct EditScrolls {
+    smooth: HashMap<Ref, SmoothScroll>,
+    remainders: HashMap<Ref, (glam::Vec2, glam::Vec2)>,
+}
+
+/// Whether the frame's user scrolling is enabled (`ScrollingEnabled`, true
+/// by default). Gates input only — scripts in Play, or the edit tool, can
+/// always write CanvasPosition.
+fn edit_scrolling_enabled(d: &Document, r: Ref) -> bool {
+    match d.prop(r, "ScrollingEnabled") {
+        Some(Variant::Bool(b)) => b,
+        // A missing property reads as the class default (true).
+        _ => true,
+    }
+}
+
+fn edit_elastic_axes(d: &Document, r: Ref, max: glam::Vec2) -> (bool, bool) {
+    let eb = rustudio_render::scene::enum_u32(d.prop(r, "ElasticBehavior")).unwrap_or(0);
+    match eb {
+        1 => (true, true),
+        2 => (false, false),
+        // WhenScrollable (0 or anything unexpected): only the axes that scroll.
+        _ => (max.x > 0.0, max.y > 0.0),
+    }
+}
+
+/// The frame's CanvasPosition and scroll range from its last layout in the
+/// edit view, redone with the current CanvasSize when the layout recorded
+/// how (an AutomaticCanvasSize canvas). None when the frame is gone.
+fn edit_scroll_range(
+    d: &Document,
+    layout: &HashMap<Ref, rustudio_engine::gui::GuiBox>,
+    r: Ref,
+) -> Option<(glam::Vec2, glam::Vec2)> {
+    if !d.exists(r) {
+        return None;
+    }
+    let cp = match d.prop(r, "CanvasPosition") {
+        Some(Variant::Vector2(v)) => glam::Vec2::new(v.x, v.y),
+        _ => glam::Vec2::ZERO,
+    };
+    let laid = layout.get(&r);
+    let size = laid.map(|b| b.size).unwrap_or([0.0, 0.0]);
+    let win = laid.and_then(|b| b.window).unwrap_or(size);
+    let cs_prop = match d.prop(r, "CanvasSize") {
+        Some(Variant::UDim2(u)) => Some([u.x.scale, u.x.offset as f32, u.y.scale, u.y.offset as f32]),
+        _ => None,
+    };
+    let sd = rustudio_render::scene::enum_u32(d.prop(r, "ScrollingDirection")).unwrap_or(4);
+    let cs = match (
+        laid.and_then(|b| cs_prop.and_then(|c| b.canvas_for(c))),
+        laid.and_then(|b| b.canvas),
+        cs_prop,
+    ) {
+        (Some(c), _, _) => c,
+        (None, Some(c), _) => c,
+        (None, None, Some(u)) => [u[0] * size[0] + u[1], u[2] * size[1] + u[3]],
+        _ => size,
+    };
+    let max_x = if sd == 2 { 0.0 } else { (cs[0] - win[0]).max(0.0) };
+    let max_y = if sd == 1 { 0.0 } else { (cs[1] - win[1]).max(0.0) };
+    Some((cp, glam::Vec2::new(max_x, max_y)))
+}
+
+/// CanvasPosition writes are live and NOT undoable on purpose: scrolling
+/// is a view action (Studio does not make wheel/drag scrolling an undo
+/// step either), and an undo that jumped the canvas would surprise.
+fn edit_write_canvas(d: &mut Document, r: Ref, v: glam::Vec2) {
+    d.set_prop_live(
+        r,
+        ustr("CanvasPosition"),
+        Variant::Vector2(rbx_dom_weak::types::Vector2::new(v.x, v.y)),
+    );
+}
+
+/// The wheel over a ScrollingFrame in the edit view: the target glides in
+/// `edit_step_smooth_scrolls` (Studio's notch easing, as in Play).
+pub fn edit_scroll_by(
+    d: &Document,
+    layout: &HashMap<Ref, rustudio_engine::gui::GuiBox>,
+    st: &mut EditScrolls,
+    r: Ref,
+    delta: [f32; 2],
+) {
+    if !edit_scrolling_enabled(d, r) {
+        return;
+    }
+    let Some((cur, max)) = edit_scroll_range(d, layout, r) else {
+        return;
+    };
+    let delta = glam::Vec2::new(delta[0], delta[1]) * mech::GUI_SCROLL_PX_PER_POINT;
+    st.remainders.remove(&r);
+    let fresh = SmoothScroll { pos: cur, vel: glam::Vec2::ZERO, target: cur, written: cur, acc: 0.0, fling: false };
+    let s = st.smooth.entry(r).or_insert(fresh);
+    if s.written != cur {
+        *s = SmoothScroll { pos: cur, vel: glam::Vec2::ZERO, target: cur, written: cur, acc: 0.0, fling: false };
+    }
+    s.target = (s.target + delta).clamp(glam::Vec2::ZERO, max);
+}
+
+/// A finger dragging a ScrollingFrame in the edit view: the canvas follows
+/// at once (rubber-banded under ElasticBehavior), release springs home.
+pub fn edit_scroll_drag(
+    d: &mut Document,
+    layout: &HashMap<Ref, rustudio_engine::gui::GuiBox>,
+    st: &mut EditScrolls,
+    r: Ref,
+    delta: [f32; 2],
+) {
+    let Some((cur, max)) = edit_scroll_range(d, layout, r) else {
+        return;
+    };
+    // (ScrollingDirection is in the range: the other axis has none)
+    let delta = glam::Vec2::new(delta[0], delta[1]) * mech::GUI_SCROLL_PX_PER_POINT;
+    st.smooth.remove(&r);
+    if delta == glam::Vec2::ZERO {
+        st.remainders.remove(&r);
+        // A landing finger over an overscrolled canvas: spring it home
+        // (ElasticBehavior). A wheel can never get here — its targets
+        // never leave the range.
+        if cur.x < 0.0 || cur.y < 0.0 || cur.x > max.x || cur.y > max.y {
+            let target = cur.clamp(glam::Vec2::ZERO, max).round();
+            st.smooth.insert(
+                r,
+                SmoothScroll { pos: cur, vel: glam::Vec2::ZERO, target, written: cur, acc: 0.0, fling: false },
+            );
+        }
+        return;
+    }
+    if !edit_scrolling_enabled(d, r) {
+        return;
+    }
+    let rem = st
+        .remainders
+        .get(&r)
+        .filter(|(written, _)| *written == cur)
+        .map(|(_, rem)| *rem)
+        .unwrap_or(glam::Vec2::ZERO);
+    let (elastic_x, elastic_y) = edit_elastic_axes(d, r, max);
+    let raw = cur + rem + delta;
+    let rubber = |axis: f32, max: f32, elastic: bool| {
+        if elastic {
+            elastic_rubber(axis, max)
+        } else {
+            axis.clamp(0.0, max)
+        }
+    };
+    let exact = glam::Vec2::new(
+        rubber(raw.x, max.x, elastic_x),
+        rubber(raw.y, max.y, elastic_y),
+    );
+    let next = exact.round();
+    st.remainders.insert(r, (next, exact - next));
+    if next != cur {
+        edit_write_canvas(d, r, next);
+    }
+}
+
+/// A finger that left a ScrollingFrame moving in the edit view: the canvas
+/// goes on at the finger's speed and slows down.
+pub fn edit_scroll_fling(
+    d: &Document,
+    layout: &HashMap<Ref, rustudio_engine::gui::GuiBox>,
+    st: &mut EditScrolls,
+    r: Ref,
+    v: [f32; 2],
+) {
+    if !edit_scrolling_enabled(d, r) {
+        return;
+    }
+    let Some((cur, _)) = edit_scroll_range(d, layout, r) else {
+        return;
+    };
+    st.remainders.remove(&r);
+    let per_frame = glam::Vec2::new(v[0], v[1]) * mech::GUI_SCROLL_PX_PER_POINT / 60.0;
+    if per_frame.abs().max_element() < 0.5 {
+        return;
+    }
+    st.smooth.insert(
+        r,
+        SmoothScroll { pos: cur, vel: per_frame, target: cur, written: cur, acc: 0.0, fling: true },
+    );
+}
+
+/// One frame of the edit view's gliding ScrollingFrames: the same 60 Hz
+/// steps and spring as `step_smooth_scrolls`, written live into the edit
+/// document. Anything else moved CanvasPosition (the Properties panel, a
+/// file reload) ends the glide.
+pub fn edit_step_smooth_scrolls(
+    d: &mut Document,
+    layout: &HashMap<Ref, rustudio_engine::gui::GuiBox>,
+    st: &mut EditScrolls,
+    dt: f32,
+) {
+    let todo: Vec<Ref> = st.smooth.keys().copied().collect();
+    for r in todo {
+        let range = edit_scroll_range(d, layout, r);
+        let mut elastic = match &range {
+            Some((_, max)) => edit_elastic_axes(d, r, *max),
+            None => (false, false),
+        };
+        // A fling carries real velocity the spring cannot dissipate; it
+        // stops at the end, like Play.
+        let is_fling = st.smooth.get(&r).map(|s| s.fling).unwrap_or(false);
+        if is_fling {
+            elastic = (false, false);
+        }
+        let next = {
+            let Some(s) = st.smooth.get_mut(&r) else { continue };
+            let Some((_, max)) = range.filter(|(now, _)| *now == s.written) else {
+                // Gone, or a property edit moved the canvas.
+                st.smooth.remove(&r);
+                continue;
+            };
+            s.target = s.target.clamp(glam::Vec2::ZERO, max);
+            s.acc += dt.max(0.0);
+            let frame = 1.0 / 60.0;
+            while s.acc >= frame * 0.999 {
+                s.acc -= frame;
+                if s.fling {
+                    s.pos += s.vel;
+                    s.vel *= mech::GUI_TOUCH_FLING_DECAY;
+                } else {
+                    let want = (s.target - s.pos) * mech::GUI_SCROLL_EASE_PULL;
+                    s.vel += (want - s.vel) * mech::GUI_SCROLL_EASE_BLEND;
+                    s.pos += s.vel;
+                }
+                let held = s.pos.clamp(glam::Vec2::ZERO, max);
+                for axis in 0..2 {
+                    let over = s.pos[axis] != held[axis];
+                    if !over {
+                        continue;
+                    }
+                    if (axis == 0 && elastic.0) || (axis == 1 && elastic.1) {
+                        s.vel[axis] = (s.vel[axis] + (held[axis] - s.pos[axis]) * mech::GUI_ELASTIC_PULL)
+                            * mech::GUI_ELASTIC_DAMP;
+                    } else {
+                        s.vel[axis] = 0.0;
+                        s.pos[axis] = held[axis];
+                    }
+                }
+            }
+            if s.fling {
+                s.target = s.pos.clamp(glam::Vec2::ZERO, max).round();
+            }
+            let done = (s.target - s.pos).abs().max_element() < 0.5 && s.vel.abs().max_element() < 0.5;
+            let out = if done { s.target } else { s.pos.round() };
+            let changed = out != s.written;
+            s.written = out;
+            if done {
+                st.smooth.remove(&r);
+            }
+            changed.then_some(out)
+        };
+        if let Some(v) = next {
+            edit_write_canvas(d, r, v);
+        }
+    }
+}
+
+/// Applies the edit-view GUI events this frame produced while the
+/// interactive UI tool is on: scrolling goes into the edit document (no
+/// game runtime to hand it to), TextBox commits write `Text`, everything
+/// else (script signals) is dropped — the edit view runs nothing.
+pub fn edit_apply_gui_events(
+    d: &mut Document,
+    layout: &HashMap<Ref, rustudio_engine::gui::GuiBox>,
+    st: &mut EditScrolls,
+    events: impl Iterator<Item = rustudio_engine::gui::GuiEvent>,
+) {
+    use rustudio_engine::gui::GuiEvent;
+    for ev in events {
+        match ev {
+            GuiEvent::Scroll(r, delta) => edit_scroll_by(d, layout, st, r, delta),
+            GuiEvent::ScrollDrag(r, delta) => edit_scroll_drag(d, layout, st, r, delta),
+            GuiEvent::Fling(r, v) => edit_scroll_fling(d, layout, st, r, v),
+            GuiEvent::SetText(r, text) => {
+                // Text commits are document edits — undoable, merged per
+                // box (a keystroke storm is one step), like the property grid.
+                d.set_props("Set Text", vec![(r, ustr("Text"), Variant::String(text))], Some(format!("interact_text:{r:?}")));
+            }
+            GuiEvent::TextBoxUpdate { r, text: Some(t), .. } => {
+                d.set_props("Set Text", vec![(r, ustr("Text"), Variant::String(t))], Some(format!("interact_text:{r:?}")));
+            }
+            _ => {}
+        }
+    }
 }
 
 fn sound_key(r: Ref) -> u64 {
@@ -3250,6 +3658,8 @@ mod scroll_tests {
     /// A finger's drag moves the canvas at once, within the canvas
     /// (ScrollingDirection decides the axes); a fling keeps it moving and
     /// slows it down to a stop short of the end, or to the end.
+    /// (ElasticBehavior = Never here: the old hard-clamp contract; the
+    /// elastic paths have their own tests.)
     #[test]
     fn a_dragged_canvas_follows_and_a_flung_one_slows_down() {
         use rbx_dom_weak::types::{UDim, UDim2};
@@ -3259,7 +3669,8 @@ mod scroll_tests {
         let sf = d.dom.insert(
             gui,
             InstanceBuilder::new("ScrollingFrame")
-                .with_property("CanvasSize", UDim2::new(UDim::new(0.0, 0), UDim::new(0.0, 1000))),
+                .with_property("CanvasSize", UDim2::new(UDim::new(0.0, 0), UDim::new(0.0, 1000)))
+                .with_property("ElasticBehavior", Variant::Enum(rbx_dom_weak::types::Enum::from_u32(2))),
         );
         let rt = Runtime::new().unwrap();
         rt.enter(World::new(d, RunMode::Run));
@@ -3317,5 +3728,253 @@ mod scroll_tests {
         rt.set(sf, "ScrollingDirection", Value::UserData(rt.lua.create_userdata(LEnumItem::from_name("ScrollingDirection", "X").unwrap()).unwrap()));
         scroll_drag(&rt, sf, [0.0, 100.0]);
         assert_eq!(canvas_y(&rt, sf), 0.0);
+    }
+
+    fn canvas_xy(rt: &Runtime, r: Ref) -> (f32, f32) {
+        match rt.world_mut().unwrap().d().prop(r, "CanvasPosition") {
+            Some(Variant::Vector2(v)) => (v.x, v.y),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    fn elastic_frame(d: &mut Document, behavior: u32) -> Ref {
+        use rbx_dom_weak::types::{UDim, UDim2};
+        let sg = d.find_child(d.dom.root_ref(), "StarterGui").unwrap();
+        let gui = d.dom.insert(sg, InstanceBuilder::new("ScreenGui"));
+        d.dom.insert(
+            gui,
+            InstanceBuilder::new("ScrollingFrame")
+                .with_property("CanvasSize", UDim2::new(UDim::new(0.0, 0), UDim::new(0.0, 1000)))
+                .with_property("ElasticBehavior", Variant::Enum(rbx_dom_weak::types::Enum::from_u32(behavior))),
+        )
+    }
+
+    /// ElasticBehavior.WhenScrollable (the default): a drag past an end
+    /// rubber-bands past it instead of clamping, and the canvas springs
+    /// home when the finger lifts.
+    #[test]
+    fn elastic_when_scrollable_rubber_bands_and_springs_home() {
+        let mut d = Document::new_place();
+        let sf = elastic_frame(&mut d, 0);
+        let rt = Runtime::new().unwrap();
+        rt.enter(World::new(d, RunMode::Run));
+        rt.bind_globals().unwrap();
+
+        // The vertical axis can scroll (canvas 1000 > frame 0): past the
+        // bottom edge the canvas follows at GUI_ELASTIC_RESIST of the
+        // overshoot.
+        scroll_drag(&rt, sf, [0.0, 2000.0]);
+        let (_, y) = canvas_xy(&rt, sf);
+        assert_eq!(y, (1000.0 + 1000.0 * mech::GUI_ELASTIC_RESIST).round(), "{y}");
+
+        // Past the top edge: negative canvas, rubber-banded the same way.
+        scroll_drag(&rt, sf, [0.0, -5000.0]);
+        let (_, y) = canvas_xy(&rt, sf);
+        let expected = (1350.0 - 5000.0_f32) * mech::GUI_ELASTIC_RESIST;
+        assert!((y - expected).abs() <= 2.0, "{y} vs {expected}");
+        assert!(y < 0.0);
+
+        // Landing the finger springs the canvas home.
+        scroll_drag(&rt, sf, [0.0, 0.0]);
+        for _ in 0..600 {
+            step_smooth_scrolls(&rt, 1.0 / 60.0);
+        }
+        assert_eq!(canvas_y(&rt, sf), 0.0);
+        // (sanity: no horizontal overscroll with WhenScrollable and no
+        // horizontal content overflow)
+        scroll_drag(&rt, sf, [300.0, 0.0]);
+        assert_eq!(canvas_xy(&rt, sf).0, 0.0);
+    }
+
+    /// ElasticBehavior.Always: both axes rubber-band, even the ones whose
+    /// content fits the frame.
+    #[test]
+    fn elastic_always_overscrolls_a_non_scrollable_axis() {
+        let mut d = Document::new_place();
+        let sf = elastic_frame(&mut d, 1);
+        let rt = Runtime::new().unwrap();
+        rt.enter(World::new(d, RunMode::Run));
+        rt.bind_globals().unwrap();
+
+        scroll_drag(&rt, sf, [300.0, 0.0]);
+        let (x, _) = canvas_xy(&rt, sf);
+        assert_eq!(x, (300.0 * mech::GUI_ELASTIC_RESIST).round(), "{x}");
+        // Landing the finger springs it home too.
+        scroll_drag(&rt, sf, [0.0, 0.0]);
+        for _ in 0..600 {
+            step_smooth_scrolls(&rt, 1.0 / 60.0);
+        }
+        assert_eq!(canvas_xy(&rt, sf).0, 0.0);
+    }
+
+    /// A fling into an end stops at the end (a fling carries real velocity
+    /// the elastic spring cannot dissipate without slinging the canvas
+    /// back into the interior); the elastic overshoot lives in the drag
+    /// under a finger and its release.
+    #[test]
+    fn a_fling_into_the_end_stops_there() {
+        let mut d = Document::new_place();
+        let sf = elastic_frame(&mut d, 1);
+        let rt = Runtime::new().unwrap();
+        rt.enter(World::new(d, RunMode::Run));
+        rt.bind_globals().unwrap();
+
+        scroll_fling(&rt, sf, [0.0, -6000.0]);
+        for _ in 0..600 {
+            step_smooth_scrolls(&rt, 1.0 / 60.0);
+        }
+        assert_eq!(canvas_y(&rt, sf), 0.0);
+    }
+
+    /// ScrollingEnabled = false: user input cannot move the canvas
+    /// (a script can still write CanvasPosition).
+    #[test]
+    fn scrolling_enabled_false_blocks_user_input() {
+        let mut d = Document::new_place();
+        let sf = elastic_frame(&mut d, 2);
+        let rt = Runtime::new().unwrap();
+        rt.enter(World::new(d, RunMode::Run));
+        rt.bind_globals().unwrap();
+        rt.set(sf, "ScrollingEnabled", Value::Boolean(false));
+
+        scroll_drag(&rt, sf, [0.0, 500.0]);
+        assert_eq!(canvas_y(&rt, sf), 0.0);
+        scroll_by(&rt, sf, [0.0, 500.0]);
+        for _ in 0..60 {
+            step_smooth_scrolls(&rt, 1.0 / 60.0);
+        }
+        assert_eq!(canvas_y(&rt, sf), 0.0);
+        scroll_fling(&rt, sf, [0.0, 6000.0]);
+        for _ in 0..60 {
+            step_smooth_scrolls(&rt, 1.0 / 60.0);
+        }
+        assert_eq!(canvas_y(&rt, sf), 0.0);
+        // A script writing CanvasPosition still works.
+        rt.set(sf, "CanvasPosition", Value::UserData(rt.lua.create_userdata(rustudio_engine::ltypes::LVector2(glam::Vec2::new(0.0, 42.0))).unwrap()));
+        assert_eq!(canvas_y(&rt, sf), 42.0);
+    }
+}
+
+#[cfg(test)]
+mod edit_scroll_tests {
+    use super::*;
+
+    fn canvas_y(d: &Document, r: Ref) -> f32 {
+        match d.prop(r, "CanvasPosition") {
+            Some(Variant::Vector2(v)) => v.y,
+            _ => 0.0,
+        }
+    }
+
+    fn frame(d: &mut Document) -> Ref {
+        use rbx_dom_weak::types::{UDim, UDim2};
+        let sg = d.find_child(d.dom.root_ref(), "StarterGui").unwrap();
+        let gui = d.dom.insert(sg, InstanceBuilder::new("ScreenGui"));
+        d.dom.insert(
+            gui,
+            InstanceBuilder::new("ScrollingFrame")
+                .with_property("CanvasSize", UDim2::new(UDim::new(0.0, 0), UDim::new(0.0, 1000)))
+                // Never: the hard clamp, so the asserts are exact.
+                .with_property("ElasticBehavior", Variant::Enum(rbx_dom_weak::types::Enum::from_u32(2))),
+        )
+    }
+
+    fn layout_for(r: Ref) -> HashMap<Ref, rustudio_engine::gui::GuiBox> {
+        let mut layout = HashMap::new();
+        layout.insert(
+            r,
+            rustudio_engine::gui::GuiBox {
+                pos: [0.0, 0.0],
+                size: [100.0, 200.0],
+                rot: 0.0,
+                text: None,
+                text_fits: false,
+                canvas: Some([100.0, 1000.0]),
+                window: Some([100.0, 200.0]),
+                canvas_fit: None,
+            },
+        );
+        layout
+    }
+
+    /// The edit-mode counterpart of the Play scroll tests: the editor has
+    /// no runtime, so the events land on the document directly — and the
+    /// canvas writes are not undo steps.
+    #[test]
+    fn edit_tool_drags_glides_and_scrolls_without_undo() {
+        let mut d = Document::new_place();
+        let sf = frame(&mut d);
+        let layout = layout_for(sf);
+        let mut st = EditScrolls::default();
+        let before = d.undo_len();
+
+        edit_scroll_drag(&mut d, &layout, &mut st, sf, [0.0, 30.0]);
+        assert_eq!(canvas_y(&d, sf), 30.0, "a drag moves the canvas at once");
+        edit_scroll_drag(&mut d, &layout, &mut st, sf, [0.0, 99999.0]);
+        assert_eq!(canvas_y(&d, sf), 800.0, "clamped at the canvas end (1000 - 200)");
+        edit_scroll_drag(&mut d, &layout, &mut st, sf, [0.0, -99999.0]);
+        assert_eq!(canvas_y(&d, sf), 0.0, "clamped at the top");
+
+        edit_scroll_by(&d, &layout, &mut st, sf, [0.0, 4.0]);
+        for _ in 0..180 {
+            edit_step_smooth_scrolls(&mut d, &layout, &mut st, 1.0 / 60.0);
+        }
+        let y = canvas_y(&d, sf);
+        assert!(y > 0.0, "the wheel target glides in ({y})");
+
+        assert_eq!(d.undo_len(), before, "scrolling is not an undo step");
+    }
+
+    /// A TextBox commit through the tool is a document edit: one undo
+    /// step, merged per box while typing, not a live-write slipped past
+    /// history.
+    #[test]
+    fn edit_tool_text_commit_is_undoable_and_merged() {
+        let mut d = Document::new_place();
+        let sg = d.find_child(d.dom.root_ref(), "StarterGui").unwrap();
+        let gui = d.dom.insert(sg, InstanceBuilder::new("ScreenGui"));
+        let tb = d.dom.insert(gui, InstanceBuilder::new("TextBox"));
+        let layout = HashMap::new();
+        let mut st = EditScrolls::default();
+        let before = d.undo_len();
+        edit_apply_gui_events(
+            &mut d,
+            &layout,
+            &mut st,
+            vec![
+                rustudio_engine::gui::GuiEvent::TextBoxUpdate {
+                    r: tb,
+                    text: Some("h".into()),
+                    cursor: None,
+                    selection: None,
+                },
+                rustudio_engine::gui::GuiEvent::TextBoxUpdate {
+                    r: tb,
+                    text: Some("hi".into()),
+                    cursor: None,
+                    selection: None,
+                },
+            ]
+            .into_iter(),
+        );
+        match d.prop(tb, "Text") {
+            Some(Variant::String(s)) => assert_eq!(s, "hi"),
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(d.undo_len(), before + 1, "typing coalesces into one undo step");
+
+        // A committed SetText lands in the same merge window: one step for
+        // the session (the property grid merges the same way).
+        edit_apply_gui_events(
+            &mut d,
+            &layout,
+            &mut st,
+            vec![rustudio_engine::gui::GuiEvent::SetText(tb, "done".into())].into_iter(),
+        );
+        match d.prop(tb, "Text") {
+            Some(Variant::String(s)) => assert_eq!(s, "done"),
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(d.undo_len(), before + 1, "the text session is one undo step");
     }
 }

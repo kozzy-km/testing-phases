@@ -695,6 +695,9 @@ pub const GUI_TOUCH_FLING_BLEND: f32 = 0.6; // ScrollingFrame under a finger: ea
 pub const GUI_TOUCH_FLING_HOLD_MS: u64 = 80; // … a finger whose last move is older than this when it lifts had stopped: no fling (rustudio's own)
 pub const GUI_TOUCH_FLING_MIN_PX_S: f32 = 60.0; // … slower than this (GUI pixels a second) flings nothing (rustudio's own)
 pub const GUI_TOUCH_FLING_DECAY: f32 = 0.95; // … the flung canvas keeps this share of its speed each 60 Hz frame, and stops under half a pixel a frame (rustudio's own; Roblox's curve isn't captured)
+pub const GUI_ELASTIC_RESIST: f32 = 0.35; // ScrollingFrame overscroll while a finger drags past an end (ElasticBehavior WhenScrollable/Always): the share of each pixel past the end the canvas follows (rustudio's own; iOS rubber-band shape)
+pub const GUI_ELASTIC_PULL: f32 = 0.16; // … and the spring pulling an overshot canvas home each 60 Hz frame (rustudio's own)
+pub const GUI_ELASTIC_DAMP: f32 = 0.82; // … the velocity share that survives each 60 Hz frame of the spring (critically-ish damped; rustudio's own)
 pub const GUI_SCROLL_PX_PER_NOTCH: f32 = 100.0; // FInt ScrollWheelDeltaAmount default (.data Studio, registered by Studio, used at Studio)
 pub const QUERY_GRID_CELL: f32 = 16.0; // studs: spatial grid cell for Raycast / GetPartBoundsInBox / GetPartsInPart
 pub const QUERY_GRID_MAX_CELLS: usize = 512; // parts spanning more cells than this are always tested
@@ -1304,16 +1307,26 @@ pub const RES_UP_STEP: f32 = 1.04;
 /// scene textures and bind groups, and those first frames measure the
 /// reallocation, not the workload.
 pub const RES_SETTLE: u16 = 45;
-/// Sustained over-target frames before shrinking (~0.3 s at 60 fps).
-pub const RES_OVER_FRAMES: u16 = 20;
+/// Sustained over-target frames before shrinking (~0.2 s at 60 fps).
+pub const RES_OVER_FRAMES: u16 = 12;
 /// Sustained frames with headroom before growing back (~2.5 s). Deliberately
 /// much longer than the shrink: giving pixels back is the risky direction.
 pub const RES_UNDER_FRAMES: u16 = 150;
-/// Floor for that wait when the headroom is deep. Same 20 frames the shrink
+/// Floor for that wait when the headroom is deep. Same 12 frames the shrink
 /// direction waits (`RES_OVER_FRAMES`): handing pixels back with 2x room is no
 /// riskier than taking them away when over target. Without a floor the wait
 /// would scale to zero and a single fast frame could step.
 pub const RES_UNDER_MIN_FRAMES: u16 = 20;
+/// The mean frame time at which "over target" is not a brush but a miss by
+/// half again. Evidence this far over is deciding on the whole window, not a
+/// jitter: the settle after a down-cut taken on it shrinks (below).
+pub const RES_SEVERE_MS: f32 = RES_TARGET_MS * 1.4;
+/// The settle after a down-cut taken on a severely over-budget window
+/// (~0.25 s at 60 fps). Halves the time between consecutive cuts on a
+/// plunging frame rate, while the realloc hitch per cut still paces the
+/// cuts — mild overshoot keeps RES_SETTLE untouched, and this floor still
+/// allows no more than ~4 cuts per second.
+pub const RES_SETTLE_SEVERE: u16 = 15;
 /// Below this many pixels there is nothing worth reclaiming.
 pub const RES_MIN_PX: u32 = 200_000;
 /// I5: how far the scene's own cost has to drift before the evidence gathered

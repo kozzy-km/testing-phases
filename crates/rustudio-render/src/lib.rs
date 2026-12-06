@@ -37,3 +37,4 @@ pub mod lighting;
 pub mod scene;
 pub mod camera;
 pub mod snapshot;
+pub mod motion;
