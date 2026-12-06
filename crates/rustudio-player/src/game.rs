@@ -41,6 +41,16 @@ pub struct Game {
     /// re-rendering, but only while this signature still matches — a moved
     /// camera or an edited document forces a fresh render (src/motion.rs).
     pub ui_anim_sig: Option<(u64, glam::Vec3, glam::Vec3)>,
+    /// The world state the last rendered frame depicted. A frame whose world
+    /// is bit-identical to the previous one is a re-measurement of the same
+    /// picture: it may pull the governors' quality down, but it may never
+    /// hand quality back — 60 cheap renders of a still Baseplate are one
+    /// measurement repeated, not 60, and letting them climb was how the
+    /// governor popped the level from the floor to the top and then dropped
+    /// the frame rate the moment a cloud or the environment probe switched
+    /// on. Static frames go through the same downward-only rule as probes;
+    /// a moved camera or an edited document re-enables climbing.
+    pub(crate) quality_scene_sig: Option<(u64, glam::Vec3, glam::Vec3)>,
     pub doc: Document,
     pub cam: Camera,
     pub scene: Scene,
@@ -226,6 +236,7 @@ impl Game {
             last_frame_probe: false,
             scene_synced_frame: 0,
             ui_anim_sig: None,
+            quality_scene_sig: None,
             doc: Document::new_place(),
             cam: Camera::default(),
             scene: Scene::default(),

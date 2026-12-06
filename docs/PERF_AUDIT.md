@@ -1759,6 +1759,44 @@ Tests: `quality::tests::an_idle_gap_with_a_cheap_scene_is_not_evidence`
 "stalled"; fallaba antes de este cambio). El contrato previo de
 `an_idle_edit_viewports_long_gaps_are_not_pressure` se conserva intacto.
 
+### 19.3 Still-scene rule: el mundo quieto nunca devuelve calidad
+
+La regla del recast dejaba un camino abierto: los frames a **cadencia
+plena** cuyo mundo es idéntico al del frame anterior — mismo `journal_end()`,
+mismo `cam.pos`, mismo `cam.forward()` — son re-mediciones del mismo cuadro,
+no evidencia nueva. En un mapa estático, cualquier cosa que mantenga el
+repaint vivo (el sway de pasto a 60 fps, un timer de chrome, el Dev Log a
+200 ms, las nubes animadas) alimentaba a los gobernadores con frames de
+~8 ms que claro que sostenían 60 fps: headroom profundo, bajo y bajo otra
+vez, y el multi-step de `Automatic` (render_average × 2 ≥ umbral en cada
+fila) subía del piso a nivel 18+ en segundos — encendiendo nubes (>10), el
+env probe y MSAA de golpe, y tirando los fps cuando la escena pasaba el
+acantilado. Después el gobernador cortaba, y al rato volvía a subir:
+"me quedo quieto, la calidad sube y los fps se caen de golpe".
+
+Cambios:
+
+* `draw_world` calcula la firma del mundo **antes** de alimentar a los
+  gobernadores y la compara con la del frame anterior
+  (`Game::quality_scene_sig`). Un mundo bit-idéntico se alimenta por las
+  rutas **still-scene**: `Automatic::observe_gated_static` y
+  `AdaptiveScale::observe_static`. Misma semántica que el probe — pueden
+  tirar la calidad *para abajo*, nunca devolverla — pero a diferencia del
+  probe **sí dejan pasar el budget carry de un resize**
+  (`apply_budget` al cambiar `native_px`): rotar el teléfono sobre un mapa
+  quieto re-deriva la escala de la budget medida en vez de quedarse
+  atrapada bajo nativo hasta que la cámara se mueva.
+* Los frames reales con mundo cambiado (cámara, edición, Play) no cambian
+  de ruta: suben y bajan como siempre. El contrato del multi-step y el
+  `CHROME_SETTLE` no se tocan.
+* El Dev Log puede nombrar al culpable: los still-scene que no mueven el
+  nivel se cuentan en `q gate still scene`.
+
+Tests: `a_still_scene_never_hands_pixels_back`,
+`a_still_scene_may_still_be_pulled_down`,
+`a_resize_of_a_still_scene_still_carries_the_pixel_budget`,
+`a_still_scene_never_hands_detail_back`.
+
 ## 20. La capa perceptual (en progreso)
 
 Con B1–B3 ya en main, toca la siguiente capa del roadmap: que los objetos que

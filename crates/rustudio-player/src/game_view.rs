@@ -2464,6 +2464,12 @@ impl Game {
         let ui_only_frame = ui_anim_now(ctx) || ctx.data(|d| {
             d.get_temp::<bool>(egui::Id::new("egui_dock_separator_dragged")).unwrap_or(false)
         });
+        // The world state this frame depicts. Same shape as `ui_anim_sig`;
+        // `quality_scene_sig` is the governor's copy, compared before the
+        // sample runs (it must not depend on what this frame goes on to do).
+        let scene_sig = (self.doc.journal_end(), self.cam.pos, self.cam.forward());
+        let scene_static = !playing && self.quality_scene_sig == Some(scene_sig);
+        self.quality_scene_sig = Some(scene_sig);
         // The user's setting can change at runtime; pick it up without rebuilding.
         self.adaptive_scale
             .set_enabled(rustudio_core::rustudio_settings::adaptive_resolution());
@@ -2520,6 +2526,14 @@ impl Game {
             // governor uses when queries are disarmed). Everything downstream
             // (the bands, the pixel budget, the step rules) applies unchanged.
             let probe_sample = std::mem::take(&mut self.last_frame_probe);
+            // A still world re-rendered is a re-measurement of the same
+            // picture: whatever drove this frame (the idle cadence, a grass
+            // sway at 60 fps, a chrome timer, a water animation), its cost
+            // says nothing new about what the viewport will hold once the
+            // world changes. Feed it to the governors as downward-only
+            // evidence, like a probe — the climb back to native is earned
+            // from frames that depict a *changed* world only.
+            let scene_static = scene_static && !probe_sample;
             let ms = if probe_sample {
                 render_ms.unwrap_or(self.quality_cpu_ms).clamp(0.1, 500.0)
             } else {
@@ -2558,6 +2572,9 @@ impl Game {
                     // scene: it may pull the level down, never hand detail
                     // back (mirrors the resolution governor's rule).
                     self.automatic_quality.observe_probe_gated(ms, render_ms, !ui_only_frame);
+                } else if scene_static {
+                    // Same picture as last frame: downward evidence only.
+                    self.automatic_quality.observe_gated_static(ms, render_ms, !ui_only_frame);
                 } else {
                     self.automatic_quality.observe_gated(ms, render_ms, !ui_only_frame);
                 }
@@ -2568,6 +2585,8 @@ impl Game {
                 // on a static scene and dropped the moment the user
                 // touched the UI.
                 self.adaptive_scale.observe_probe(ms, render_ms, px, !ui_only_frame);
+            } else if scene_static {
+                self.adaptive_scale.observe_static(ms, render_ms, px, !ui_only_frame);
             } else {
                 self.adaptive_scale.observe(ms, render_ms, px, !ui_only_frame);
             }
@@ -2636,7 +2655,6 @@ impl Game {
         // frame. Only while the doc + camera signature still matches, so a moved
         // camera or an edited document always forces a fresh render.
         let ui_anim = ui_anim_now(ctx);
-        let scene_sig = (self.doc.journal_end(), self.cam.pos, self.cam.forward());
         let reuse_ui_anim = ui_anim && !playing && self.ui_anim_sig == Some(scene_sig);
         // Hold the render target for the *whole* animation, not only the frames
         // that reuse the texture. A resize mid-chase reallocates ~12 GPU textures
