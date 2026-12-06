@@ -846,11 +846,17 @@ impl AdaptiveScale {
         if !frame_ms.is_finite() || !(0.1..=500.0).contains(&frame_ms) {
             return;
         }
-        // Without GPU spans, a long interval is only a sample if it looks like
-        // a rendering cadence: an edit viewport that slept until input arrived
-        // is idle, not struggling.
-        if render_ms.is_none() && self.gpu_times.count == 0 && frame_ms > RES_NO_GPU_MAX_MS {
-            return;
+        // A long interval is only a sample if the scene itself looks like the
+        // cause: an edit viewport that slept until input arrived is idle, not
+        // struggling. When the scene's own cost fits the budget the gap says
+        // nothing — drop the frame instead of letting it hold the whole window
+        // over target forever (the frozen floor). With no GPU evidence at all,
+        // a long interval is never a sample, as before.
+        if frame_ms > RES_NO_GPU_MAX_MS {
+            let cost = render_ms.unwrap_or(self.cpu_ms);
+            if cost <= RES_TARGET_MS || (render_ms.is_none() && self.gpu_times.count == 0) {
+                return;
+            }
         }
         if self.settle > 0 {
             self.settle -= 1;
@@ -1787,6 +1793,22 @@ mod tests {
             g.observe(f32::NAN, None, PX_LARGE, true);
         }
         assert_eq!(g.factor(), RES_MAX);
+    }
+
+    #[test]
+    fn an_idle_gap_with_a_cheap_scene_is_not_evidence() {
+        let mut g = AdaptiveScale::new(true);
+        g.observe(20.0, Some(18.0), PX_LARGE, true); // establishes px
+        for _ in 0..300 {
+            // The edit viewport slept 300 ms between wakes; the scene itself
+            // costs 8 ms at this resolution. The gap is not pressure, and
+            // must not walk the window to "stalled, no knob left to give".
+            g.observe(300.0, Some(8.0), PX_LARGE, true);
+        }
+        assert!(
+            !g.exhausted(),
+            "an idle gap with a cheap scene is not evidence of pressure"
+        );
     }
 
     #[test]

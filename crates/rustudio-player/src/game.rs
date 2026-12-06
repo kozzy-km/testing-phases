@@ -17,6 +17,13 @@ pub struct Game {
     pub viewport_drawn: bool,
     pub last_render_target: [u32; 2],
     pub last_render_scale: f32,
+    /// Probe frames: the editor arms one when the idle edit viewport goes
+    /// quiet, so the resolution governor gets a controlled measurement instead
+    /// of nothing (docs/PERF_AUDIT.md §19). `draw_world` consumes the arming.
+    pub(crate) pending_probe: bool,
+    /// The previous frame was a probe render: its wall-clock gap says nothing,
+    /// so the governor gets the scene's own cost in its place.
+    pub(crate) last_frame_probe: bool,
     pub scene_synced_frame: u64,
     /// The world state (doc journal + camera) the cached scene texture depicts.
     /// On a UI-only animation frame the viewport reuses that texture instead of
@@ -195,6 +202,8 @@ impl Game {
             viewport_drawn: false,
             last_render_target: [0, 0],
             last_render_scale: 1.0,
+            pending_probe: false,
+            last_frame_probe: false,
             scene_synced_frame: 0,
             ui_anim_sig: None,
             doc: Document::new_place(),
@@ -304,6 +313,23 @@ fn mirror_to_dev_log(level: Level, text: &str, area: rustudio_core::dev_log::Are
 }
 
 impl Game {
+    /// Whether the resolution governor still has pixels to reclaim. The editor
+    /// uses this to pace the probe frames: steady cadence when nothing is at
+    /// stake, recovery cadence while a climb is pending. False when the user
+    /// turned adaptive resolution off or the viewport is already at native.
+    pub fn adaptive_wants_probe(&self) -> bool {
+        rustudio_core::rustudio_settings::adaptive_resolution()
+            && self.adaptive_scale.factor() < 0.999
+    }
+
+    /// Arm a probe frame: the next viewport render is a controlled measurement
+    /// for the resolution governor (docs/PERF_AUDIT.md §19). Controlled, not a
+    /// cached-texture frame — the world really renders, so the numbers describe
+    /// the scene at this pixel count.
+    pub fn arm_probe(&mut self) {
+        self.pending_probe = true;
+    }
+
     pub fn push_log(&mut self, level: Level, text: impl Into<String>) {
         let text = text.into();
         // Android: every Output line to logcat (`RustStdoutStderr`); the

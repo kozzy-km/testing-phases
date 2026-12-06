@@ -1690,3 +1690,64 @@ Tests: `lighting::tests::the_grid_skips_far_cells_without_changing_what_is_gathe
 (las marcas de posición envenenan la reja y la reconstrucción la devuelve),
 `every_visible_light_survives_the_cell_cull` (barrido determinista: ningún par
 visible queda fuera por culpa de una celda).
+
+## 19. El pico de carga era invisible para la VM del editor (esta rama)
+
+§17 dejó dos incógnitas: las filas de Luau leían **0.0** y el salto de
++384 MB ocurre **antes de Play** (96.8 s → 100.2 s, 271 → 655 MB), durante la
+carga del place — cuando la VM de Play todavía no existe. Lo único que podía
+poseer esa ráfaga era la VM del editor (plugin host / CoreGui), y ninguna fila
+la medía.
+
+### 19.1 Fila `Luau heaps (editor)`
+
+* La fila nueva alimenta la VM del editor vía `edit_lua().used_memory()`, a la
+  misma cadencia de 250 ms que el resto de filas (una consulta al allocator,
+  siempre activa y barata como `Luau heaps`).
+* Va junto a las demás filas de memoria del panel; aparece sola en el reporte.
+* La fila de Play (`Luau heaps`) no cambia; sigue siendo la suma de las VMs de
+  Play. La nueva fila es la del editor.
+
+### 19.2 Probe frames: evidencia controlada en un viewport en reposo
+
+La captura también mostró `res 50.00` congelado: el gobernador de resolución
+nunca salía del suelo de 0.5. La causa era estructural: con el editor en
+reposo la app duerme hasta 300 ms entre frames (`request_repaint_after(300ms)`)
+y esos gaps entraban como frames "over target" —o, sin spans de GPU, se
+descartaban— así que la ventana del gobernador nunca contenía un solo frame
+que describiera la escena. Un frame de 300 ms mide "duerme", no "la escena
+cuesta 300 ms".
+
+Cambios:
+
+* **Frame probe**: cuando `finish_frame` decide que el editor está en reposo,
+  se arma una sonda (1 s si el gobernador aún tiene píxeles por recuperar —
+  adaptive resolution on y factor < 1.0 — y 2 s en régimen permanente) y se
+  pide repaint inmediato. El frame resultante **renderiza el mundo de verdad**:
+  nunca texturas cacheadas ni tamaño retenido.
+* En el muestreo siguiente, el intervalo wall-clock del probe se descarta y en
+  su lugar se alimenta a `observe()` el **coste propio del frame** (máximo
+  entre el span de GPU y el coste CPU de la escena). Las bandas, el
+  presupuesto de píxeles, el settle y el HISTORY aplican sin tocarse; la sonda
+  es sólo una medición honesta hecha a mano.
+* Los **gaps idle con escena barata** (coste ≤ `RES_TARGET_MS`) ya no son
+  evidencia en absoluto — extensión del guard existente a los frames que sí
+  tienen spans de GPU. En reposo, sólo los probes alimentan al gobernador.
+* Coste: ~un render de ~8 ms por segundo de reposo mientras haya una
+  recuperación pendiente; 1 cada 2 s en régimen. Play no cambia (pinta a su
+  propia cadencia); escenas activas (input, animaciones) tampoco: el probe
+  sólo nace en la rama idle de `finish_frame`. El preview no pierde nada —
+  cada probe es un frame completo con la calidad idéntica.
+* Recuperación honesta: `RES_SETTLE`, el HISTORY (32) y `RES_UNDER_FRAMES`
+  son contadores de frames, así que a 1 Hz la vuelta de 0.5 a 1.0 es lenta
+  (decenas de minutos en el peor caso en un dispositivo de 60 Hz). Es una
+  escalada lenta pero nunca fabrica evidencia ni acelera los pasos: 4 % por
+  paso, los mismos límites de siempre, y cualquier interacción del usuario
+  genera frames reales que aceleran el proceso.
+* El probe también sirve en la dirección contraria: si la escena se carga
+  mientras el editor está en reposo, el coste > objetivo se comporta como
+  evidencia de presión (con el mismo gate de `RES_OVER_FRAMES`).
+
+Tests: `quality::tests::an_idle_gap_with_a_cheap_scene_is_not_evidence`
+(300 ms de intervalo con escena de 8 ms ya no puede empujar al gobernador a
+"stalled"; fallaba antes de este cambio).

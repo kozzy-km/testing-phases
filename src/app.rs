@@ -6942,6 +6942,16 @@ impl RustudioApp {
                 // Cheap allocator query: the one row that answers "where did
                 // the play spike go?" should not depend on the page being open.
                 dl::set_bytes("Luau heaps", ed.game.lua_heap_bytes());
+                // The editor's own VM (plugin host / CoreGui). The play rows
+                // read 0.0 on device even at a +400 MB resident peak, and the
+                // jump happens during place load — before Play exists — so the
+                // editor heap is the only Lua allocation nobody was counting.
+                dl::set_bytes(
+                    "Luau heaps (editor)",
+                    ed.plugins
+                        .edit_lua()
+                        .map_or(0, |lua| lua.used_memory() as u64),
+                );
                 // Play-time memory telemetry that needs no Dev Log page: the
                 // page lives inside Settings, unreachable while playing, so
                 // these rows starved exactly when they mattered. Feed Play
@@ -7092,7 +7102,38 @@ impl RustudioApp {
         {
             ctx.request_repaint();
         } else if ed.fps >= 0.5 {
-            ctx.request_repaint_after(std::time::Duration::from_millis(300));
+            // Probe frames (docs/PERF_AUDIT.md §19): the idle edit viewport
+            // never paints fast enough to teach the resolution governor
+            // anything — its floor used to stay wherever it landed. Wake on a
+            // slow cadence and force one real, full render (never the cached
+            // texture) so the governor gets a controlled measurement: 1 s
+            // while it still has pixels to reclaim (a climb is pending),
+            // 2 s otherwise. One 8 ms-ish frame per second of idle, no other
+            // change to what is drawn.
+            thread_local! {
+                static PROBE_AT: std::cell::Cell<Option<std::time::Instant>> =
+                    const { std::cell::Cell::new(None) };
+            }
+            const PROBE_RECOVER: std::time::Duration = std::time::Duration::from_millis(1_000);
+            const PROBE_STEADY: std::time::Duration = std::time::Duration::from_millis(2_000);
+            let wants = ed.game.adaptive_wants_probe();
+            let due = PROBE_AT.with(|c| {
+                let now = std::time::Instant::now();
+                let interval = if wants { PROBE_RECOVER } else { PROBE_STEADY };
+                match c.get() {
+                    Some(at) if now.duration_since(at) < interval => false,
+                    _ => {
+                        c.set(Some(now));
+                        true
+                    }
+                }
+            });
+            if due && ed.game.renderer.is_some() {
+                ed.game.arm_probe();
+                ctx.request_repaint_after(std::time::Duration::ZERO);
+            } else {
+                ctx.request_repaint_after(std::time::Duration::from_millis(300));
+            }
         }
         // Text copied this frame goes to the system clipboard too; a long
         // press on a text field has its Cut / Copy / Paste menu.
