@@ -386,7 +386,7 @@ impl Automatic {
             self.step_gap = self.step_gap.saturating_sub(1);
             return;
         }
-        self.observe_inner(ms, render_ms, true);
+        self.observe_inner(ms, render_ms, true, false);
     }
 
     /// The probe twin of [`Self::observe_gated`]: the frame renders for real
@@ -410,7 +410,34 @@ impl Automatic {
             self.step_gap = self.step_gap.saturating_sub(1);
             return;
         }
-        self.observe_inner(ms, render_ms, false);
+        self.observe_inner(ms, render_ms, false, false);
+    }
+
+    /// The still-scene twin of [`Self::observe_gated`]: the viewport rendered
+    /// at its normal cadence, but it rendered the *same picture* as the last
+    /// frame — a world whose doc journal and camera did not change. Re-
+    /// measuring an identical cheap frame sixty times teaches the governor
+    /// nothing a probe could not, yet unlike a probe it arrives at full
+    /// cadence, so it must not be allowed to hand detail back either: it
+    /// may pull the level down, never push it up. Twenty seconds of a
+    /// beautifully steady flat Baseplate used to climb from the floor to
+    /// the top this way — every rendered frame was cheap — and the climb
+    /// switched on the cloud, the environment probe and MSAA in one step,
+    /// dropping the frame rate the moment anyone moved the camera.
+    pub fn observe_gated_static(&mut self, ms: f32, render_ms: Option<f32>, representative: bool) {
+        if !representative {
+            note_gate("count: q gate chrome");
+            self.step_gap = self.step_gap.saturating_sub(1);
+            self.hold(CHROME_SETTLE);
+            return;
+        }
+        if self.hold_for > 0 {
+            note_gate("count: q gate settle");
+            self.hold_for -= 1;
+            self.step_gap = self.step_gap.saturating_sub(1);
+            return;
+        }
+        self.observe_inner(ms, render_ms, true, true);
     }
 
     pub fn profile(&self) -> Profile {
@@ -429,10 +456,10 @@ impl Automatic {
     /// An edit viewport can sleep until input arrives, so idle gaps must not
     /// become render-pressure samples.
     pub fn observe(&mut self, ms: f32, render_ms: Option<f32>) {
-        self.observe_inner(ms, render_ms, true);
+        self.observe_inner(ms, render_ms, true, false);
     }
 
-    fn observe_inner(&mut self, mut ms: f32, render_ms: Option<f32>, climb_ok: bool) {
+    fn observe_inner(&mut self, mut ms: f32, render_ms: Option<f32>, climb_ok: bool, static_frame: bool) {
         // An edit viewport sleeps between input events: a wake gap says
         // nothing about the scene. AdaptiveScale already applies this rule;
         // the detail governor did not, so the 300 ms idle cadence landed
@@ -449,8 +476,10 @@ impl Automatic {
             }
         }
         // A slept gap re-priced at its span is a probe measurement: it may
-        // pull the level down, never hand detail back (see AdaptiveScale).
-        let climb_ok = climb_ok && !recast;
+        // pull the level down, never hand detail back (see AdaptiveScale). A
+        // still-scene frame is the same measurement at full cadence: the
+        // picture did not change, so it must not climb either.
+        let climb_ok = climb_ok && !recast && !static_frame;
         if !ms.is_finite() || !(0.1..=500.0).contains(&ms) {
             self.times = History::default();
             self.averages = History::default();
@@ -568,7 +597,9 @@ impl Automatic {
         // checked, so the next capture reads as a diagnosis. Probe and
         // re-priced slept-gap frames share the "q gate idle" bucket: both
         // may pull the level down, neither may hand detail back.
-        note_gate(if !climb_ok {
+        note_gate(if static_frame {
+            "count: q gate still scene"
+        } else if !climb_ok {
             "count: q gate idle"
         } else if !self.allow_up {
             "count: q gate not native"
@@ -911,8 +942,22 @@ impl AdaptiveScale {
     /// - `px`: pixels of the target that produced this frame.
     /// - `representative`: false for a frame that reused a cached scene texture
     ///   or drew at a held size mid-animation — it did not render the world.
+    /// Feed one rendered *still-scene* frame: the viewport rendered at its
+    /// normal cadence, but the world it depicted is bit-identical to the
+    /// previous frame's (same doc journal, same camera). Re-measuring an
+    /// identical picture teaches the governor nothing a probe could not, so
+    /// like a probe it may feed every DOWNWARD decision but never hand
+    /// pixels back. Unlike a probe it does not block the viewport-resize
+    /// budget carry: a window dragged across a still scene re-derives the
+    /// scale from the measured budget immediately, instead of searching for
+    /// it over ~2 s of sag. Pixels are re-earned from frames that really
+    /// re-render a changed world only.
+    pub fn observe_static(&mut self, frame_ms: f32, render_ms: Option<f32>, px: u32, representative: bool) {
+        self.observe_climb(frame_ms, render_ms, px, representative, true, true)
+    }
+
     pub fn observe(&mut self, frame_ms: f32, render_ms: Option<f32>, px: u32, representative: bool) {
-        self.observe_climb(frame_ms, render_ms, px, representative, true)
+        self.observe_climb(frame_ms, render_ms, px, representative, true, false)
     }
 
     /// Feed one rendered *probe* frame: the editor's controlled measurement,
@@ -926,10 +971,10 @@ impl AdaptiveScale {
     /// frame rate the moment the user touched the UI. Pixels are re-earned
     /// from real frames only.
     pub fn observe_probe(&mut self, frame_ms: f32, render_ms: Option<f32>, px: u32, representative: bool) {
-        self.observe_climb(frame_ms, render_ms, px, representative, false)
+        self.observe_climb(frame_ms, render_ms, px, representative, false, false)
     }
 
-    fn observe_climb(&mut self, mut frame_ms: f32, render_ms: Option<f32>, px: u32, representative: bool, climb_ok: bool) {
+    fn observe_climb(&mut self, mut frame_ms: f32, render_ms: Option<f32>, px: u32, representative: bool, climb_ok: bool, static_frame: bool) {
         if !self.enabled {
             self.factor = RES_MAX;
             return;
@@ -955,7 +1000,7 @@ impl AdaptiveScale {
                 // climb: only real frames earn it, never a probe. A probe
                 // may still take pixels away if the resized viewport can
                 // no longer afford the scale it runs at.
-                if climb_ok {
+                if climb_ok || static_frame {
                     self.apply_budget();
                 } else if self.budget_px > 0.0 && self.native_px > 0 {
                     let want = (self.budget_px / self.native_px as f32).sqrt().clamp(self.floor, RES_MAX);
@@ -990,7 +1035,7 @@ impl AdaptiveScale {
                 None => return,
             }
         }
-        let climb_ok = climb_ok && !recast;
+        let climb_ok = climb_ok && !recast && !static_frame;
         if !frame_ms.is_finite() || !(0.1..=500.0).contains(&frame_ms) {
             return;
         }
@@ -2103,6 +2148,113 @@ mod tests {
             g.observe(8.3, Some(7.0), PX_LARGE, true);
         }
         assert_eq!(g.factor(), RES_MAX, "cadence frames may climb back");
+    }
+
+    /// Still-scene frames (the viewport re-rendered the *same* world — same
+    /// doc journal, same camera) are downward-only evidence at full cadence,
+    /// just like a probe. Sixty cheap renders of an identical Baseplate are
+    /// one measurement repeated, and letting them hand pixels back was how
+    /// the governor climbed on a still map and then dropped the frame rate
+    /// the moment the picture changed.
+    #[test]
+    fn a_still_scene_never_hands_pixels_back() {
+        let mut g = AdaptiveScale::new(true);
+        for _ in 0..400 {
+            g.observe(20.0, Some(18.0), PX_LARGE, true);
+        }
+        let trimmed = g.factor();
+        assert!(trimmed < RES_MAX, "setup did not trim");
+        // Full-cadence, deep-headroom frames of the very same picture.
+        for _ in 0..4000 {
+            g.observe_static(8.3, Some(7.0), PX_LARGE, true);
+        }
+        assert_eq!(g.factor(), trimmed, "a still scene handed pixels back");
+        // The same cost, but with a world that really changed, climbs again.
+        for _ in 0..4000 {
+            g.observe(8.3, Some(7.0), PX_LARGE, true);
+        }
+        assert_eq!(g.factor(), RES_MAX);
+    }
+
+    /// Pressure evidence still pulls a still scene down — a map that became
+    /// heavy underfoot is noticed even if the camera never moved.
+    #[test]
+    fn a_still_scene_may_still_be_pulled_down() {
+        let mut g = AdaptiveScale::new(true);
+        for _ in 0..400 {
+            g.observe(20.0, Some(18.0), PX_LARGE, true);
+        }
+        let trimmed = g.factor();
+        // Even cheaper before the overload, so the cut below is attributable.
+        for _ in 0..200 {
+            g.observe_static(8.3, Some(7.0), PX_LARGE, true);
+        }
+        for _ in 0..400 {
+            g.observe_static(40.0, Some(35.0), PX_LARGE, true);
+        }
+        assert!(g.factor() < trimmed, "an overloaded still scene was not pulled down");
+    }
+
+    /// A viewport resize across a still scene is not a climb: it re-derives
+    /// the scale from the measured budget, which the still-scene rule must
+    /// not block — or rotating the phone on a static map would strand the
+    /// 3D view below native until the camera moved.
+    #[test]
+    fn a_resize_of_a_still_scene_still_carries_the_pixel_budget() {
+        let mut g = AdaptiveScale::new(true);
+        // A calm large-viewport phase teaches the governor its budget.
+        g.set_context(PX_LARGE, 50.0, 8.0);
+        for _ in 0..400 {
+            g.observe(8.3, Some(7.0), PX_LARGE, true);
+        }
+        assert_eq!(g.factor(), RES_MAX);
+        assert!(g.budget_px() > 0.0, "no budget learned to carry");
+        // A heavy spell trims the scale; the budget survives the cut.
+        for _ in 0..400 {
+            g.observe(20.0, Some(18.0), PX_LARGE, true);
+        }
+        let trimmed = g.factor();
+        assert!(trimmed < RES_MAX);
+        // The viewport is resized smaller while the world sits still: the
+        // still-scene frame must re-derive from the budget, not sit it out.
+        g.set_context(PX_SMALL, 50.0, 8.0);
+        g.observe_static(8.3, Some(7.0), PX_SMALL, true);
+        // apply_budget: (budget / native).sqrt(), clamped to RES_MAX.
+        let want = (g.budget_px() / PX_SMALL as f32).sqrt().clamp(RES_MIN, RES_MAX);
+        assert!(
+            (g.factor() - want).abs() < 1e-6,
+            "resize did not follow the budget: {} (want {})",
+            g.factor(),
+            want
+        );
+    }
+
+    /// The detail governor's twin: still-scene frames may pull the level
+    /// down, never hand it back.
+    #[test]
+    fn a_still_scene_never_hands_detail_back() {
+        let mut a = Automatic::default();
+        a.level = 1;
+        // 16 ms cadence frames: enough headroom to climb one level per
+        // recovery wait, not enough to trip the multi-step rule.
+        for _ in 0..2000 {
+            a.observe_gated(16.0, Some(16.0), true);
+        }
+        let high = a.level;
+        assert!(high > 1, "cadence frames must climb");
+        assert!(high < MAX_LEVEL, "setup climbed too far to be a useful witness");
+        // The same cheap frames, but the world did not change: no more detail.
+        for _ in 0..4000 {
+            a.observe_gated_static(6.0, Some(5.0), true);
+        }
+        assert_eq!(a.level, high, "a still scene handed detail back");
+        // Pressure evidence still steps it down. The 32-frame window dilutes
+        // a few bad frames, so give it enough heavy frames to read over the
+        // Studio fast-down gate.
+        for _ in 0..45 {
+            a.observe_gated_static(90.0, Some(85.0), true);
+        }
+        assert!(a.level < high, "an overloaded still scene was not pulled down");
     }
 
     #[test]
