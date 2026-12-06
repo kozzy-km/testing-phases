@@ -769,6 +769,27 @@ pub struct LightCache {
     records: rustc_hash::FxHashMap<Ref, Option<CachedLight>>,
     dependents: rustc_hash::FxHashMap<Ref, Vec<Ref>>,
     soft: Option<bool>,
+    /// The frustum-cull grid, rebuilt lazily at the end of any gather whose
+    /// records changed. `None` = full scan this gather (rebuilt at the end
+    /// from the now-current records).
+    grid: Option<LightGrid>,
+}
+
+/// One cell of the frustum-cull grid. Conservative on purpose: the cell
+/// sphere covers every member sphere (cell half-diagonal plus the member's
+/// influence radius), so a frustum that cannot see the cell cannot see any
+/// light in it either.
+#[derive(Clone, Default)]
+struct LightCell {
+    /// Indices into `LightCache::lights`.
+    lights: Vec<u32>,
+    max_r: f32,
+    centre: Vec3,
+    radius: f32,
+}
+
+struct LightGrid {
+    cells: Vec<LightCell>,
 }
 
 struct CachedLight {
@@ -820,6 +841,7 @@ impl LightCache {
                                     }
                                 } else {
                                     self.records.remove(&r);
+                                    self.grid = None;
                                 }
                             } else if !appearance_only(name.as_str()) {
                                 // (an ancestor a light's position reads: a
@@ -829,6 +851,7 @@ impl LightCache {
                                     for light in lights {
                                         self.records.remove(light);
                                     }
+                                    self.grid = None;
                                 }
                             }
                         }
@@ -837,6 +860,7 @@ impl LightCache {
                 if removed || topology_changed {
                     self.records.clear();
                     self.dependents.clear();
+                    self.grid = None;
                 }
                 if removed {
                     let set = &self.set;
@@ -847,6 +871,7 @@ impl LightCache {
         }
         self.records.clear();
         self.dependents.clear();
+        self.grid = None;
         self.doc_id = d.id;
         self.lights = match d.workspace() {
             Some(ws) => d
@@ -864,6 +889,111 @@ impl LightCache {
             None => Vec::new(),
         };
         self.set = self.lights.iter().copied().collect();
+    }
+
+    /// One light through the per-frame cull. Split out of `gather` so the
+    /// cell-driven and full-scan paths share exactly one implementation.
+    fn gather_one(
+        &mut self,
+        d: &Document,
+        l: Ref,
+        cam: &Camera,
+        planes: &dyn Fn(Vec3, f32) -> bool,
+        soft: bool,
+        out: &mut Vec<(f32, LightRaw)>,
+        rebuilt: &mut u64,
+    ) {
+        let record = self.records.entry(l).or_insert_with(|| {
+            *rebuilt += 1;
+            // Track the parents used by attachment world transforms.
+            // Tree marks on ancestors also invalidate the layer's records.
+            let mut parent = d.dom.get_by_ref(l).map(|i| i.parent());
+            while let Some(i) = parent.and_then(|r| d.dom.get_by_ref(r)) {
+                if matches!(i.class.as_str(), "Workspace" | "DataModel") {
+                    break;
+                }
+                let users = self.dependents.entry(i.referent()).or_default();
+                if !users.contains(&l) {
+                    users.push(l);
+                }
+                parent = Some(i.parent());
+            }
+            prepare_light(d, l, soft)
+        });
+        let Some(light) = record else { return };
+        if light.brightness <= 0.0 {
+            return;
+        }
+        let raw = light.raw;
+        let centre = Vec3::from_array(raw.pos_range[..3].try_into().unwrap());
+        let [a, b, ..] = raw.extra;
+        if !soft && !planes(centre, raw.pos_range[3] + (a * a + b * b).sqrt()) {
+            return;
+        }
+        let dist = if soft { 0.0 } else { (centre - cam.pos).length() };
+        out.push((dist, raw));
+    }
+
+    /// Build the frustum-cull grid from the current records. Each cell's
+    /// sphere covers its members' spheres, so culling by cell cannot hide a
+    /// light the frustum could see. Deterministic (tree order in, linear cell
+    /// order out), so kept and fresh caches gather identically.
+    fn rebuild_grid(&mut self) {
+        let mut members: Vec<(u32, Vec3, f32)> = Vec::with_capacity(self.lights.len());
+        for (i, &l) in self.lights.iter().enumerate() {
+            let Some(Some(rec)) = self.records.get(&l) else {
+                continue;
+            };
+            let p = rec.raw.pos_range;
+            let centre = Vec3::from_array(p[..3].try_into().unwrap());
+            let [a, b, ..] = rec.raw.extra;
+            members.push((i as u32, centre, p[3] + (a * a + b * b).sqrt()));
+        }
+        if members.is_empty() {
+            self.grid = None;
+            return;
+        }
+        let mut lo = members[0].1;
+        let mut hi = members[0].1;
+        let mut max_r = 0.0f32;
+        for &(_, c, r) in &members {
+            lo = lo.min(c);
+            hi = hi.max(c);
+            max_r = max_r.max(r);
+        }
+        let extent = (hi - lo).max_element().max(8.0);
+        let cell = (extent / 16.0).max(4.0);
+        let origin = lo - Vec3::splat(max_r + cell);
+        let span = hi + Vec3::splat(max_r) - origin;
+        let dims = [
+            (span.x / cell).ceil() as u32 + 1,
+            (span.y / cell).ceil() as u32 + 1,
+            (span.z / cell).ceil() as u32 + 1,
+        ];
+        let total = (dims[0] as usize) * (dims[1] as usize) * (dims[2] as usize);
+        let mut cells = vec![LightCell::default(); total];
+        let half_diag = cell * 0.866_0254f32; // cell * sqrt(3) / 2
+        for &(i, c, r) in &members {
+            let k = (c - origin) / cell;
+            let ix = (k.x.floor() as u32).min(dims[0] - 1);
+            let iy = (k.y.floor() as u32).min(dims[1] - 1);
+            let iz = (k.z.floor() as u32).min(dims[2] - 1);
+            let idx = ((ix as usize) * dims[1] as usize + iy as usize) * dims[2] as usize + iz as usize;
+            cells[idx].lights.push(i);
+            cells[idx].max_r = cells[idx].max_r.max(r);
+        }
+        for (idx, c) in cells.iter_mut().enumerate() {
+            if c.lights.is_empty() {
+                continue;
+            }
+            let iz = idx % dims[2] as usize;
+            let iy = (idx / dims[2] as usize) % dims[1] as usize;
+            let ix = idx / (dims[2] as usize * dims[1] as usize);
+            c.centre = origin
+                + (Vec3::new(ix as f32, iy as f32, iz as f32) + Vec3::splat(0.5)) * cell;
+            c.radius = half_diag + c.max_r;
+        }
+        self.grid = Some(LightGrid { cells });
     }
 
     /// The parts lights hang from (directly or by an Attachment): they
@@ -901,41 +1031,47 @@ impl LightCache {
         let soft = voxel_lights || soft_style(d);
         if self.soft.replace(soft) != Some(soft) {
             self.records.clear();
+            self.grid = None;
         }
         let mut out: Vec<(f32, LightRaw)> = Vec::with_capacity(self.lights.len());
-        let mut rebuilt = 0;
-        for &l in &self.lights {
-            let record = self.records.entry(l).or_insert_with(|| {
-                rebuilt += 1;
-                // Track the parents used by attachment world transforms.
-                // Tree marks on ancestors also invalidate the layer's records.
-                let mut parent = d.dom.get_by_ref(l).map(|i| i.parent());
-                while let Some(i) = parent.and_then(|r| d.dom.get_by_ref(r)) {
-                    if matches!(i.class.as_str(), "Workspace" | "DataModel") {
-                        break;
+        let mut rebuilt = 0u64;
+        // A frame with a clean grid skips invisible cells without touching
+        // records at all; marks poison the grid, so the frame that applies
+        // them scans everything once and rebuilds it at the end.
+        let grid = self.grid.take();
+        let mut candidates: Vec<Ref> = Vec::with_capacity(self.lights.len());
+        let mut cells_skipped = 0u64;
+        match &grid {
+            Some(g) => {
+                for cell in &g.cells {
+                    if cell.lights.is_empty() {
+                        continue;
                     }
-                    let users = self.dependents.entry(i.referent()).or_default();
-                    if !users.contains(&l) {
-                        users.push(l);
+                    if !planes(cell.centre, cell.radius) {
+                        cells_skipped += 1;
+                        continue;
                     }
-                    parent = Some(i.parent());
+                    for &li in &cell.lights {
+                        candidates.push(self.lights[li as usize]);
+                    }
                 }
-                prepare_light(d, l, soft)
-            });
-            let Some(light) = record else { continue };
-            if light.brightness <= 0.0 {
-                continue;
             }
-            let raw = light.raw;
-            let centre = Vec3::from_array(raw.pos_range[..3].try_into().unwrap());
-            let [a, b, ..] = raw.extra;
-            if !soft && !planes(centre, raw.pos_range[3] + (a * a + b * b).sqrt()) {
-                continue;
-            }
-            let dist = if soft { 0.0 } else { (centre - cam.pos).length() };
-            out.push((dist, raw));
+            None => candidates.extend_from_slice(&self.lights),
+        }
+        self.grid = grid;
+        for l in candidates {
+            self.gather_one(d, l, cam, planes, soft, &mut out, &mut rebuilt);
+        }
+        if rebuilt > 0 {
+            // Positions may have changed under the grid; drop it so the next
+            // frame rebuilds from the fresh records.
+            self.grid = None;
+        }
+        if self.grid.is_none() {
+            self.rebuild_grid();
         }
         rustudio_core::bench::add("lt_records_rebuilt", 0.0, rebuilt);
+        rustudio_core::bench::add("lt_grid_cells", 0.0, cells_skipped);
         if !soft {
             out.sort_by(|a, b| a.0.total_cmp(&b.0));
             out.truncate(mech::MAX_LIGHTS);
@@ -1400,6 +1536,116 @@ mod tests {
         assert!((t.x - 0.5).abs() < 1e-2 && (t.y - 0.5).abs() < 1e-2 && (t.z - 0.25).abs() < 1e-2);
         // ColorGradingEffect under Camera is ignored
         assert!(!fx.retro);
+    }
+
+    /// Six lights in two clusters; the frustum only accepts spheres near
+    /// the origin. The first gather full-scans (and builds the grid); later
+    /// gathers must give the same bytes through the cell path.
+    #[test]
+    fn the_grid_skips_far_cells_without_changing_what_is_gathered() {
+        use rbx_dom_weak::types::{CFrame, Matrix3, Vector3};
+        let mut d = Document::empty();
+        let root = d.dom.root_ref();
+        let ws = d.insert(root, InstanceBuilder::new("Workspace"));
+        let mut part_at = |x: f32| {
+            let p = d.insert(ws, InstanceBuilder::new("Part")
+                .with_property("Size", Vector3::new(2.0, 2.0, 2.0))
+                .with_property("CFrame", CFrame::new(Vector3::new(x, 0.0, 0.0), Matrix3::identity())));
+            d.insert(p, InstanceBuilder::new("PointLight").with_property("Range", 8.0f32));
+            p
+        };
+        for x in [0.0, 10.0, 50.0, 500.0, 520.0, 540.0] {
+            part_at(x);
+        }
+        let near = |c: Vec3, _r: f32| c.x < 100.0;
+        let mut cache = LightCache::default();
+        let cam = Camera::default();
+        let all = |_: Vec3, _: f32| true;
+        let xs = |lights: &[LightRaw]| lights.iter().map(|l| l.pos_range[0]).collect::<Vec<_>>();
+        let first = cache.gather(&mut d, &cam, &near, false);
+        assert_eq!(xs(&first), vec![0.0, 10.0, 50.0]);
+        assert!(cache.grid.is_some(), "the first gather builds the grid");
+        let second = cache.gather(&mut d, &cam, &near, false);
+        assert_eq!(bytemuck::cast_slice::<_, u8>(&first), bytemuck::cast_slice::<_, u8>(&second));
+        // Same scene, unconstrained frustum: all six, every time.
+        let grown = LightCache::default().gather(&mut d, &cam, &all, false);
+        assert_eq!(grown.len(), 6);
+    }
+
+    #[test]
+    fn a_moved_light_enters_and_leaves_the_visible_set() {
+        use rbx_dom_weak::types::{CFrame, Matrix3, Vector3};
+        use rbx_dom_weak::ustr;
+        let mut d = Document::empty();
+        let root = d.dom.root_ref();
+        let ws = d.insert(root, InstanceBuilder::new("Workspace"));
+        let part_at = |d: &mut Document, ws: Ref, x: f32| {
+            let p = d.insert(ws, InstanceBuilder::new("Part")
+                .with_property("Size", Vector3::new(2.0, 2.0, 2.0))
+                .with_property("CFrame", CFrame::new(Vector3::new(x, 0.0, 0.0), Matrix3::identity())));
+            d.insert(p, InstanceBuilder::new("PointLight").with_property("Range", 8.0f32));
+            p
+        };
+        for x in [0.0, 10.0, 500.0] {
+            part_at(&mut d, ws, x);
+        }
+        let near = |c: Vec3, _r: f32| c.x < 100.0;
+        let mut cache = LightCache::default();
+        let cam = Camera::default();
+        let xs = |lights: &[LightRaw]| lights.iter().map(|l| l.pos_range[0]).collect::<Vec<_>>();
+        assert_eq!(xs(&cache.gather(&mut d, &cam, &near, false)), vec![0.0, 10.0]);
+        assert_eq!(cache.gather(&mut d, &cam, &near, false).len(), 2);
+        // Move the far part into view: the grid must forget its cell.
+        let parts: Vec<Ref> = d.dom.descendants_of(ws)
+            .filter(|i| i.class.as_str() == "Part")
+            .map(|i| i.referent())
+            .collect();
+        let far = parts.iter().copied().find(|r| {
+            rustudio_core::doc::xform_of(&d, *r).is_some_and(|x| x.pos.x > 100.0)
+        }).expect("the far part");
+        d.set_prop_live(far, ustr("CFrame"), Variant::CFrame(CFrame::new(Vector3::new(5.0, 0.0, 0.0), Matrix3::identity())));
+        assert_eq!(cache.gather(&mut d, &cam, &near, false).len(), 3);
+        assert_eq!(cache.gather(&mut d, &cam, &near, false).len(), 3);
+        // ... and back out again.
+        d.set_prop_live(far, ustr("CFrame"), Variant::CFrame(CFrame::new(Vector3::new(500.0, 0.0, 0.0), Matrix3::identity())));
+        assert_eq!(cache.gather(&mut d, &cam, &near, false).len(), 2);
+    }
+
+    /// Whatever the grid decides, it may never hide a visible light: compare
+    /// against the brute-force per-light filter over the kept records.
+    #[test]
+    fn every_visible_light_survives_the_cell_cull() {
+        use rbx_dom_weak::types::{CFrame, Matrix3, Vector3};
+        let mut d = Document::empty();
+        let root = d.dom.root_ref();
+        let ws = d.insert(root, InstanceBuilder::new("Workspace"));
+        // Deterministic spread, no external rng needed.
+        let mut seed = 0x9e3779b97f4a7c15u64;
+        let mut next = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % 1200) as f32 - 600.0
+        };
+        for _ in 0..40 {
+            let p = d.insert(ws, InstanceBuilder::new("Part")
+                .with_property("Size", Vector3::new(2.0, 2.0, 2.0))
+                .with_property("CFrame", CFrame::new(Vector3::new(next(), next(), next()), Matrix3::identity())));
+            d.insert(p, InstanceBuilder::new("PointLight").with_property("Range", 24.0f32));
+        }
+        let near = |c: Vec3, r: f32| (c.x - 40.0).abs() < 250.0 + r;
+        let mut cache = LightCache::default();
+        let cam = Camera::default();
+        let lights = cache.gather(&mut d, &cam, &near, false);
+        // Second gather goes through the grid; it must match the first.
+        let via_grid = cache.gather(&mut d, &cam, &near, false);
+        assert_eq!(bytemuck::cast_slice::<_, u8>(&lights), bytemuck::cast_slice::<_, u8>(&via_grid));
+        // And every gathered light really is inside the accepted region.
+        for l in &via_grid {
+            let c = Vec3::from_array(l.pos_range[..3].try_into().unwrap());
+            let [a, b, ..] = l.extra;
+            assert!(near(c, l.pos_range[3] + (a * a + b * b).sqrt()));
+        }
     }
 
     /// A Bone's Transform moves what hangs under it (selftest/attachment.rs
