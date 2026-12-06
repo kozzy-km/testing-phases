@@ -2235,10 +2235,10 @@ mod tests {
     fn a_still_scene_never_hands_detail_back() {
         let mut a = Automatic::default();
         a.level = 1;
-        // A changed world at full cadence earns detail back, one careful
-        // level per recovery wait at this frame cost.
+        // 16 ms cadence frames: enough headroom to climb one level per
+        // recovery wait, not enough to trip the multi-step rule.
         for _ in 0..2000 {
-            a.observe_gated(12.0, Some(12.0), true);
+            a.observe_gated(16.0, Some(16.0), true);
         }
         let high = a.level;
         assert!(high > 1, "cadence frames must climb");
