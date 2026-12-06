@@ -645,7 +645,7 @@ impl Editor {
             self.hud.toolbar_buttons += 1;
             if tool == Tool::Select {
                 // Right after Select: this is where the old split arrow lived.
-                self.interact_button(ui, a);
+                self.interact_button(ui, act);
             }
         }
         self.rb(ui, "transform", "Transform", "transform", self.tool == Tool::Transform, act);
