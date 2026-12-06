@@ -1518,3 +1518,109 @@ Los niveles 14–21 son territorio nuevo en este teléfono: ahí se encienden SS
 (19+) con sombras a resolución completa. Ya tienen topes propios para móvil en
 `Profile::samples` y `shadow_tile_divisor`; no se tocaron. Si aparece otro cierre,
 el reporte dirá si es una de esas rutas y no el gobernador.
+
+## 16. El gobernador subía y nadie lo escuchaba (esta rama)
+
+El reporte siguiente a §15 no tuvo crashes, y mostró la recuperación funcionando:
+`res scale pct` **94.52 %** (antes ~45 %), `q gate not native` **×35** (antes ×907),
+`q at max level` **×527**, frame **6.60 ms**. Pero también una contradicción:
+
+```
+q at max level      x527      <- el gobernador está en el nivel 21
+quality level    1.00 avg     <- el renderer dibuja el nivel 1
+tier low           x1602      <- el tier más bajo, siempre
+```
+
+### 16.1 Un ajuste que nadie tocó le ganaba al visible
+
+`RenderSettings.EditQualityLevel` tiene como default de fábrica **"Level 01"**
+(fidelidad a Studio; hay un test que lo fija). `apply_all` lo empujaba en cada
+carga, y `quality_profile()` consulta ese override **antes** que el preset
+"Graphics quality". Resultado: el viewport clavado en el nivel 1 para siempre, y
+el gobernador subiendo a 21 para nada.
+
+Ahora sólo una elección explícita overridea el preset (`edit_quality_is_explicit`:
+`user_edit || valor != default`).
+
+### 16.2 Y el preset default dejaba al gobernador inerte
+
+`choice_default_for("quality")` era `"custom"` en **todas** las plataformas. En
+Custom no hay perfil, así que el gobernador adaptativo no manejaba nada — justo
+en la clase de dispositivo para la que se escribió. Ahora es `"automatic"` en
+Android y GPU débil; una desktop capaz sigue en `"custom"` con control manual
+completo, sin cambios.
+
+### 16.3 Subir de a un nivel desperdiciaba el margen
+
+Con el gobernador finalmente al mando, 16 pasos × 150 frames eran **~40 s** para
+llegar al tope (replay: frame 2350). Ahora, cuando sobra **la mitad** del
+presupuesto del nivel siguiente, se toma el nivel más alto que la medición
+supera por ese mismo margen:
+
+| caso | antes | ahora |
+|---|---|---|
+| 6.6 ms contra un piso de 17.5 ms | nivel 21 en el frame **2350** | nivel 21 en el frame **100** |
+| 17.2 ms (apenas bajo el piso) | un nivel por paso | un nivel por paso (sin cambios) |
+
+Un dispositivo marginal no califica para el salto, así que nada se pasa de largo
+y tiene que retroceder. El salto va clampado al rango del perfil.
+
+### 16.4 De qué está hecho el RSS
+
+Las filas del documento **refutaron** la hipótesis de §14: con 71 instancias el
+documento son **0.1 MB**, no los 448.2 MB de `Unattributed`. Eso es progreso: un
+sospechoso grande queda descartado.
+
+El sospechoso que queda es la propia contabilidad. El libro trata la memoria de
+GPU como "no residente en este proceso", que es cierto para una placa discreta y
+**puede ser falso en un SoC de memoria unificada**, donde las asignaciones del
+driver se mapean en el proceso. `/proc/self/status` lo responde sin adivinar:
+
+* `RssAnon` — el heap: estructuras Rust, Lua, píxeles decodificados.
+* `RssFile` — archivos mapeados: el binario, fuentes, assets mapeados.
+* `RssShmem` — memoria compartida, donde suelen caer los dma-buf del driver.
+
+Un `shmem`/`file` grande al lado del total de GPU dice que la memoria de dispositivo
+sí era residente; un `anon` grande dice que los 448 MB son realmente del lado CPU.
+Se **reporta y nunca se resta**: describe el mismo RSS que el libro ya lee, así que
+contarlo como pool duplicaría cada byte. Se lee sólo con la página del Dev Log
+abierta.
+
+### 16.5 Evaluación: calidad perceptual por zonas (propuesta)
+
+La idea —bajar resolución o texturas donde el ojo no lo nota (movimiento rápido,
+periferia, objetos lejanos o fuera de pantalla)— es real y se usa en juegos
+modernos. En este motor hay que separarla en tres partes, porque no todas son
+alcanzables hoy:
+
+1. **Ya existe.** El LOD por tamaño en pantalla (`LOD_MIN_PX`,
+   `Profile::lod_radius_pixels`), el culling de oclusión (`r_occlusion`) y la
+   expulsión de pasto por distancia. No hay que reimplementarlos.
+2. **Alcanzable y nuevo.** Resolución adaptativa **durante el movimiento rápido**
+   de cámara, restaurada al quietarse; y residencia de texturas decidida por
+   huella en pantalla y velocidad. No necesita leer píxeles: se proyecta el
+   bounding del objeto a pantalla y se calcula su tamaño y su velocidad con el
+   delta de cámara. Matemática de CPU, sin readback GPU→CPU (un readback por frame
+   es exactamente lo que este motor evita).
+3. **No alcanzable hoy.** La tasa de sombreado por zonas (VRS / fragment density
+   maps) es lo que daría "resolución distinta por región de la pantalla" en una
+   sola pasada. **wgpu no la expone**: sigue siendo un feature request abierto
+   (gfx-rs/wgpu#10898). Sin eso, "por zonas" sólo puede hacerse por objeto, no por
+   región del framebuffer. Y no es una victoria garantizada: hay reportes de VRS
+   que no bajaron el costo de GPU en absoluto.
+
+**Estimación honesta, con los números de este reporte.** En el Baseplate el
+`vp_render` es 1.639 ms de un frame de 6.603 ms: la escena 3D es ~25 % del frame,
+el resto es interfaz. Recortar píxeles a la mitad ahorraría del orden de **0.8 ms
+(~12 %)** — y el teléfono ya va sobrado ahí, así que sería complejidad por casi
+nada. Donde rinde es en una escena **limitada por píxeles**: si los fragmentos son
+~70 % del span de GPU y la GPU ~80 % del frame, bajar a 85 % lineal (72 % de
+píxeles) ahorra ~16 % de frame — un frame de 30 ms pasa a ~25 ms (33 → 40 fps),
+**sólo mientras la cámara se mueve**. En memoria, el ahorro está acotado por las
+filas de texturas (Material arrays 53.3 + Part textures 4.0 + Meshes 12.0 ≈ 70 MB);
+**no toca los 261 MB de Terrain**, que es geometría y vóxeles, no texturas.
+
+Conclusión: es un sistema nuevo y vale la pena, pero **después de B1–B3**. B1–B3 es
+lo que hace que una escena grande no se arrastre, y además provee las escenas
+limitadas por píxeles donde esta capa se puede medir. La pieza que sí se solapa
+—selección de textura/LOD por tamaño en pantalla— entra con B1–B3.

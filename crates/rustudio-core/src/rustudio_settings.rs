@@ -1177,13 +1177,21 @@ fn choice_default(key: &str) -> Option<&'static str> {
     choice_default_for(key, weak_gpu(), cfg!(target_os = "android"))
 }
 
-/// `choice_default` by its inputs: full quality control stays in the user's
-/// hands on every platform (including Android and low-end GPUs) — Graphics
-/// quality defaults to `"custom"` and 3D resolution defaults to `"100"`
-/// (100% Native) unless the user explicitly selects another preset or scale.
-fn choice_default_for(key: &str, _weak: bool, android: bool) -> Option<&'static str> {
+/// `choice_default` by its inputs.
+///
+/// Graphics quality is **adaptive where the hardware needs it**: a phone or a
+/// weak GPU gets `"automatic"`, so the detail governor actually drives the
+/// viewport. A capable desktop keeps `"custom"` — full manual control, exactly
+/// as before, because a machine with headroom should not be second-guessed.
+///
+/// This used to be `"custom"` everywhere, which left the adaptive governor
+/// inert by default on the one class of device it was written for: with no
+/// profile the renderer never saw a level, and every improvement to the
+/// governor was dead code on a phone. 3D resolution still defaults to `"100"`
+/// (100% Native) unless the user selects another scale.
+fn choice_default_for(key: &str, weak: bool, android: bool) -> Option<&'static str> {
     match key {
-        "quality" => Some("custom"),
+        "quality" => Some(if android || weak { "automatic" } else { "custom" }),
         // Phones are pixel-bound: the same place runs 120 fps with the panels
         // docked and 50 with them minimized (Adreno 619, measured). Desktops
         // keep native unless asked, so nothing changes for them by default.
@@ -2008,12 +2016,16 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    /// Full quality control stays in the user's hands on all platforms:
-    /// neither Android nor weak-GPU forces "automatic" quality or "75%" resolution.
+    /// Quality is adaptive on the hardware that needs it and manual on the
+    /// hardware that does not; resolution is never forced down by default.
     #[test]
     fn performance_defaults_follow_the_platform() {
         for (weak, android) in [(false, false), (true, false), (false, true), (true, true)] {
-            assert_eq!(choice_default_for("quality", weak, android), Some("custom"));
+            assert_eq!(
+                choice_default_for("quality", weak, android),
+                Some(if android || weak { "automatic" } else { "custom" }),
+                "weak={weak} android={android}"
+            );
             assert_eq!(choice_default_for("resolution", weak, android), None);
             assert_eq!(choice_default_for("detail", weak, android), None);
             assert_eq!(choice_default_for("view_distance", weak, android), None);

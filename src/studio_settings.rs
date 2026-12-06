@@ -469,6 +469,14 @@ fn apply_script_color_preset(preset: u32) {
     s.dirty = Some(Instant::now());
 }
 
+/// Whether an `EditQualityLevel` value should override the Graphics quality
+/// preset. Studio's factory default ("Level 01") must not: nobody chose it, and
+/// `quality_profile` reads this override *before* the preset, so pushing it on
+/// load pinned the viewport at the lowest tier and made "Automatic" inert.
+fn edit_quality_is_explicit(v: u32, default: &Val, user_edit: bool) -> bool {
+    user_edit || Val::Enum(v) != *default
+}
+
 /// Pushes a value into the engine parts that keep their own copy.
 fn apply(i: usize, user_edit: bool) {
     let d = &DEFS[i];
@@ -478,7 +486,19 @@ fn apply(i: usize, user_edit: bool) {
         }
         ("RenderSettings", "EditQualityLevel") => {
             if let Some(Val::Enum(v)) = get("RenderSettings", "EditQualityLevel") {
-                rustudio_core::rustudio_settings::set_edit_quality_level(Some((v.min(21)) as u8));
+                // Studio's factory default is "Level 01", and `apply_all` pushed
+                // it on every load. `quality_profile` reads this override
+                // *before* the Performance "Graphics quality" preset, so a
+                // setting nobody touched pinned the viewport at the lowest
+                // detail tier and silently won over the visible one: the
+                // governor climbed to 21 (`q at max level` x527) while the
+                // renderer drew level 1 (`quality level 1.00`, `tier low`
+                // x1602). Only an explicit choice overrides the preset now;
+                // the default leaves quality to the adaptive governor.
+                let explicit = edit_quality_is_explicit(v, &d.default_val(), user_edit);
+                rustudio_core::rustudio_settings::set_edit_quality_level(
+                    explicit.then_some(v.min(21) as u8),
+                );
             }
         }
         ("Studio", "Auto-Recovery Interval (Minutes)") if user_edit => {
@@ -2572,6 +2592,58 @@ fn enum_from_lua(v: &mlua::Value, en: &str, items: &[(&str, u32, &str)]) -> Opti
 
 #[cfg(test)]
 mod tests {
+    /// These tests write the process-wide settings store and the engine's own
+    /// copies of those values, so they must not interleave with each other.
+    static SETTINGS_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    fn settings_guard() -> std::sync::MutexGuard<'static, ()> {
+        SETTINGS_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// The bug behind `quality level 1.00` / `tier low` x1602 while the governor
+    /// reported `q at max level` x527: a Studio default nobody touched was
+    /// pushed on load and won over the visible Graphics quality preset.
+    #[test]
+    fn the_factory_quality_level_does_not_override_the_preset() {
+        let i = index("RenderSettings", "EditQualityLevel").unwrap();
+        let d = &DEFS[i];
+        let default = d.default_val();
+        let Val::Enum(v) = default else { panic!("EditQualityLevel is an enum") };
+        assert_eq!(shown(d, &default), "Level 01", "Studio's factory default");
+        assert!(
+            !edit_quality_is_explicit(v, &default, false),
+            "loading the default must leave quality adaptive"
+        );
+        assert!(
+            edit_quality_is_explicit(v, &default, true),
+            "the user picking that same level is a choice"
+        );
+        assert!(edit_quality_is_explicit(0, &default, false), "Automatic");
+        assert!(edit_quality_is_explicit(5, &default, false), "Level 05");
+    }
+
+    /// The wiring, not just the predicate: loading the default clears the
+    /// override so `quality_profile` falls through to the preset.
+    #[test]
+    fn loading_the_default_clears_the_override() {
+        let _g = settings_guard();
+        let i = index("RenderSettings", "EditQualityLevel").unwrap();
+        let previous = rustudio_core::rustudio_settings::edit_quality_level();
+        apply(i, false);
+        assert_eq!(
+            rustudio_core::rustudio_settings::edit_quality_level(),
+            None,
+            "the adaptive preset must win"
+        );
+        apply(i, true);
+        assert_eq!(
+            rustudio_core::rustudio_settings::edit_quality_level(),
+            Some(1),
+            "an explicit pick still pins the level"
+        );
+        rustudio_core::rustudio_settings::set_edit_quality_level(previous);
+    }
+
     #[test]
     fn has_effect_names_exist() {
         for (c, p) in super::HAS_EFFECT {
@@ -2777,6 +2849,7 @@ mod tests {
 
     #[test]
     fn script_color_preset_and_custom_transition() {
+        let _g = settings_guard();
         // Apply Light preset (1)
         set("Studio", "Script Editor Color Preset", Val::Enum(1));
         let light_bg = script_colors().background;
@@ -2792,6 +2865,7 @@ mod tests {
 
     #[test]
     fn newly_wired_settings_sync_to_rustudio_settings() {
+        let _g = settings_guard();
         set("Studio", "Show Diagnostics Bar", Val::Bool(true));
         assert!(rustudio_core::rustudio_settings::perf_overlay_enabled());
         set("Studio", "Show Diagnostics Bar", Val::Bool(false));

@@ -483,8 +483,29 @@ impl Automatic {
             && self.level < MAX_LEVEL
             && render_average < up_threshold
         {
+            // One level at a time wastes the headroom: 16 steps x 150 frames
+            // is ~40 s of climbing for a device that could have run the top
+            // level from the start, and every second of that is quality the
+            // user paid for and did not get. With *half* the next level's
+            // budget still spare, take the highest level whose own threshold
+            // the measurement clears by that same margin. A marginal device
+            // does not qualify and keeps climbing one careful level at a time,
+            // so nothing here makes an unstable one overshoot.
+            let mut target = self.level + 1;
+            while target < MAX_LEVEL {
+                let row_above = usize::from(target);
+                let thr = (targets[row_above] * 0.8 - self.step_hill[row_above])
+                    .max(self.target.up_floor());
+                if render_average * 2.0 >= thr {
+                    break;
+                }
+                target += 1;
+            }
             note_gate("count: q steps up");
-            self.step(true, false);
+            if target > self.level + 1 {
+                note_gate("count: q big steps up");
+            }
+            self.step_by(i8::try_from(target - self.level).unwrap_or(1), false);
             return;
         }
         // Nothing moved. Record which condition said no, in the order they are
@@ -505,15 +526,23 @@ impl Automatic {
     }
 
     fn step(&mut self, up: bool, fast: bool) {
+        self.step_by(if up { 1 } else { -1 }, fast);
+    }
+
+    /// Move `delta` levels at once, clamped to the profile's range. A measured
+    /// surplus buys several levels in one step; the single-step callers pass
+    /// +-1 and behave exactly as before.
+    fn step_by(&mut self, delta: i8, fast: bool) {
         let previous = self.level;
+        let up = delta > 0;
+        let next = (i16::from(previous) + i16::from(delta)).clamp(1, i16::from(MAX_LEVEL)) as u8;
         if std::env::var_os("RUSTUDIO_QUALITY_TRACE").is_some() {
-            let next = if up { self.level + 1 } else { self.level - 1 };
             eprintln!(
                 "render quality {} -> {next} (frame {:.2} ms, render {:.2} ms, fast={fast})",
                 self.level, self.times.mean(), self.render_times.mean(),
             );
         }
-        self.level = if up { self.level + 1 } else { self.level - 1 };
+        self.level = next;
         self.times = History::default();
         self.averages = History::default();
         self.render_times = History::default();
@@ -1427,6 +1456,49 @@ mod tests {
             assert!(w >= last, "wait went down as frames got slower at {ms}");
             last = w;
         }
+    }
+
+    /// A phone that renders at 6.6 ms against a 17.5 ms upshift floor has room
+    /// for the top level now, not in 40 seconds. One level per 150 frames made
+    /// the user wait through 16 steps of quality they had already paid for.
+    #[test]
+    fn a_device_with_surplus_takes_several_levels_at_once() {
+        let mut automatic = Automatic::default();
+        for _ in 0..600 {
+            automatic.observe(6.6, Some(6.0));
+        }
+        assert_eq!(
+            automatic.level, MAX_LEVEL,
+            "6 ms against a 17.5 ms floor buys the whole climb"
+        );
+    }
+
+    /// The other half of the rule: a device just under the threshold must not
+    /// leap. It climbs one level per step, so a borderline phone cannot
+    /// overshoot into a stall it then has to back out of.
+    #[test]
+    fn a_marginal_device_still_climbs_one_level_at_a_time() {
+        let mut automatic = Automatic::default();
+        let floor = automatic.target.up_floor();
+        let just_under = floor - 0.3;
+        for _ in 0..100 {
+            automatic.observe(just_under, Some(just_under));
+        }
+        assert_eq!(automatic.level, START_LEVEL + 1, "one level, not a leap");
+        for _ in 0..200 {
+            automatic.observe(just_under, Some(just_under));
+        }
+        assert_eq!(automatic.level, START_LEVEL + 2, "still one at a time");
+    }
+
+    /// The jump is clamped by the profile, not by arithmetic luck.
+    #[test]
+    fn a_big_step_never_leaves_the_level_range() {
+        let mut automatic = Automatic::default();
+        automatic.step_by(100, false);
+        assert_eq!(automatic.level, MAX_LEVEL);
+        automatic.step_by(-100, false);
+        assert_eq!(automatic.level, 1);
     }
 
     /// The tables and MAX_LEVEL were independent constants, which is how a

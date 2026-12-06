@@ -6971,6 +6971,13 @@ impl RustudioApp {
                     );
                     dl::set_bytes("Play DataModels", ed.game.play_doc_bytes());
                     dl::set_device("Document instances", m.count.to_string());
+                    // What the resident size is made of. The document rows
+                    // proved the 448 MB "unattributed" was not the document
+                    // (71 instances, 0.1 MB); this says whether it is the heap
+                    // or the GPU driver's allocations mapped into the process.
+                    if let Some(split) = rustudio_core::platform::rss_split() {
+                        dl::set_rss_split(split.anon, split.file, split.shmem);
+                    }
                 }
                 dl::set_bytes(
                     "Output log",

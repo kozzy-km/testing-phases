@@ -80,6 +80,66 @@ fn parse_statm_rss(text: &str, page: u64) -> Option<u64> {
     Some(pages.saturating_mul(page))
 }
 
+/// What the resident size is made of, from `/proc/self/status`.
+///
+/// The Dev Log reported 448.2 MB as "unattributed" on a phone with 71
+/// instances, and the document rows proved the document was 0.1 MB of it. The
+/// remaining suspect is the ledger's own assumption: it treats GPU memory as
+/// "not part of RSS", which is true of a discrete card and may be false on a
+/// unified-memory SoC where the driver's allocations are mapped into this
+/// process. This split answers it without guessing:
+///
+/// * `anon` is the heap -- Rust structures, Lua, decoded pixels.
+/// * `file` is mapped files -- the binary, fonts, memory-mapped assets.
+/// * `shmem` is shared/anonymous shared memory -- where a driver's dma-buf
+///   allocations tend to land on Android.
+///
+/// A large `shmem`/`file` next to a large GPU total says the device memory is
+/// resident after all; a large `anon` says the 448 MB really is CPU-side.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct RssSplit {
+    pub anon: u64,
+    pub file: u64,
+    pub shmem: u64,
+}
+
+impl RssSplit {
+    pub fn total(&self) -> u64 {
+        self.anon + self.file + self.shmem
+    }
+}
+
+/// Reads the split on Linux/Android; `None` where `/proc` does not offer it
+/// (older kernels have no `Rss*` lines) or on platforms without `/proc`.
+pub fn rss_split() -> Option<RssSplit> {
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    {
+        let text = std::fs::read_to_string("/proc/self/status").ok()?;
+        parse_status_rss(&text)
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    {
+        None
+    }
+}
+
+/// `RssAnon`, `RssFile` and `RssShmem` are kB. All three must be present: a
+/// partial split would be read as a complete answer.
+fn parse_status_rss(text: &str) -> Option<RssSplit> {
+    fn field(text: &str, key: &str) -> Option<u64> {
+        text.lines()
+            .find_map(|l| l.strip_prefix(key))
+            .and_then(|rest| rest.split_whitespace().next())
+            .and_then(|v| v.parse::<u64>().ok())
+            .and_then(|v| v.checked_mul(1024))
+    }
+    Some(RssSplit {
+        anon: field(text, "RssAnon:")?,
+        file: field(text, "RssFile:")?,
+        shmem: field(text, "RssShmem:")?,
+    })
+}
+
 /// Whether the host is under physical memory pressure.
 pub fn low_memory() -> bool {
     #[cfg(windows)]
@@ -301,6 +361,28 @@ pub fn shared_library_names(stem: &str, versions: &[&str]) -> Vec<std::ffi::CStr
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The split that answers whether the phone's "unattributed" 448 MB is the
+    /// heap or the GPU driver's allocations mapped into this process.
+    #[test]
+    fn the_rss_split_reads_proc_status() {
+        let text = "Name:\trustudio\nVmRSS:\t  492948 kB\nRssAnon:\t  420000 kB\nRssFile:\t   22948 kB\nRssShmem:\t   50000 kB\nThreads:\t40\n";
+        let s = parse_status_rss(text).expect("all three fields");
+        assert_eq!(s.anon, 420_000 * 1024);
+        assert_eq!(s.file, 22_948 * 1024);
+        assert_eq!(s.shmem, 50_000 * 1024);
+        assert_eq!(s.total(), 492_948 * 1024, "the parts are the whole RSS");
+    }
+
+    #[test]
+    fn a_partial_or_missing_split_is_not_an_answer() {
+        assert!(parse_status_rss("VmRSS:\t 100 kB\n").is_none(), "old kernel");
+        assert!(
+            parse_status_rss("RssAnon:\t 1 kB\nRssFile:\t 2 kB\n").is_none(),
+            "two of three would read as a complete answer"
+        );
+        assert!(parse_status_rss("").is_none());
+    }
 
     #[test]
     fn process_stats() {

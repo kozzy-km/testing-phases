@@ -279,6 +279,18 @@ impl DevLogPanel {
             .font(FontId::new(14.0, egui::FontFamily::Name("bold".into())))
             .color(t.text),
         );
+        if let Some((anon, file, shmem)) = dl::rss_split() {
+            ui.label(
+                egui::RichText::new(
+                    rustudio_core::i18n::t("heap {anon} | mapped files {file} | shared / dma-buf {shmem}")
+                        .replace("{anon}", &dl::fmt_bytes(anon))
+                        .replace("{file}", &dl::fmt_bytes(file))
+                        .replace("{shmem}", &dl::fmt_bytes(shmem)),
+                )
+                .size(SMALL)
+                .color(t.text_muted),
+            );
+        }
         ui.label(
             egui::RichText::new(rustudio_core::i18n::t(
                 "What each part holds. GPU memory is a separate total: it is device memory, not resident in this process, so it is never subtracted from RSS.",
@@ -367,6 +379,14 @@ impl DevLogPanel {
             .clicked()
         {
             let mut text = format!("Resident (RSS): {}\n", dl::fmt_bytes(rss));
+            if let Some((anon, file, shmem)) = dl::rss_split() {
+                text.push_str(&format!(
+                    "  heap (anon) {} | mapped files {} | shared / dma-buf {}\n",
+                    dl::fmt_bytes(anon),
+                    dl::fmt_bytes(file),
+                    dl::fmt_bytes(shmem)
+                ));
+            }
             let mut block = |text: &mut String, kind: dl::MemKind, header: &str| {
                 text.push_str(header);
                 text.push('\n');
