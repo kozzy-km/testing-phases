@@ -338,6 +338,11 @@ pub struct Editor {
     pub view_pan: f32,
     pub harness: Harness,
     pub last_frame: Instant,
+    /// The idle viewport's resolution-governor probe armed an immediate
+    /// repaint this pass. Probe frames are driven by the probe, not by the
+    /// user's scene, so the fps EMA treats them as non-frames instead of
+    /// letting a 1–2 s cadence drag the average into “0 fps” or fake a rate.
+    probe_armed_repaint: bool,
     pub fps: f32,
     pub confirm_discard: Option<PendingAction>,
     /// Selection as of the last Explorer sync.
@@ -654,6 +659,7 @@ impl RustudioApp {
             view_pan: 0.0,
             harness,
             last_frame: Instant::now(),
+            probe_armed_repaint: false,
             fps: 0.0,
             confirm_discard: None,
             last_selection: Vec::new(),
@@ -5656,7 +5662,12 @@ impl RustudioApp {
         // second are its idleness, not its frame rate.
         // (a frame longer than this follows an idle pause, not slow drawing)
         const IDLE_PAUSE_S: f32 = 0.25;
-        let continuous = ed.game.play.is_some() || ctx.requested_repaint_last_pass();
+        // The pass after a probe-armed immediate repaint is the probe's own
+        // render, not the user's scene: treat it as a non-frame for the EMA
+        // (it may still render). Consumed here so only the armed pass reads
+        // as probe-driven.
+        let probe_armed = std::mem::take(&mut ed.probe_armed_repaint);
+        let continuous = !probe_armed && (ed.game.play.is_some() || ctx.requested_repaint_last_pass());
         let is_idle_gap = !continuous && dt >= IDLE_PAUSE_S;
         if dt > 0.0 && !is_idle_gap && dt < 2.0 {
             let prev_dt = if ed.fps > 0.5 { 1.0 / ed.fps } else { dt };
@@ -6941,7 +6952,10 @@ impl RustudioApp {
                 dl::set_bytes("Instances (GPU)", r.map(|r| r.instance_bytes()).unwrap_or(0));
                 // Cheap allocator query: the one row that answers "where did
                 // the play spike go?" should not depend on the page being open.
-                dl::set_bytes("Luau heaps", ed.game.lua_heap_bytes());
+                // During a threaded Play this is the worker's own reading of
+                // the two VMs it owns — the main thread only mirrors the
+                // session, which is why this row used to read 0.0.
+                dl::set_bytes("Luau heaps", ed.game.play_heap_bytes());
                 // The editor's own VM (plugin host / CoreGui). The play rows
                 // read 0.0 on device even at a +400 MB resident peak, and the
                 // jump happens during place load — before Play exists — so the
@@ -6974,7 +6988,7 @@ impl RustudioApp {
                             n
                         });
                         if tick % 4 == 1 {
-                            let luau = ed.game.lua_heap_bytes();
+                            let luau = ed.game.play_heap_bytes();
                             let docs = ed.game.play_doc_bytes();
                             dl::set_bytes("Play DataModels", docs);
                             if let Some(split) = rustudio_core::platform::rss_split() {
@@ -7130,6 +7144,9 @@ impl RustudioApp {
             });
             if due && ed.game.renderer.is_some() {
                 ed.game.arm_probe();
+                // Mark the pass this requests: the fps EMA skips it (above),
+                // exactly as if no repaint had been asked for.
+                ed.probe_armed_repaint = true;
                 ctx.request_repaint_after(std::time::Duration::ZERO);
             } else {
                 ctx.request_repaint_after(std::time::Duration::from_millis(300));

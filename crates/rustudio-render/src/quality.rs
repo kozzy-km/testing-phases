@@ -266,6 +266,11 @@ pub struct Automatic {
     up_delay: u16,
     down_delay: u16,
     over_budget: u8,
+    /// Every observe() call whose sustained average missed the frame target:
+    /// "this Play session ran over budget at least once" evidence for the
+    /// Play-exit restore, and a cheap monotonic counter the editor can read
+    /// from either side of the session boundary.
+    over_target_total: u64,
     backoff: u16,
     last_up: bool,
     step_hill: [f32; LEVELS],
@@ -303,6 +308,7 @@ impl Automatic {
             up_delay: 100,
             down_delay: 100,
             over_budget: 0,
+            over_target_total: 0,
             backoff: 1,
             last_up: false,
             step_hill: [1.0; LEVELS],
@@ -421,6 +427,9 @@ impl Automatic {
         self.step_gap = self.step_gap.saturating_sub(1);
 
         let average = self.times.mean();
+        if average > self.target.fast_ms() {
+            self.over_target_total = self.over_target_total.saturating_add(1);
+        }
         self.averages.push(average);
         let row = usize::from(self.level - 1);
         let targets = self.target.table();
@@ -527,6 +536,43 @@ impl Automatic {
 
     fn step(&mut self, up: bool, fast: bool) {
         self.step_by(if up { 1 } else { -1 }, fast);
+    }
+
+    /// Every frame so far whose sustained average missed the platform's fast
+    /// frame time. Monotonic; the editor diffs it across a Play session to
+    /// learn whether the session ran over budget.
+    pub fn over_target_total(&self) -> u64 {
+        self.over_target_total
+    }
+
+    /// The level the governor currently sits at (clamped at read time).
+    pub fn level(&self) -> u8 {
+        self.level
+    }
+
+    /// External reset to `level` (clamped to the profile's range), used when
+    /// Play ends and the climb was earned under a view the editor will not
+    /// have again (an empty sky is not the grass field). Deliberately bypasses
+    /// the `allow_up`/`at_native` gates — this is not the governor climbing,
+    /// it is handing back what Play started with — but it **never raises**
+    /// the profile, and it resets the evidence windows like a step does, so
+    /// the governor re-earns whatever happens next. Returns whether it moved.
+    pub fn restore(&mut self, level: u8) -> bool {
+        let level = level.clamp(1, MAX_LEVEL);
+        if level >= self.level {
+            return false;
+        }
+        self.level = level;
+        self.times = History::default();
+        self.averages = History::default();
+        self.render_times = History::default();
+        self.gpu_times = History::default();
+        self.cpu_times = History::default();
+        self.over_budget = 0;
+        self.down_delay = 100;
+        self.step_gap = MIN_STEP_GAP;
+        self.up_delay = 150;
+        true
     }
 
     /// Move `delta` levels at once, clamped to the profile's range. A measured
@@ -1198,6 +1244,51 @@ impl AdaptiveScale {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn restore_hands_back_the_pre_play_level_without_raising() {
+        let mut automatic = Automatic::default();
+        let entry = automatic.level();
+        // A climb earned during the session (e.g. looking at empty sky).
+        automatic.level = entry + 4;
+        assert!(automatic.restore(entry));
+        assert_eq!(automatic.level(), entry);
+        // Never raises: a target above the current level is refused.
+        assert!(!automatic.restore(entry + 4));
+        assert_eq!(automatic.level(), entry);
+        // Same-level restore is a no-op.
+        assert!(!automatic.restore(entry));
+    }
+
+    #[test]
+    fn restore_resets_the_evidence_windows_like_a_step() {
+        let mut automatic = Automatic::default();
+        let entry = automatic.level();
+        automatic.level = entry + 2;
+        let over = automatic.over_target_total();
+        for _ in 0..3 {
+            automatic.observe(80.0, Some(80.0));
+        }
+        assert!(automatic.over_target_total() > over);
+        assert!(automatic.restore(entry));
+        assert_eq!(automatic.times.count, 0);
+        assert_eq!(automatic.averages.count, 0);
+        assert_eq!(automatic.over_budget, 0);
+    }
+
+    #[test]
+    fn over_target_total_counts_only_over_budget_observations() {
+        let mut smooth = Automatic::default();
+        for _ in 0..10 {
+            smooth.observe(5.0, Some(5.0));
+        }
+        assert_eq!(smooth.over_target_total(), 0);
+        let mut hot = Automatic::default();
+        for _ in 0..5 {
+            hot.observe(90.0, Some(90.0));
+        }
+        assert!(hot.over_target_total() > 0);
+    }
 
     #[test]
     fn fast_backoff_and_slow_recovery() {

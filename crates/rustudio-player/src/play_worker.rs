@@ -567,6 +567,11 @@ pub(crate) struct ThreadedPlay {
     follow_local_input: bool,
     deferred_dt: f32,
     queued_edits: Option<EditorEdits>,
+    /// The worker's own read of the two Play VMs' heap bytes, refreshed on
+    /// every step job. The main thread holds only a mirror session (no VMs),
+    /// so this is the one place the play heap can be measured truthfully.
+    /// Diagnostic only; never adapts anything.
+    pub(crate) heap_bytes: std::sync::Arc<std::sync::atomic::AtomicU64>,
 }
 
 struct WorkerHost {
@@ -996,12 +1001,14 @@ impl Game {
         self.play_here = None;
         let saved_sel = self.doc.selection.clone();
         let saved_doc = std::mem::replace(&mut self.doc, Document::placeholder());
+        self.snapshot_play_quality();
         self.play = Some(PlaySession::new(mode, saved_doc, self.cam.clone(), saved_sel));
         let mut receiver = SnapshotReceiver::default();
         startup.apply(self, &mut receiver, host);
         self.play_thread = Some(ThreadedPlay {
             worker, pending: None, source: Some(source), receiver, follow_local_input: false,
             deferred_dt: 0.0, queued_edits: None,
+            heap_bytes: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
         });
     }
 
@@ -1114,6 +1121,7 @@ impl Game {
         let edits = threaded.queued_edits.take().expect("edits scanned at this boundary");
         let input = Input::take(self, keyboard, edits);
         let mut source = threaded.source.take().expect("last snapshot was applied");
+        let heap_probe = threaded.heap_bytes.clone();
         let pending = threaded.worker.submit(move |game, worker_host| {
             let updated = {
                 let _tick = rustudio_core::bench::scope("gameplay_step");
@@ -1125,6 +1133,10 @@ impl Game {
             let ui = updated.then(|| worker_host.hooks.capture_play_ui(game)).flatten();
             let frame = Publication::capture(game, &mut source, worker_host.end_test.take(), updated, ui);
             drop(_capture);
+            // Both Play VMs live on this thread; the main thread holds a
+            // mirror, so the heap is only measurable right here. O(1)
+            // counter reads, written for the diagnostic telemetry only.
+            heap_probe.store(game.lua_heap_bytes(), std::sync::atomic::Ordering::Relaxed);
             (frame, source)
         });
         match pending {
