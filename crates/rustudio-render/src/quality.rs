@@ -1263,10 +1263,19 @@ mod tests {
     fn a_severe_window_shortens_the_post_cut_settle() {
         const NATIVE_TEST: u32 = 2146 * 677;
         let mut g = AdaptiveScale::with_floor(true, RES_MIN);
-        // ~100 ms frames: half again over the 16.67 ms target, GPU-bound.
-        for _ in 0..(HISTORY + usize::from(RES_OVER_FRAMES) - 1) {
+        // ~100 ms frames: half again over the 16.67 ms target, GPU-bound. The
+        // first frame only establishes the pixel count; we stop the moment the
+        // step lands, so `settle` is its post-cut value.
+        let mut steps = 0;
+        for _ in 0..400 {
+            let before = g.factor();
             g.observe(100.0, Some(80.0), NATIVE_TEST, true);
+            if (g.factor() - before).abs() > 1e-6 {
+                steps += 1;
+                break;
+            }
         }
+        assert_eq!(steps, 1, "the governor must have cut once");
         assert_eq!(g.settle, RES_SETTLE_SEVERE, "a severe miss hands the next decision back sooner");
     }
 
@@ -1275,9 +1284,16 @@ mod tests {
         const NATIVE_TEST: u32 = 2146 * 677;
         let mut g = AdaptiveScale::with_floor(true, RES_MIN);
         // ~20 ms frames: over the 17.33 ms band but nowhere near a miss.
-        for _ in 0..(HISTORY + usize::from(RES_OVER_FRAMES) - 1) {
+        let mut steps = 0;
+        for _ in 0..400 {
+            let before = g.factor();
             g.observe(20.0, Some(15.0), NATIVE_TEST, true);
+            if (g.factor() - before).abs() > 1e-6 {
+                steps += 1;
+                break;
+            }
         }
+        assert_eq!(steps, 1, "the governor must have cut once");
         assert_eq!(g.settle, RES_SETTLE);
     }
 
