@@ -284,12 +284,33 @@ impl Keyboard {
                 ctx.request_repaint_after(UNFOCUS_DEBOUNCE);
             }
         }
+        let want = wanted(ctx, textbox);
         if let Some(since) = self.unfocused_since {
             let in_open_grace = self.opened_at.is_some_and(|t| now.duration_since(t) < OPEN_GRACE);
             if in_open_grace {
                 self.unfocused_since = None;
             } else if now.duration_since(since) >= UNFOCUS_DEBOUNCE {
-                if self.seen_docked || !self.shown {
+                if want.is_some() && (self.visible || self.height_px > 0) {
+                    // The IME re-attaches with focus blips of its own (the
+                    // window covering the keyboard never really takes over),
+                    // and one after the open grace used to drop `shown`
+                    // without asking the activity to hide: the next frame
+                    // asked it up again, and the attach cycled the keyboard
+                    // open and closed — the rename field's keyboard, "la
+                    // mayoría de las veces". The keyboard really is up
+                    // (Java says so), so a focus blip is noise; the field
+                    // keeps it. A backgrounding drops the IME for real —
+                    // `visible` goes false then — and that falls through
+                    // to the reset below, so resume asks for it again.
+                    log::info!("soft keyboard: window focus loss ignored, a text field still wants the keyboard and the IME is up");
+                    self.unfocused_since = None;
+                } else if self.seen_docked || !self.shown {
+                    if self.shown {
+                        // Keep Java's `imeOpen` in line with `shown`: after
+                        // the reset the frame after would ask up again and
+                        // the IME would visibly re-attach.
+                        soft_input(false);
+                    }
                     self.shown = false;
                     self.visible = false;
                     self.seen_docked = false;
@@ -299,8 +320,8 @@ impl Keyboard {
                     self.up_for = None;
                     self.zero_since = None;
                     self.opened_at = None;
+                    self.unfocused_since = None;
                 }
-                self.unfocused_since = None;
             }
         }
         if let Some(pushed) = super::ime_bridge::ime_visibility() {
@@ -315,7 +336,6 @@ impl Keyboard {
                 self.record_read(st);
             }
         }
-        let want = wanted(ctx, textbox);
         if let Some(w) = want {
             // (a focused egui field comes first in `wanted`: the game's
             // box is typed into only while none is)
