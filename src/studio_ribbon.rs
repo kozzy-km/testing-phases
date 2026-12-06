@@ -677,7 +677,8 @@ impl Editor {
             if on { pal.text_on_accent } else { pal.text_muted },
         );
         let resp = ui.interact(arrow, egui::Id::new("select_interact_arrow"), Sense::click());
-        resp.on_hover_text(rustudio_core::i18n::t(
+        // on_hover_text consumes the Response (builder style).
+        let resp = resp.on_hover_text(rustudio_core::i18n::t(
             "Interact with the Interface: the StarterGui is live — drag ScrollingFrames, press buttons, type in TextBoxes (not the property grid). The editing tools pause while it is on.",
         ));
         // A release over the arrow that began on the Select button does not
