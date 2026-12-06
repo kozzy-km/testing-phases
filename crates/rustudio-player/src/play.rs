@@ -1183,6 +1183,11 @@ impl Game {
             w.avatar = self.account.avatar().cloned();
         }
         physics.groups = groups;
+        // Only the host viewport's governor is meaningful (the Play worker's
+        // own Game has no renderer); snapshotting there would double-restore.
+        if self.renderer.is_some() {
+            self.snapshot_play_quality();
+        }
         self.play = Some(PlaySession {
             _scripts_running: Some(scripts_running),
             server: Some(server),
@@ -1458,6 +1463,10 @@ impl Game {
         }
         self.play_starting = None;
         self.cam.basis = None;
+        // A climb earned under Play's view is not evidence the edit view can
+        // hold it: hand the pre-Play detail back when the session ran over
+        // budget. No-op when Play never committed (or held native all along).
+        self.restore_play_quality();
         let Some(mut s) = self.play.take() else {
             return;
         };

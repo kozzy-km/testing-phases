@@ -7,6 +7,17 @@ use rbx_dom_weak::{InstanceBuilder, types::{Ref, Variant}};
 use rustudio_core::{doc::{self, Document}, log::{Level, LogLine, tee_log}, mech};
 use rustudio_render::{camera::Camera, render::Renderer, scene::Scene};
 
+/// The detail governor's state captured at Play entry, so a climb earned
+/// under Play's view can be handed back at exit. See `Game::play_quality_snapshot`.
+#[derive(Clone, Copy)]
+pub(crate) struct PlayQualitySnapshot {
+    /// `Automatic::level` at entry: the level the edit view was running.
+    pub level: u8,
+    /// `Automatic::over_target_total` at entry: the evidence counter the
+    /// exit restores diffs against.
+    pub over_target: u64,
+}
+
 /// State shared by Studio and the player.
 pub struct Game {
     pub phys: crate::keys::PhysicalKeys,
@@ -87,6 +98,10 @@ pub struct Game {
     pub render_state: Option<egui_wgpu::RenderState>,
     pub renderer: Option<Renderer>,
     pub(crate) automatic_quality: rustudio_render::quality::Automatic,
+    /// The detail governor's state at Play entry: clipped at Play exit when
+    /// the session logged over-target frames, so a climb earned staring at
+    /// empty sky does not stick in the edit view. `None` outside sessions.
+    pub(crate) play_quality_snapshot: Option<PlayQualitySnapshot>,
     /// G2 (docs/PERF_AUDIT.md): trims the 3D target's pixels to hold 60 fps when
     /// a large viewport cannot keep up, and hands them back with headroom.
     pub(crate) adaptive_scale: rustudio_render::quality::AdaptiveScale,
@@ -242,6 +257,7 @@ impl Game {
             render_state,
             renderer,
             automatic_quality: Default::default(),
+            play_quality_snapshot: None,
             adaptive_scale: Default::default(),
             quality_frame_at: None,
             gpu_sample: None,
@@ -313,6 +329,51 @@ fn mirror_to_dev_log(level: Level, text: &str, area: rustudio_core::dev_log::Are
 }
 
 impl Game {
+    /// Snapshot the detail governor before Play takes over the viewport, so a
+    /// climb earned under Play's view can be handed back at exit. Both Play
+    /// entry paths (threaded worker and in-process) funnel through here.
+    pub(crate) fn snapshot_play_quality(&mut self) {
+        self.play_quality_snapshot = Some(PlayQualitySnapshot {
+            level: self.automatic_quality.level(),
+            over_target: self.automatic_quality.over_target_total(),
+        });
+    }
+
+    /// Hand back the pre-Play detail level when the session ran over budget.
+    /// A climb earned looking at empty sky is not evidence the grass field
+    /// will hold it; the governor re-earns levels in the edit view on its own
+    /// evidence afterwards. Never raises the profile.
+    pub(crate) fn restore_play_quality(&mut self) {
+        let Some(snapshot) = self.play_quality_snapshot.take() else {
+            return;
+        };
+        let over = self
+            .automatic_quality
+            .over_target_total()
+            .saturating_sub(snapshot.over_target);
+        if over == 0 {
+            return;
+        }
+        if self.automatic_quality.restore(snapshot.level) {
+            self.info(format!(
+                "Detail quality restored to level {} after Play ran {over} over-target frames",
+                snapshot.level
+            ));
+        }
+    }
+
+    /// Bytes the two Play VMs hold, as read on the worker thread that owns
+    /// them (the main thread only holds a mirror session without VMs, so this
+    /// — not `Game::lua_heap_bytes` — is the truthful reading during a
+    /// threaded Play). Falls back to the mirror when the session is not
+    /// threaded. Diagnostic telemetry only.
+    pub fn play_heap_bytes(&self) -> u64 {
+        match self.play_thread.as_ref() {
+            Some(t) => t.heap_bytes.load(std::sync::atomic::Ordering::Relaxed),
+            None => self.lua_heap_bytes(),
+        }
+    }
+
     /// Whether the resolution governor still has pixels to reclaim. The editor
     /// uses this to pace the probe frames: steady cadence when nothing is at
     /// stake, recovery cadence while a climb is pending. False when the user
