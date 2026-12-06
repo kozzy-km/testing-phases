@@ -1264,7 +1264,7 @@ mod tests {
         const NATIVE_TEST: u32 = 2146 * 677;
         let mut g = AdaptiveScale::with_floor(true, RES_MIN);
         // ~100 ms frames: half again over the 16.67 ms target, GPU-bound.
-        for _ in 0..(HISTORY + RES_OVER_FRAMES - 1) {
+        for _ in 0..(HISTORY + usize::from(RES_OVER_FRAMES) - 1) {
             g.observe(100.0, Some(80.0), NATIVE_TEST, true);
         }
         assert_eq!(g.settle, RES_SETTLE_SEVERE, "a severe miss hands the next decision back sooner");
@@ -1275,7 +1275,7 @@ mod tests {
         const NATIVE_TEST: u32 = 2146 * 677;
         let mut g = AdaptiveScale::with_floor(true, RES_MIN);
         // ~20 ms frames: over the 17.33 ms band but nowhere near a miss.
-        for _ in 0..(HISTORY + RES_OVER_FRAMES - 1) {
+        for _ in 0..(HISTORY + usize::from(RES_OVER_FRAMES) - 1) {
             g.observe(20.0, Some(15.0), NATIVE_TEST, true);
         }
         assert_eq!(g.settle, RES_SETTLE);
