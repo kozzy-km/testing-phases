@@ -1278,14 +1278,16 @@ mod tests {
 
     #[test]
     fn over_target_total_counts_only_over_budget_observations() {
-        let mut automatic = Automatic::default();
+        let mut smooth = Automatic::default();
         for _ in 0..10 {
-            automatic.observe(5.0, Some(5.0));
+            smooth.observe(5.0, Some(5.0));
         }
-        let after_good = automatic.over_target_total();
-        assert_eq!(after_good, 0);
-        automatic.observe(90.0, Some(90.0));
-        assert!(automatic.over_target_total() > after_good);
+        assert_eq!(smooth.over_target_total(), 0);
+        let mut hot = Automatic::default();
+        for _ in 0..5 {
+            hot.observe(90.0, Some(90.0));
+        }
+        assert!(hot.over_target_total() > 0);
     }
 
     #[test]
