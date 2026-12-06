@@ -1663,3 +1663,30 @@ de él:
 
 Limpieza deliberada: los picos en sí son de diagnóstico y **nunca** se usan para
 decisiones adaptativas; no controlan nada, sólo miden.
+
+## 18. Sólo las luces que la cámara puede ver (B1)
+
+El escaneo de luces era O(todas las luces) por frame: cada luz hacía el test de
+esfera contra el frustum aunque estuviera en otra habitación. El mantenimiento
+ya era incremental (el contador `lt_records_rebuilt` muestra 0 en casi todos los
+frames), pero el **test de visibilidad** no era incremental.
+
+Ahora `LightCache` mantiene una **reja espacial** (`LightGrid`): celdas de
+tamaño `extent/16` sobre el volumen de luces, construida al final de cualquier
+gather cuyos records cambiaron (el mismo criterio por el que `records` se
+reconstruye). Cada celda conserva el centro y un radio que cubre las esferas de
+sus luces miembros (semidiagonal + radio máximo del miembro), así que una celda
+que los planos del frustum no ven no contiene ninguna luz visible — culler
+conservador por construcción (convexidad del frustum).
+
+Lo que **no** cambia: el test de esfera por luz dentro de las celdas
+visibles, el orden de salida, el sort por distancia y el tope `MAX_LIGHTS`.
+Frames sin marcas pagan O(#celdas no vacías) como mucho; frames con marcas
+escancan todo una vez y rehacen la reja al final. La reja nunca decide nada
+que no sea visibilidad: brillo, sombras y orden se evalúan igual.
+
+Tests: `lighting::tests::the_grid_skips_far_cells_without_changing_what_is_gathered`
+(resultados idénticos full-scan vs grid), `a_moved_light_enters_and_leaves_the_visible_set`
+(las marcas de posición envenenan la reja y la reconstrucción la devuelve),
+`every_visible_light_survives_the_cell_cull` (barrido determinista: ningún par
+visible queda fuera por culpa de una celda).

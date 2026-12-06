@@ -150,6 +150,25 @@ jobs:
             exit 1
           fi
 
+      # B1 (docs/PERF_AUDIT.md): the frustum-cull grid over the light cache.
+      # The tests are the contract of the cell path: a frame with a clean grid
+      # skips invisible cells without touching records, cells never hide a
+      # visible light, and a position mark poisons the grid exactly once.
+      - name: Light frustum-cull grid unit tests
+        env:
+          CARGO_PROFILE_TEST_DEBUG: 0
+          CARGO_INCREMENTAL: 0
+        run: |
+          set -o pipefail
+          if ! cargo test --locked -p rustudio-render --lib lighting::tests:: 2>&1 | tee /tmp/render-lighting.log; then
+            python3 tools/ci/annotate-errors.py /tmp/render-lighting.log
+            exit 1
+          fi
+          if grep -qE 'test result: ok\. 0 passed' /tmp/render-lighting.log; then
+            echo "::error::the lighting filter matched no tests (module renamed?)"
+            exit 1
+          fi
+
       # I6: the ramp. Two measured resolutions must solve the scale instead of
       # crawling to it in eight 8 % steps, and every way the evidence can lie (a
       # presentation cap, an overhead that grows with pixels, a flat slope, one
