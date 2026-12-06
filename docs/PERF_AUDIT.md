@@ -1797,6 +1797,38 @@ Tests: `a_still_scene_never_hands_pixels_back`,
 `a_resize_of_a_still_scene_still_carries_the_pixel_budget`,
 `a_still_scene_never_hands_detail_back`.
 
+### 19.4 Cliff cap: la subida nunca salta una clase de feature
+
+El cap aún dejaba un camino: con Smooth60 el `TARGET_MS_60` es plano,
+`render_average * 2 >= thr` se cumple en cada fila, y la multi-subida
+calculaba siempre `target = MAX_LEVEL`. Cualquier ráfaga de frames con
+mundo cambiado (añadir un objeto, editar una propiedad) — con el mundo
+anterior baratísimo — saltaba de nivel 5 a nivel 21 en una sola decisión,
+encendiendo *a la vez* nubes (>10), el env probe (detail 2.0, un cubemap
+de raycasts por frame), post-FX tier 3 con DOF y sun rays, MSAA 2x y SSAO
+— y el Adreno 619 cayó del acantilado (75 ms de GPU por frame) justo tras
+abrir el menú `+` del Explorer.
+
+Cambios:
+
+* `Profile::feature_signature` resume el set de *clases de feature* del
+  nivel (sombras, bloom, dos pasos de detail, tiers de post-FX, nubes,
+  MSAA, SSAO); el radio LOD, la distancia y el presupuesto de partículas
+  cambian de forma continua y no son acantilados.
+* `next_feature_cliff(level)` devuelve el menor nivel por encima de
+  `level` donde esa firma cambia. La subida (multi-step incluido) puede
+  **aterrizar en** el acantilado — la feature nueva se enciende y se
+  mide en su propia ventana de HISTORY + `up_delay` — pero nunca **saltar
+  por encima** de él. La recuperación sigue siendo de un nivel por
+  decisión, así que un acantilado que el teléfono no puede pagar baja
+  solo y se queda abajo (backoff creciente).
+* Los plateaus sin cambios de feature siguen siendo saltables de golpe:
+  el multi-step sigue vivo *dentro* de cada plateau.
+
+Tests: `a_device_with_surplus_climbs_by_plateaus_never_over_a_cliff`
+(sustituye a `a_device_with_surplus_takes_several_levels_at_once`),
+`next_feature_cliff_walks_the_feature_boundaries`.
+
 ## 20. La capa perceptual (en progreso)
 
 Con B1–B3 ya en main, toca la siguiente capa del roadmap: que los objetos que

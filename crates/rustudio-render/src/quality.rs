@@ -73,6 +73,70 @@ const SPRITE_QUALITY: [u8; LEVELS] = [
     0, 0, 0, 0, 0, 0, 1, 2, 3, 3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17,
 ];
 
+/// A bitset of the *visible feature classes* this level enables, projected
+/// down to what actually costs frames differently: sun shadows appearing at
+/// all, bloom, the two detail steps, the post-FX tiers, clouds, SSAO and
+/// multisampling. Everything else (LOD radii, draw distance, particle
+/// budgets) scales continuously and is deliberately not a cliff.
+fn feature_signature(level: u8) -> u32 {
+    let p = Profile::at(level);
+    let mut sig = 0u32;
+    // Shadow tile divisor: 0 (off), 4, 2 and 1 are all different feature
+    // settings — the shared "shadows exist" bit would hide the Android 8
+    // (4 -> 2) and desktop 6/14 (4 -> 2 -> 1) divisor steps.
+    sig |= match p.shadow_tile_divisor() {
+        0 => 0,
+        4 => 1,
+        2 => 2,
+        _ => 3,
+    } << 0;
+    if p.bloom() {
+        sig |= 1 << 1;
+    }
+    // detail() is 0 / 1 / 2; two bits.
+    sig |= (p.detail() as u32) << 2;
+    // post_fx_tier() is 0..=3; two bits.
+    sig |= (p.post_fx_tier() as u32) << 4;
+    if p.clouds() {
+        sig |= 1 << 6;
+    }
+    if p.ssao() {
+        sig |= 1 << 7;
+    }
+    // Multisampling level: crisp 2x and stalling 4x are different features.
+    sig |= match p.samples() {
+        1 => 0,
+        2 => 1,
+        _ => 2,
+    } << 9;
+    sig
+}
+
+/// The smallest level above `level` where the enabled feature classes
+/// change, or [`MAX_LEVEL`] when there is none.
+///
+/// The evidence that bought the current level says nothing about the level
+/// where the next feature switches on: the measured scenes on both desktop
+/// and the Adreno 619 stay near their flat cost right up to the cliff (the
+/// env probe costs a cubemap of raycasts only once detail() reaches 2,
+/// clouds cost a drift pass only above 10, MSAA only at 17/19, SSAO only at
+/// 20). A climb may land **on** such a level — the new feature is enabled
+/// and measured on its own window — but never **over** it: the whole point
+/// of the multi-step rule is to spend surplus headroom in one decision, and
+/// spending it into an unmeasured feature is exactly the cliff a phone then
+/// falls off.
+pub fn next_feature_cliff(level: u8) -> u8 {
+    if level >= MAX_LEVEL {
+        return MAX_LEVEL;
+    }
+    for l in (level + 1)..=MAX_LEVEL {
+        if feature_signature(l) != feature_signature(l - 1) {
+            return l;
+        }
+    }
+    MAX_LEVEL
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct Profile(u8);
 
@@ -575,7 +639,14 @@ impl Automatic {
             // budget still spare, take the highest level whose own threshold
             // the measurement clears by that same margin. A marginal device
             // does not qualify and keeps climbing one careful level at a time,
-            // so nothing here makes an unstable one overshoot.
+            // so nothing here makes an unstable one overshoot. A climb may
+            // never jump *over* a feature cliff (Profile::next_feature_cliff):
+            // the evidence for the current level says nothing about the level
+            // where bloom / clouds / the env probe / MSAA / SSAO switch on, so
+            // the governor lands ON the cliff, measures it, and only then
+            // climbs past — a multi-cliff leap was what fell the Adreno 619
+            // off the level-21 cliff at 75 ms a frame right after a document
+            // edit, with everything switched on at once.
             let mut target = self.level + 1;
             while target < MAX_LEVEL {
                 let row_above = usize::from(target);
@@ -586,6 +657,10 @@ impl Automatic {
                 }
                 target += 1;
             }
+            // A measured surplus buys a bounded leap *within* one feature
+            // plateau — never across the boundary where the next feature
+            // switches on.
+            target = target.min(next_feature_cliff(self.level));
             note_gate("count: q steps up");
             if target > self.level + 1 {
                 note_gate("count: q big steps up");
@@ -1783,17 +1858,62 @@ mod tests {
 
     /// A phone that renders at 6.6 ms against a 17.5 ms upshift floor has room
     /// for the top level now, not in 40 seconds. One level per 150 frames made
-    /// the user wait through 16 steps of quality they had already paid for.
+    /// the user wait through 16 steps of quality they had already paid for —
+    /// but a leap that lands three features deep (clouds + env probe + MSAA
+    /// in one decision) is an unmeasured feature, and the 619 fell off the
+    /// level-21 cliff at 75 ms a frame the moment it did. The surplus is
+    /// still spent fast, one *feature plateau* at a time.
     #[test]
-    fn a_device_with_surplus_takes_several_levels_at_once() {
-        let mut automatic = Automatic::default();
-        for _ in 0..600 {
-            automatic.observe(6.6, Some(6.0));
+    fn a_device_with_surplus_climbs_by_plateaus_never_over_a_cliff() {
+        let mut automatic = Automatic::with_target(FrameTarget::Smooth60);
+        let mut visited = vec![automatic.level()];
+        for _ in 0..6000 {
+            automatic.observe_gated(6.6, Some(6.0), true);
+            if automatic.level() != *visited.last().unwrap() {
+                visited.push(automatic.level());
+            }
         }
+        let expected: &[u8] = if cfg!(target_os = "android") {
+            // Android: shadow divisor 4->2 at 8, 2->1 at 16; MSAA only at 19.
+            &[5, 6, 7, 8, 11, 12, 15, 16, 19, 20, 21]
+        } else {
+            // Desktop: shadow divisor 4->2 at 6, 2->1 at 14; MSAA 2x at 17, 4x at 18.
+            &[5, 6, 7, 8, 11, 12, 14, 15, 16, 17, 18, 20, 21]
+        };
         assert_eq!(
-            automatic.level, MAX_LEVEL,
-            "6 ms against a 17.5 ms floor buys the whole climb"
+            visited,
+            expected,
+            "a climb must land ON each feature cliff, never over one"
         );
+    }
+
+    #[test]
+    fn next_feature_cliff_walks_the_feature_boundaries() {
+        assert_eq!(next_feature_cliff(1), 4, "shadows appear at 4");
+        assert_eq!(next_feature_cliff(4), 6, "bloom at 6 (and 4->2 divisor on desktop)");
+        assert_eq!(next_feature_cliff(6), 7, "detail 1 at 7");
+        assert_eq!(next_feature_cliff(7), 8, "post-FX tier 1 at 8 (and 4->2 divisor on Android)");
+        assert_eq!(next_feature_cliff(8), 11, "clouds at 11");
+        assert_eq!(next_feature_cliff(11), 12, "post-FX tier 2 at 12");
+        if cfg!(target_os = "android") {
+            assert_eq!(next_feature_cliff(12), 15, "detail 2 (env probe) at 15");
+            assert_eq!(next_feature_cliff(15), 16, "post-FX tier 3 (DOF, sun rays) + divisor 2->1 at 16");
+        } else {
+            assert_eq!(next_feature_cliff(12), 14, "divisor 2->1 at 14");
+            assert_eq!(next_feature_cliff(14), 15, "detail 2 (env probe) at 15");
+            assert_eq!(next_feature_cliff(15), 16, "post-FX tier 3 (DOF, sun rays) at 16");
+        }
+        // Multisampling switches on at 17/18 (desktop 2x/4x) and 19 (Android 2x).
+        let first_msaa = if cfg!(target_os = "android") { 19 } else { 17 };
+        assert_eq!(next_feature_cliff(16), first_msaa);
+        if !cfg!(target_os = "android") {
+            assert_eq!(next_feature_cliff(17), 18, "MSAA 4x at 18 (desktop)");
+            assert_eq!(next_feature_cliff(18), 20, "SSAO at 20");
+        } else {
+            assert_eq!(next_feature_cliff(19), 20, "SSAO at 20");
+        }
+        assert_eq!(next_feature_cliff(20), MAX_LEVEL);
+        assert_eq!(next_feature_cliff(MAX_LEVEL), MAX_LEVEL);
     }
 
     /// The other half of the rule: a device just under the threshold must not
