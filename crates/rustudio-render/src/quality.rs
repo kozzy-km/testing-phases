@@ -81,9 +81,15 @@ const SPRITE_QUALITY: [u8; LEVELS] = [
 fn feature_signature(level: u8) -> u32 {
     let p = Profile::at(level);
     let mut sig = 0u32;
-    if p.shadow_tile_divisor() > 0 {
-        sig |= 1 << 0;
-    }
+    // Shadow tile divisor: 0 (off), 4, 2 and 1 are all different feature
+    // settings — the shared "shadows exist" bit would hide the Android 8
+    // (4 -> 2) and desktop 6/14 (4 -> 2 -> 1) divisor steps.
+    sig |= match p.shadow_tile_divisor() {
+        0 => 0,
+        4 => 1,
+        2 => 2,
+        _ => 3,
+    } << 0;
     if p.bloom() {
         sig |= 1 << 1;
     }
@@ -97,9 +103,12 @@ fn feature_signature(level: u8) -> u32 {
     if p.ssao() {
         sig |= 1 << 7;
     }
-    if p.samples() > 1 {
-        sig |= 1 << 8;
-    }
+    // Multisampling level: crisp 2x and stalling 4x are different features.
+    sig |= match p.samples() {
+        1 => 0,
+        2 => 1,
+        _ => 2,
+    } << 9;
     sig
 }
 
@@ -1865,10 +1874,11 @@ mod tests {
             }
         }
         let expected: &[u8] = if cfg!(target_os = "android") {
-            // Android MSAA switches at 19 only; there is no 17 plateau.
+            // Android: shadow divisor 4->2 at 8, 2->1 at 16; MSAA only at 19.
             &[5, 6, 7, 8, 11, 12, 15, 16, 19, 20, 21]
         } else {
-            &[5, 6, 7, 8, 11, 12, 15, 16, 17, 19, 20, 21]
+            // Desktop: shadow divisor 4->2 at 6, 2->1 at 14; MSAA 2x at 17, 4x at 18.
+            &[5, 6, 7, 8, 11, 12, 14, 15, 16, 17, 18, 20, 21]
         };
         assert_eq!(
             visited,
@@ -1880,21 +1890,28 @@ mod tests {
     #[test]
     fn next_feature_cliff_walks_the_feature_boundaries() {
         assert_eq!(next_feature_cliff(1), 4, "shadows appear at 4");
-        assert_eq!(next_feature_cliff(4), 6, "bloom at 6");
+        assert_eq!(next_feature_cliff(4), 6, "bloom at 6 (and 4->2 divisor on desktop)");
         assert_eq!(next_feature_cliff(6), 7, "detail 1 at 7");
-        assert_eq!(next_feature_cliff(7), 8, "post-FX tier 1 at 8");
+        assert_eq!(next_feature_cliff(7), 8, "post-FX tier 1 at 8 (and 4->2 divisor on Android)");
         assert_eq!(next_feature_cliff(8), 11, "clouds at 11");
         assert_eq!(next_feature_cliff(11), 12, "post-FX tier 2 at 12");
-        assert_eq!(next_feature_cliff(12), 15, "detail 2 (env probe) at 15");
-        assert_eq!(next_feature_cliff(15), 16, "post-FX tier 3 (DOF, sun rays) at 16");
-        // Multisampling switches on at 17 (desktop 2x) and 19 (desktop 4x /
-        // Android 2x); the host boundary set depends on the target.
+        if cfg!(target_os = "android") {
+            assert_eq!(next_feature_cliff(12), 15, "detail 2 (env probe) at 15");
+            assert_eq!(next_feature_cliff(15), 16, "post-FX tier 3 (DOF, sun rays) + divisor 2->1 at 16");
+        } else {
+            assert_eq!(next_feature_cliff(12), 14, "divisor 2->1 at 14");
+            assert_eq!(next_feature_cliff(14), 15, "detail 2 (env probe) at 15");
+            assert_eq!(next_feature_cliff(15), 16, "post-FX tier 3 (DOF, sun rays) at 16");
+        }
+        // Multisampling switches on at 17/18 (desktop 2x/4x) and 19 (Android 2x).
         let first_msaa = if cfg!(target_os = "android") { 19 } else { 17 };
         assert_eq!(next_feature_cliff(16), first_msaa);
         if !cfg!(target_os = "android") {
-            assert_eq!(next_feature_cliff(17), 19, "MSAA 4x at 19 (desktop)");
+            assert_eq!(next_feature_cliff(17), 18, "MSAA 4x at 18 (desktop)");
+            assert_eq!(next_feature_cliff(18), 20, "SSAO at 20");
+        } else {
+            assert_eq!(next_feature_cliff(19), 20, "SSAO at 20");
         }
-        assert_eq!(next_feature_cliff(19), 20, "SSAO at 20");
         assert_eq!(next_feature_cliff(20), MAX_LEVEL);
         assert_eq!(next_feature_cliff(MAX_LEVEL), MAX_LEVEL);
     }
