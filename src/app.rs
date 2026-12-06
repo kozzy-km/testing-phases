@@ -6928,7 +6928,6 @@ impl RustudioApp {
                     "Meshes",
                     ed.game.renderer.as_ref().map(|r| r.mesh_bytes()).unwrap_or(0),
                 );
-                dl::set_bytes("Luau heaps", ed.game.lua_heap_bytes());
                 // The pools that scale with the place. The loose-pixel row only
                 // sees decoded pixels before upload, so a textured place showed
                 // 0.0 there while its GPU textures went unaccounted.
@@ -6940,6 +6939,57 @@ impl RustudioApp {
                 dl::set_bytes("Grass (GPU)", r.map(|r| r.grass_bytes()).unwrap_or(0));
                 dl::set_bytes("Recycled buffers (GPU)", r.map(|r| r.recycled_buffer_bytes()).unwrap_or(0));
                 dl::set_bytes("Instances (GPU)", r.map(|r| r.instance_bytes()).unwrap_or(0));
+                // Cheap allocator query: the one row that answers "where did
+                // the play spike go?" should not depend on the page being open.
+                dl::set_bytes("Luau heaps", ed.game.lua_heap_bytes());
+                // Play-time memory telemetry that needs no Dev Log page: the
+                // page lives inside Settings, unreachable while playing, so
+                // these rows starved exactly when they mattered. Feed Play
+                // DataModels (the doc walk only runs here, during Play) and
+                // the RSS split at 1 Hz, leave a console line when memory
+                // jumps, and one summary line when Play ends. The lines land
+                // in the report even with the page closed.
+                {
+                    thread_local! {
+                        static PLAY_TICK: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+                        static PLAY_WAS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+                        static PLAY_TELEM: std::cell::Cell<rustudio_core::dev_log::PlayTelemetry> =
+                            const { std::cell::Cell::new(rustudio_core::dev_log::PlayTelemetry::new()) };
+                    }
+                    if ed.game.play.is_some() {
+                        PLAY_WAS.with(|w| w.set(true));
+                        let tick = PLAY_TICK.with(|c| {
+                            let n = c.get().wrapping_add(1);
+                            c.set(n);
+                            n
+                        });
+                        if tick % 4 == 1 {
+                            let luau = ed.game.lua_heap_bytes();
+                            let docs = ed.game.play_doc_bytes();
+                            dl::set_bytes("Play DataModels", docs);
+                            if let Some(split) = rustudio_core::platform::rss_split() {
+                                dl::set_rss_split(split.anon, split.file, split.shmem);
+                            }
+                            let rss = rustudio_core::platform::resident_bytes().unwrap_or(0);
+                            let line = PLAY_TELEM.with(|c| {
+                                let mut t = c.get();
+                                let line = t.sample(rss, luau, docs);
+                                c.set(t);
+                                line
+                            });
+                            if let Some(line) = line {
+                                dl::event(dl::Area::Memory, line);
+                            }
+                        }
+                    } else if PLAY_WAS.with(|w| w.replace(false)) {
+                        let peaks = PLAY_TELEM.with(|c| c.get());
+                        if peaks.samples > 0 {
+                            dl::event(dl::Area::Memory, peaks.summary_line());
+                        }
+                        PLAY_TELEM.with(|c| c.set(rustudio_core::dev_log::PlayTelemetry::new()));
+                        PLAY_TICK.with(|c| c.set(0));
+                    }
+                }
                 // Section timing only while the Dev Log page is actually open:
                 // a phone that is not being measured pays nothing for it. This
                 // runs every 250 ms whether the dialog is open or not, so it
