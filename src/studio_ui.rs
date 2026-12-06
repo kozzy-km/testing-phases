@@ -114,7 +114,7 @@ pub struct UiState {
     /// windows; `EmbeddedWindow`: the backend can't, so inside the main one).
     pub popped_class: Option<egui::ViewportClass>,
     pub zoom: f32,
-    /// Home > the split arrow on Select: the StarterGui in the edit view is
+    /// Home > the Interact dropdown (next to Select): the StarterGui in the edit view is
     /// live (pointer/wheel/fingers), the 2D editing overlay paused. A tool,
     /// not a persisted setting.
     pub ui_interact: bool,

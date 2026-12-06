@@ -1208,7 +1208,7 @@ impl Editor {
                         self.ui.show_gui = true;
                     }
                     self.info(rustudio_core::i18n::t(
-                        "Interact with Interface: the StarterGui is live — click the arrow next to Select to edit again.",
+                        "Interact with Interface: the StarterGui is live — press Interact on the Home tab to edit again.",
                     ));
                 } else {
                     self.info(rustudio_core::i18n::t("Editing tools again: the viewport's StarterGui is a preview."));

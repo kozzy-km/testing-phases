@@ -2542,16 +2542,25 @@ impl Game {
             // to change; a detail step reallocates shadow and bloom targets.
             self.automatic_quality
                 .gate(self.adaptive_scale.exhausted(), self.adaptive_scale.at_native());
-            if self.quality_profile().is_some() && !probe_sample {
+            if self.quality_profile().is_some() {
                 // I1: a chrome animation frame measures the animation, not the
                 // world. Feeding those to the controller is what walked the
                 // scene down to level 1 during ribbon animations.
                 // The scene's CPU cost is the second-choice evidence when the
                 // queries are disarmed (a fast frame disarms them by design).
-                // An idle probe is a controlled resolution measurement on a
-                // static scene: the detail governor hears nothing from it.
+                // An idle probe is a controlled measurement on a static scene:
+                // the detail governor may pull the level down from it, never
+                // hand detail back — the same rule the resolution governor
+                // applies to probes and to slept wake gaps.
                 self.automatic_quality.set_cpu_ms(self.quality_cpu_ms);
-                self.automatic_quality.observe_gated(ms, render_ms, !ui_only_frame);
+                if probe_sample {
+                    // A probe render is a controlled measurement on a static
+                    // scene: it may pull the level down, never hand detail
+                    // back (mirrors the resolution governor's rule).
+                    self.automatic_quality.observe_probe_gated(ms, render_ms, !ui_only_frame);
+                } else {
+                    self.automatic_quality.observe_gated(ms, render_ms, !ui_only_frame);
+                }
             }
             if probe_sample {
                 // An idle-armed probe prices the flat Baseplate; it must

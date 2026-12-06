@@ -939,7 +939,13 @@ impl Editor {
         if renaming {
             let edit_rect = Rect::from_min_max(Pos2::new(text_pos.x, rect.min.y + 1.0), Pos2::new(rect.max.x - 4.0, rect.max.y - 1.0));
             let mut text = self.explorer.renaming.as_ref().map(|(_, t)| t.clone()).unwrap_or_default();
-            let edit = ui.put(edit_rect, egui::TextEdit::singleline(&mut text).margin(Vec2::new(2.0, 0.0)));
+            // A persistent id: an auto-generated one shifts whenever a widget
+            // before this field appears or disappears (the "+" button on hover
+            // or the rows themselves), and every shift orphans the egui focus.
+            // Losing it meant re-requesting every frame, and every request
+            // restarts the IME's connection — the soft keyboard appeared and
+            // disappeared without end (double-tap to rename).
+            let edit = ui.put(edit_rect, egui::TextEdit::singleline(&mut text).id_salt(("explorer_row_rename", rbx_dom_weak::ref_order(r))).margin(Vec2::new(2.0, 0.0)));
             // A press anywhere else (the 3D view included, which egui's focus
             // never sees) ends the rename and keeps the new name, as in Studio.
             let clicked_out = ui.input(|i| {

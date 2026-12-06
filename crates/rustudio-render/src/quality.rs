@@ -386,7 +386,31 @@ impl Automatic {
             self.step_gap = self.step_gap.saturating_sub(1);
             return;
         }
-        self.observe(ms, render_ms);
+        self.observe_inner(ms, render_ms, true);
+    }
+
+    /// The probe twin of [`Self::observe_gated`]: the frame renders for real
+    /// so the evidence may push the level *down* — a static scene sitting
+    /// above what this device affords is pulled down by it — but it may
+    /// never hand detail back. An idle burst of one render every second
+    /// cannot prove what the viewport will hold while actively editing, and
+    /// climbing on it is what raised the level on a flat Baseplate and
+    /// dropped the frame rate the moment the user touched the UI. Pixels
+    /// and detail are re-earned from real frames only.
+    pub fn observe_probe_gated(&mut self, ms: f32, render_ms: Option<f32>, representative: bool) {
+        if !representative {
+            note_gate("count: q gate chrome");
+            self.step_gap = self.step_gap.saturating_sub(1);
+            self.hold(CHROME_SETTLE);
+            return;
+        }
+        if self.hold_for > 0 {
+            note_gate("count: q gate settle");
+            self.hold_for -= 1;
+            self.step_gap = self.step_gap.saturating_sub(1);
+            return;
+        }
+        self.observe_inner(ms, render_ms, false);
     }
 
     pub fn profile(&self) -> Profile {
@@ -405,6 +429,28 @@ impl Automatic {
     /// An edit viewport can sleep until input arrives, so idle gaps must not
     /// become render-pressure samples.
     pub fn observe(&mut self, ms: f32, render_ms: Option<f32>) {
+        self.observe_inner(ms, render_ms, true);
+    }
+
+    fn observe_inner(&mut self, mut ms: f32, render_ms: Option<f32>, climb_ok: bool) {
+        // An edit viewport sleeps between input events: a wake gap says
+        // nothing about the scene. AdaptiveScale already applies this rule;
+        // the detail governor did not, so the 300 ms idle cadence landed
+        // in the window as if it were a real frame — the mean exploded, no
+        // climb rule could fire, and a device the governor had stepped
+        // down once stayed pinned while the viewport sat still on a flat
+        // Baseplate. With a measured GPU/CPU span, judge by the span
+        // alone; without one, a long gap carries no evidence (as before).
+        let recast = ms > RES_NO_GPU_MAX_MS;
+        if ms > RES_NO_GPU_MAX_MS {
+            match render_ms {
+                Some(cost) => ms = cost,
+                None => return,
+            }
+        }
+        // A slept gap re-priced at its span is a probe measurement: it may
+        // pull the level down, never hand detail back (see AdaptiveScale).
+        let climb_ok = climb_ok && !recast;
         if !ms.is_finite() || !(0.1..=500.0).contains(&ms) {
             self.times = History::default();
             self.averages = History::default();
@@ -488,6 +534,7 @@ impl Automatic {
         };
         if self.up_delay == 0
             && self.allow_up
+            && climb_ok
             && self.step_gap == 0
             && self.level < MAX_LEVEL
             && render_average < up_threshold
@@ -518,8 +565,12 @@ impl Automatic {
             return;
         }
         // Nothing moved. Record which condition said no, in the order they are
-        // checked, so the next capture reads as a diagnosis.
-        note_gate(if !self.allow_up {
+        // checked, so the next capture reads as a diagnosis. Probe and
+        // re-priced slept-gap frames share the "q gate idle" bucket: both
+        // may pull the level down, neither may hand detail back.
+        note_gate(if !climb_ok {
+            "count: q gate idle"
+        } else if !self.allow_up {
             "count: q gate not native"
         } else if self.up_delay != 0 {
             "count: q gate up delay"
@@ -924,12 +975,22 @@ impl AdaptiveScale {
         // the frame is re-cast at that cost before any verdict (an idle gap
         // never pinned the window over target — the frozen floor); without
         // one, a gap is never a sample, exactly as before.
+        // The re-cast frame is the absence of work, though, not proof the
+        // viewport holds more: at 300 ms of sleep between wakes it prices
+        // ~3 ms of a static Baseplate and clears every climb gate there is —
+        // the governor climbed pixels back on a scene it was not rendering
+        // at cadence, then the first interaction paid for the climb. Probe
+        // frames were already barred from handing pixels back for exactly
+        // this reason; a slept gap is the same measurement and gets the same
+        // rule: the evidence may trim, never grow.
+        let recast = frame_ms > RES_NO_GPU_MAX_MS;
         if frame_ms > RES_NO_GPU_MAX_MS {
             match render_ms {
                 Some(cost) => frame_ms = cost,
                 None => return,
             }
         }
+        let climb_ok = climb_ok && !recast;
         if !frame_ms.is_finite() || !(0.1..=500.0).contains(&frame_ms) {
             return;
         }
@@ -2022,6 +2083,28 @@ mod tests {
         );
     }
 
+    /// A slept gap re-priced at the scene's span prices the absence of
+    /// work, not the viewport: it may trim, never hand pixels back. That
+    /// is what raised resolution on a static Baseplate at idle and dropped
+    /// the frame rate the moment the user touched the UI.
+    #[test]
+    fn an_idle_gap_recast_at_scene_cost_never_hands_pixels_back() {
+        let mut g = AdaptiveScale::new(true);
+        for _ in 0..400 {
+            g.observe(20.0, Some(18.0), PX_LARGE, true);
+        }
+        let trimmed = g.factor();
+        assert!(trimmed < RES_MAX, "setup did not trim");
+        for _ in 0..4000 {
+            g.observe(300.0, Some(4.0), PX_LARGE, true);
+        }
+        assert_eq!(g.factor(), trimmed, "an idle gap re-priced cheap handed pixels back");
+        for _ in 0..4000 {
+            g.observe(8.3, Some(7.0), PX_LARGE, true);
+        }
+        assert_eq!(g.factor(), RES_MAX, "cadence frames may climb back");
+    }
+
     #[test]
     fn the_dead_band_does_not_thrash() {
         let mut g = AdaptiveScale::new(true);
@@ -2273,6 +2356,21 @@ mod tests {
         }
         assert_eq!(a.level, START_LEVEL, "the settling window was not honoured");
         assert_eq!(a.hold_for, 0);
+    }
+
+    /// The probe's deal, mirroring the resolution governor's: controlled
+    /// renders on a static scene may pull the level down, never raise it.
+    #[test]
+    fn probes_never_hand_detail_back_but_may_take_it() {
+        let mut a = Automatic::with_target(FrameTarget::Smooth60);
+        for _ in 0..600 {
+            a.observe_probe_gated(6.6, Some(6.0), true);
+        }
+        assert_eq!(a.level, START_LEVEL, "a probe frame handed detail back");
+        for _ in 0..600 {
+            a.observe_probe_gated(45.0, Some(45.0), true);
+        }
+        assert!(a.level < START_LEVEL, "a probe never pulled the level down");
     }
 
     #[test]

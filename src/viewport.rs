@@ -1402,7 +1402,7 @@ impl Editor {
         );
         let context_menu_open = resp.context_menu_opened();
         let dt = ctx.input(|i| i.stable_dt).min(0.1);
-        // The interactive UI tool (the ribbon's split-Select arrow): the
+        // The interactive UI tool (the ribbon's Interact dropdown): the
         // StarterGui in the edit view behaves like a running game's — it
         // owns the pointer and the wheel. While it is on, the 2D editing
         // overlay (selection outline, handles, quick actions) pauses.
