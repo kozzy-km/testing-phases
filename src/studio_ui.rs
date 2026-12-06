@@ -114,6 +114,10 @@ pub struct UiState {
     /// windows; `EmbeddedWindow`: the backend can't, so inside the main one).
     pub popped_class: Option<egui::ViewportClass>,
     pub zoom: f32,
+    /// Home > the split arrow on Select: the StarterGui in the edit view is
+    /// live (pointer/wheel/fingers), the 2D editing overlay paused. A tool,
+    /// not a persisted setting.
+    pub ui_interact: bool,
     pub show_gui: bool,
     pub show_view_selector: bool,
     /// View > Play Fills the Screen: a played game alone over the window
@@ -154,6 +158,7 @@ impl Default for UiState {
             viewport_hidden: false,
             popped_class: None,
             zoom: 1.0,
+            ui_interact: false,
             show_gui: true,
             show_view_selector: rustudio_core::rustudio_settings::show_view_selector(),
             play_full: match std::env::var("RUSTUDIO_PLAY_FULL").ok().as_deref() {

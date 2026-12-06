@@ -1402,6 +1402,11 @@ impl Editor {
         );
         let context_menu_open = resp.context_menu_opened();
         let dt = ctx.input(|i| i.stable_dt).min(0.1);
+        // The interactive UI tool (the ribbon's split-Select arrow): the
+        // StarterGui in the edit view behaves like a running game's — it
+        // owns the pointer and the wheel. While it is on, the 2D editing
+        // overlay (selection outline, handles, quick actions) pauses.
+        let ui_interacting = !self.game.is_playing() && self.ui.ui_interact && self.ui.show_gui && !self.clean_view;
         let vp_input = rustudio_core::bench::scope("vp_input");
 
         if !self.game.is_playing() && self.game.cam.advance_view(dt) { ctx.request_repaint(); }
@@ -1433,7 +1438,7 @@ impl Editor {
                 (delta, notches)
             };
             self.game.update_game_mouse(&ctx, &resp, game_delta, game_notches);
-        } else if !modal_open && !press_started_on_overlay && !hover_on_overlay && !context_menu_open && !over_selector && !ui_pointer && !(self.ui.show_gui && resp.hover_pos().is_some_and(|p| self.plugin_ui.core_sinks_wheel_at(p))) && resp.hovered() && notches != 0.0 {
+        } else if !modal_open && !press_started_on_overlay && !hover_on_overlay && !context_menu_open && !over_selector && !ui_pointer && !(ui_interacting && resp.hover_pos().is_some_and(|p| self.game.gui.sinks_wheel_at(p))) && !(self.ui.show_gui && resp.hover_pos().is_some_and(|p| self.plugin_ui.core_sinks_wheel_at(p))) && resp.hovered() && notches != 0.0 {
             if let Some(p) = resp.hover_pos() {
                 let ray = self.game.cam.ray(rect, p);
                 let hit = self.ray_distance(&ray);
@@ -1463,14 +1468,14 @@ impl Editor {
             if resp.dragged_by(PointerButton::Middle) {
                 self.game.cam.pan(delta.x, delta.y, &crate::studio_settings::camera_prefs());
             }
-            if alt && resp.dragged_by(PointerButton::Primary) && self.drag.is_none() && !(self.ui.show_gui && self.plugin_ui.core_pointer_over_sink()) {
+            if alt && resp.dragged_by(PointerButton::Primary) && !ui_interacting && self.drag.is_none() && !(self.ui.show_gui && self.plugin_ui.core_pointer_over_sink()) {
                 self.game.cam.orbit(delta.x, delta.y);
             }
         }
         // Editor virtual joystick (left side) & right-side touch camera rotation (Edit mode only).
         self.joystick_config.enabled = rustudio_core::rustudio_settings::joystick_enabled();
         let joystick_cfg = self.joystick_config;
-        let show_joystick = !driving && joystick_cfg.enabled && !rustudio_engine::touch_input::kbm_active();
+        let show_joystick = !driving && !ui_interacting && joystick_cfg.enabled && !rustudio_engine::touch_input::kbm_active();
         if self.editor_joystick.update_fade(show_joystick, dt) {
             ctx.request_repaint();
         }
@@ -1536,7 +1541,7 @@ impl Editor {
         // Two fingers on the view (touch screens): a pinch zooms toward the
         // fingers (the game's camera through its wheel while playing) and
         // moving both pans, as the middle button does.
-        if !modal_open && !press_started_on_overlay && !self.editor_joystick.is_active() && !self.game.touch.any_ui_touch() && !ui_scrolling {
+        if !modal_open && !press_started_on_overlay && !self.editor_joystick.is_active() && !self.game.touch.any_ui_touch() && !ui_scrolling && !ui_interacting {
         if let Some(mt) = ctx.input(|i| i.multi_touch()) {
             self.touch_look.on_multi_touch(mt.num_touches);
             let on_view = rect.contains(mt.center_pos) && !is_on_overlay(mt.center_pos);
@@ -1751,7 +1756,7 @@ impl Editor {
                 direct_drag,
                 stick,
                 jump,
-                handle_hover: hover_handle.is_some()
+                handle_hover: !ui_interacting && hover_handle.is_some()
                     || self.drag.is_some()
                     || rustudio_engine::gui::share().adorn_hot
                     || { let _ch = rustudio_engine::gui::share_channel(1); rustudio_engine::gui::share().adorn_hot }
@@ -1763,6 +1768,7 @@ impl Editor {
                     && pointer.is_some_and(|p| self.plugin_touch_hits_3d_target(rect, p)),
                 virtual_mouse_pad: self.game.touch.zones.virtual_mouse_pad,
                 virtual_mouse_pill: self.game.touch.zones.virtual_mouse_pill,
+                ui_interact: ui_interacting,
                 frame: self.game.frame_no,
             };
         }
@@ -1883,7 +1889,12 @@ impl Editor {
         // them first; what it leaves goes to the game's input (play_game.rs
         // `game_viewport`, play.rs).
         let fingers = self.game.touch.take_game_events();
-        let gui_took = self.game.draw_view_gui(&ctx, &painter, rect, &resp, show_gui, &fingers);
+        // (touch: the interactive tool routes view fingers to the GUI's
+        // raw touch path through the touch filter's game-finger pipe)
+        let gui_took = self.game.draw_view_gui(&ctx, &painter, rect, &resp, show_gui, &fingers, ui_interacting);
+        if ui_interacting && self.game.gui.pointer_over_sink() {
+            ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
         // What plugins put in CoreGui, over the edit view, and the edit-mode
         // input plugins hear (src/plugin_host/widgets_ui.rs); a press a
         // CoreGui button, a handle or an active plugin's mouse took is not
@@ -1991,6 +2002,7 @@ impl Editor {
             && !press_started_on_overlay
             && !pointer_on_overlay
             && !ui_scrolling
+            && !ui_interacting
             && !self.clean_view
             && self.ui.show_gui
             && !in_game
@@ -2011,8 +2023,8 @@ impl Editor {
         };
 
         // -------------------------------------------------- select & gizmo
-        let primary_drag = resp.dragged_by(PointerButton::Primary) && !modal_open && !press_started_on_overlay && !ui_scrolling && (!alt || self.drag.is_some() || self.part_drag.is_some()) && !in_game && !brushing && !gui_drag_took && (self.drag.is_some() || (!joystick_or_look_busy && !pointer_on_joystick && !press_started_on_joystick && !pointer_on_mobile_win && !pointer_on_overlay));
-        if resp.drag_started_by(PointerButton::Primary) && !modal_open && !press_started_on_overlay && !ui_scrolling && self.tool != Tool::None && !in_game && !press_taken && !brushing && !gui_drag_took && !joystick_or_look_busy && !pointer_on_joystick && !press_started_on_joystick && !pointer_on_mobile_win && !pointer_on_overlay {
+        let primary_drag = resp.dragged_by(PointerButton::Primary) && !modal_open && !press_started_on_overlay && !ui_scrolling && !ui_interacting && (!alt || self.drag.is_some() || self.part_drag.is_some()) && !in_game && !brushing && !gui_drag_took && (self.drag.is_some() || (!joystick_or_look_busy && !pointer_on_joystick && !press_started_on_joystick && !pointer_on_mobile_win && !pointer_on_overlay));
+        if resp.drag_started_by(PointerButton::Primary) && !modal_open && !press_started_on_overlay && !ui_scrolling && !ui_interacting && self.tool != Tool::None && !in_game && !press_taken && !brushing && !gui_drag_took && !joystick_or_look_busy && !pointer_on_joystick && !press_started_on_joystick && !pointer_on_mobile_win && !pointer_on_overlay {
             let start = ctx.input(|i| i.pointer.press_origin()).or(pointer);
             if let Some(p) = start {
                 // A handle takes the press even with Alt held (Alt = scale all axes).
@@ -2078,7 +2090,7 @@ impl Editor {
                 }
             }
         }
-        if resp.clicked_by(PointerButton::Primary) && !modal_open && !press_started_on_overlay && !ui_scrolling && self.tool != Tool::None && !in_game && !press_taken && !brushing && !gui_drag_took && !joystick_or_look_busy && !pointer_on_joystick && !press_started_on_joystick && !pointer_on_mobile_win && !pointer_on_overlay {
+        if resp.clicked_by(PointerButton::Primary) && !modal_open && !press_started_on_overlay && !ui_scrolling && !ui_interacting && self.tool != Tool::None && !in_game && !press_taken && !brushing && !gui_drag_took && !joystick_or_look_busy && !pointer_on_joystick && !press_started_on_joystick && !pointer_on_mobile_win && !pointer_on_overlay {
             if let Some(p) = pointer {
                 if hover_handle.is_none() && self.handle_at(rect, &handles, p).is_none() {
                     // A GUI object under the cursor is picked first, as in Studio.
@@ -2107,7 +2119,7 @@ impl Editor {
             }
         }
 
-        if !modal_open && !press_started_on_overlay && !pointer_on_overlay && !ui_scrolling && self.game.look_ended_frame != self.game.frame_no {
+        if !modal_open && !press_started_on_overlay && !pointer_on_overlay && !ui_scrolling && !ui_interacting && self.game.look_ended_frame != self.game.frame_no {
             self.viewport_context_menu(ui, &resp);
         }
 
@@ -2254,8 +2266,10 @@ impl Editor {
         if !self.game.is_playing() && !self.clean_view {
             let _s = rustudio_core::bench::scope("vp_view_selector");
             self.draw_viewport_hud(ui, rect);
-            self.draw_gui_selection_overlay(&painter, rect);
-            self.draw_gui_quick_actions_bar(ui, rect);
+            if !ui_interacting {
+                self.draw_gui_selection_overlay(&painter, rect);
+                self.draw_gui_quick_actions_bar(ui, rect);
+            }
             self.draw_drag_hotkeys(&painter, rect);
         }
         // Draw floating left-side virtual joystick AFTER StarterGui, 2D GUI selection
@@ -2765,6 +2779,22 @@ impl Editor {
             );
             p.rect_stroke(pill, 4.0, Stroke::new(1.0, pal.border), egui::StrokeKind::Inside);
             p.galley(pill.min + pad, galley, pal.text);
+        }
+        if self.ui.ui_interact && !self.game.is_playing() {
+            let galley = p.layout_no_wrap(
+                rustudio_core::i18n::t("Interact with Interface — the viewport's UI is live").into_owned(),
+                egui::FontId::proportional(12.0),
+                pal.text_on_accent,
+            );
+            let pad = Vec2::new(10.0, 5.0);
+            let sz = galley.size() + pad * 2.0;
+            let at = Pos2::new(
+                (rect.center().x - sz.x * 0.5).clamp(rect.left() + 4.0, (rect.right() - sz.x - 4.0).max(rect.left() + 4.0)),
+                rect.top() + 8.0,
+            );
+            let pill = Rect::from_min_size(at, sz);
+            p.rect_filled(pill, 12.0, pal.accent);
+            p.galley(at + pad, galley, pal.text_on_accent);
         }
         if !self
             .builtin_tools

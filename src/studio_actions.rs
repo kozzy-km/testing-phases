@@ -371,6 +371,7 @@ impl Editor {
             "grid_4" => (self.show_grid, Some(self.ui.grid_size == 4.0)),
             "grid_16" => (self.show_grid, Some(self.ui.grid_size == 16.0)),
             "show_ui" => (true, Some(self.ui.show_gui)),
+            "tool_interact" => (edit, Some(self.ui.ui_interact)),
             "play_full" => (true, Some(self.ui.play_full)),
             "screenshot" => (true, None),
             "mute" => (true, Some(rustudio_engine::audio::muted())),
@@ -1197,6 +1198,22 @@ impl Editor {
             "tool_move" => self.trigger_dragger_or_native(Tool::Move, "MoveDragger"),
             "tool_scale" => self.trigger_dragger_or_native(Tool::Scale, "ScaleDragger"),
             "tool_rotate" => self.trigger_dragger_or_native(Tool::Rotate, "RotateDragger"),
+            "tool_interact" => {
+                self.ui.ui_interact = !self.ui.ui_interact;
+                if self.ui.ui_interact {
+                    // The interface owns the pointer: the edit tools step aside and the
+                    // StarterGui shows (it is the thing being tried out).
+                    self.tool = Tool::None;
+                    if !self.ui.show_gui {
+                        self.ui.show_gui = true;
+                    }
+                    self.info(rustudio_core::i18n::t(
+                        "Interact with Interface: the StarterGui is live — click the arrow next to Select to edit again.",
+                    ));
+                } else {
+                    self.info(rustudio_core::i18n::t("Editing tools again: the viewport's StarterGui is a preview."));
+                }
+            }
             "part" | "part_block" => self.insert_part(MeshKind::Block),
             "part_sphere" => self.insert_part(MeshKind::Ball),
             "part_wedge" => self.insert_part(MeshKind::Wedge),

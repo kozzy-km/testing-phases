@@ -2519,7 +2519,8 @@ impl Game {
             // produced no span at all — the same second-choice evidence the
             // governor uses when queries are disarmed). Everything downstream
             // (the bands, the pixel budget, the step rules) applies unchanged.
-            let ms = if std::mem::take(&mut self.last_frame_probe) {
+            let probe_sample = std::mem::take(&mut self.last_frame_probe);
+            let ms = if probe_sample {
                 render_ms.unwrap_or(self.quality_cpu_ms).clamp(0.1, 500.0)
             } else {
                 ms
@@ -2541,16 +2542,26 @@ impl Game {
             // to change; a detail step reallocates shadow and bloom targets.
             self.automatic_quality
                 .gate(self.adaptive_scale.exhausted(), self.adaptive_scale.at_native());
-            if self.quality_profile().is_some() {
+            if self.quality_profile().is_some() && !probe_sample {
                 // I1: a chrome animation frame measures the animation, not the
                 // world. Feeding those to the controller is what walked the
                 // scene down to level 1 during ribbon animations.
                 // The scene's CPU cost is the second-choice evidence when the
                 // queries are disarmed (a fast frame disarms them by design).
+                // An idle probe is a controlled resolution measurement on a
+                // static scene: the detail governor hears nothing from it.
                 self.automatic_quality.set_cpu_ms(self.quality_cpu_ms);
                 self.automatic_quality.observe_gated(ms, render_ms, !ui_only_frame);
             }
-            self.adaptive_scale.observe(ms, render_ms, px, !ui_only_frame);
+            if probe_sample {
+                // An idle-armed probe prices the flat Baseplate; it must
+                // never hand pixels back — that is how the viewport climbed
+                // on a static scene and dropped the moment the user
+                // touched the UI.
+                self.adaptive_scale.observe_probe(ms, render_ms, px, !ui_only_frame);
+            } else {
+                self.adaptive_scale.observe(ms, render_ms, px, !ui_only_frame);
+            }
             // The factor itself, so the next capture reads the resolution
             // directly instead of inferring it from the render-target bytes.
             // `q gate not native` says the gate is shut; this says by how much.
@@ -2800,6 +2811,9 @@ impl Game {
 
     }
 
+    /// `interactive`: the edit-mode interactive UI tool — the view's GUI
+    /// (StarterGui) behaves like a running game's for pointer input (buttons,
+    /// TextBoxes, ScrollingFrames glide) instead of being an inert preview.
     pub fn draw_view_gui(
         &mut self,
         ctx: &egui::Context,
@@ -2808,7 +2822,9 @@ impl Game {
         resp: &egui::Response,
         show_gui: bool,
         fingers: &[rustudio_engine::touch_input::GameTouch],
+        interactive: bool,
     ) -> bool {
+        self.edit_interactive = interactive;
         // GUIs over the 3D view: ScreenGuis (the player's while playing,
         // StarterGui's while editing), SurfaceGuis and BillboardGuis.
         // Effects share these batches with world GUIs. Clear every frame,
@@ -2825,7 +2841,7 @@ impl Game {
                 .and_then(|p| p.parent())
                 .map(|p| p.to_path_buf());
             let (topbar_chat, topbar_inset) = self.play_topbar();
-            let Game { doc, cam, assets, play, gui, game_grab, fixed_dt, .. } = self;
+            let Game { doc, cam, assets, play, gui, game_grab, fixed_dt, edit_scrolls, .. } = self;
             let mut emulator_bar_took = false;
             // (RUSTUDIO_NO_GUI hides every GUI, to tell GUI from 3D in tests.)
             if std::env::var_os("RUSTUDIO_NO_GUI").is_none() && show_gui {
@@ -2886,7 +2902,7 @@ impl Game {
             }
             // The game's fingers (touch identity, touch_input.rs): the GUI
             // has them first; what it leaves goes to the game's input
-            // (play_game.rs `game_viewport`, play.rs).
+            // (play_game.rs — `crate::play::game`, play.rs).
             if !fingers.is_empty() {
                 use rustudio_engine::gui::{GuiTouch, TouchOut, TouchState};
                 let touches: Vec<GuiTouch> = fingers
@@ -2903,7 +2919,7 @@ impl Game {
                     })
                     .collect();
                 let menu = play.as_ref().is_some_and(|s| s.game.menu_open);
-                let outs: Vec<TouchOut> = if playing && !menu {
+                let outs: Vec<TouchOut> = if (playing && !menu) || interactive {
                     gui.touch_input(&touches, rect)
                 } else {
                     // (the menu covers the game: every finger is processed)
@@ -2928,8 +2944,8 @@ impl Game {
             }
             // (The open legacy egui menu covers the game's GUIs: they get no input.
             // CoreScripts' SettingsHub is drawn by `gui` itself, so `gui.input` must run.)
-            if playing && !play.as_ref().is_some_and(|s| s.game.menu_open) {
-                let took = gui.input(&ctx, &resp, rect);
+            let took = if (playing && !play.as_ref().is_some_and(|s| s.game.menu_open)) || interactive {
+                let t = gui.input(&ctx, &resp, rect);
                 if gui.wheel_sunk() {
                     if let Some(s) = play.as_mut() {
                         s.wheel_processed = true;
@@ -2937,10 +2953,17 @@ impl Game {
                 }
                 gui.keyboard(&ctx, doc);
                 gui.navigate(&ctx, doc);
-                took
+                t
             } else {
                 emulator_bar_took
+            };
+            // (Edit-mode interactive UI tool: no game runtime takes the
+            // events — the edit document is the scroll target.)
+            if interactive && play.is_none() {
+                let evs = std::mem::take(&mut gui.events);
+                crate::play::game::edit_apply_gui_events(doc, &gui.layout, edit_scrolls, evs.into_iter());
             }
+            took
         }
     }
 
@@ -2958,6 +2981,12 @@ impl Game {
     }
 
     pub fn finish_view_gui(&mut self, ctx: &egui::Context, rect: Rect, dt: f32) {
+        // Edit-mode interactive UI tool: one frame of the gliding
+        // ScrollingFrames in the edit document.
+        if self.edit_interactive {
+            let Game { doc, gui, edit_scrolls, .. } = self;
+            crate::play::game::edit_step_smooth_scrolls(doc, &gui.layout, edit_scrolls, dt);
+        }
         // ParticleEmitters, Beams and Trails: triangles in the same pass, after
         // the GUIs (round 25).
         // (RUSTUDIO_NO_FX leaves them out, to measure their cost.)
@@ -4183,7 +4212,7 @@ impl Game {
         let painter = ui.painter_at(rect);
         self.sync_view_draws(&ctx);
         self.draw_world(&ctx, &painter, rect, Vec::new(), &[], started);
-        let gui_took = self.draw_view_gui(&ctx, &painter, rect, &resp, true, &[]);
+        let gui_took = self.draw_view_gui(&ctx, &painter, rect, &resp, true, &[], false);
         self.render_viewport_frames(&Default::default());
         let dt = self.fixed_dt.unwrap_or_else(|| ctx.input(|i| i.stable_dt).min(0.1));
         self.finish_view_gui(&ctx, rect, dt);

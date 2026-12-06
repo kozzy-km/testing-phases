@@ -1118,7 +1118,7 @@ impl Editor {
     /// (src/android/keyboard.rs).
     #[cfg(target_os = "android")]
     pub fn textbox_focused(&self) -> bool {
-        (self.game.play.is_some()
+        ((self.game.play.is_some() || self.ui.ui_interact)
             && (self.game.gui.focus.is_some() || rustudio_engine::gui::share().focus.is_some()))
             || self.plugin_ui.has_text_focus()
     }
@@ -3666,9 +3666,24 @@ impl Editor {
         }
         // While playing, WASD/Space/etc. belong to the game.
         self.game_keys(ctx);
-        // When a Play-mode TextBox has keyboard focus, don't let Studio editor
+        // When a Play-mode or edit-interact-tool TextBox has keyboard focus, don't let Studio editor
         // shortcuts (Ctrl+C/X/V/A, Delete, etc.) steal its editing events.
-        if self.game.play_game_input() && self.game.gui.focus.is_some() {
+        if self.game.gui.focus.is_some() && (self.game.play_game_input() || self.ui.ui_interact) {
+            return;
+        }
+        // Escape leaves the interactive UI tool (the edit view's StarterGui
+        // stops being live and the editing tools return). A focused TextBox
+        // has already kept its Escape above; open plugin popups answer
+        // Escape themselves.
+        if self.ui.ui_interact
+            && !self.game.is_playing()
+            && !self.plugins.active_plugin_exclusive_mouse()
+            && ctx.input_mut(|i| i.consume_shortcut(&KeyboardShortcut::new(Modifiers::NONE, Key::Escape)))
+        {
+            self.ui.ui_interact = false;
+            self.info(rustudio_core::i18n::t(
+                "Editing tools again: the viewport's StarterGui is a preview.",
+            ));
             return;
         }
         // Studio's menu accelerators (Ctrl+Shift+V, Ctrl+Alt+G, Alt+A, F11…).
@@ -3681,7 +3696,7 @@ impl Editor {
         let sc = |m: Modifiers, k: Key| KeyboardShortcut::new(m, k);
         let cs = Modifiers::COMMAND | Modifiers::SHIFT;
         let mut actions: Vec<&str> = Vec::new();
-        let textbox = (self.game.play.is_some() && self.game.gui.focus.is_some()) || self.plugin_ui.has_text_focus();
+        let textbox = ((self.game.play.is_some() || self.ui.ui_interact) && self.game.gui.focus.is_some()) || self.plugin_ui.has_text_focus();
         let script_editor_active = self.scripts.maximized.is_some()
             || self.scripts.bufs.keys().any(|&r| {
                 ctx.memory(|m| {
@@ -5056,7 +5071,7 @@ impl eframe::App for RustudioApp {
                 raw.events.append(&mut self.ed.scripts.portrait_queued_events);
             }
             let textbox = self.ed.textbox_focused();
-            let game_box = self.ed.game.play.is_some() && self.ed.game.gui.focus.is_some();
+            let game_box = (self.ed.game.play.is_some() || self.ed.ui.ui_interact) && self.ed.game.gui.focus.is_some();
             self.keyboard.before_frame(ctx, raw, textbox, game_box);
             let playing = self.ed.game.play_game_input();
             crate::android::lifecycle::back_pressed(ctx, raw, playing);

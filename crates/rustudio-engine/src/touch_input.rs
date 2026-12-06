@@ -134,6 +134,10 @@ pub struct Zones {
     pub joystick: Option<Rect>,
     /// TouchId currently owned by the Edit-mode virtual joystick, if any.
     pub joystick_touch: Option<TouchId>,
+    /// The edit-mode interactive UI tool (src/viewport.rs): fingers that
+    /// land on the view belong to the edit document's GUI (the StarterGui),
+    /// as the game's fingers do while playing.
+    pub ui_interact: bool,
     /// An activated plugin requested exclusive mouse (1-finger drags emit Primary instead of Look).
     pub plugin_exclusive_mouse: bool,
     /// On-screen virtual mouse touchpad rect (intercepted before Touch::filter).
@@ -146,7 +150,7 @@ pub struct Zones {
 
 impl Default for Zones {
     fn default() -> Self {
-        Self { viewport: Rect::NOTHING, playing: false, game: false, ui: Vec::new(), direct_drag: Vec::new(), stick: None, jump: None, handle_hover: false, joystick: None, joystick_touch: None, plugin_exclusive_mouse: false, virtual_mouse_pad: None, virtual_mouse_pill: None, frame: 0 }
+        Self { viewport: Rect::NOTHING, playing: false, game: false, ui: Vec::new(), direct_drag: Vec::new(), stick: None, jump: None, handle_hover: false, joystick: None, joystick_touch: None, ui_interact: false, plugin_exclusive_mouse: false, virtual_mouse_pad: None, virtual_mouse_pill: None, frame: 0 }
     }
 }
 
@@ -549,7 +553,7 @@ impl Touch {
                 }
                 let fresh = self.zones_fresh(frame_no);
                 let in_view = self.on_view(ctx, pos, frame_no);
-                if fresh && self.zones.playing && self.zones.game && in_view {
+                if fresh && ((self.zones.playing && self.zones.game) || self.zones.ui_interact) && in_view {
                     // The game's finger: out through take_game_events,
                     // never egui's.
                     self.owners.insert(id, TouchOwner::Game);

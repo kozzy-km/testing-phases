@@ -641,6 +641,9 @@ impl Editor {
                 self.tool == tool
             };
             let r = self.rb(ui, icon, label, a, on, act);
+            if tool == Tool::Select {
+                self.select_interact_arrow(ui, r, act);
+            }
             self.ui_rects.insert(tool_key(tool), r);
             self.hud.toolbar_buttons += 1;
         }
@@ -649,6 +652,43 @@ impl Editor {
         self.movement_mode_button(ui);
         self.snap_widget(ui);
         divider(ui);
+    }
+
+    /// The split arrow on the Select button (Home tab): toggles the
+    /// "Interact with the Interface" tool — the edit view's StarterGui owns
+    /// the pointer and the wheel like a running game's (drag ScrollingFrames,
+    /// press buttons, type in TextBoxes), so the UI can be tried without
+    /// leaving edit mode. An extra tool next to Select, not an always-on
+    /// behavior; the 2D editing overlay pauses while it is on.
+    fn select_interact_arrow(&mut self, ui: &mut egui::Ui, select_rect: Rect, act: &mut Option<String>) {
+        let pal = theme::current();
+        let on = self.ui.ui_interact;
+        let badge = Rect::from_min_size(select_rect.right_top() + Vec2::new(-14.0, 14.0), Vec2::splat(16.0));
+        let arrow = Rect::from_min_size(select_rect.right_top() + Vec2::new(-12.5, 15.5), Vec2::splat(13.0));
+        if on {
+            ui.painter().rect_filled(badge, 3.0, pal.accent);
+            ui.painter()
+                .rect_stroke(badge, 3.0, egui::Stroke::new(1.0, pal.border_strong), egui::StrokeKind::Inside);
+        }
+        rustudio_engine::ti::paint(
+            ui.painter(),
+            arrow,
+            "chevron-down",
+            if on { pal.text_on_accent } else { pal.text_muted },
+        );
+        let resp = ui.interact(arrow, egui::Id::new("select_interact_arrow"), Sense::click());
+        resp.on_hover_text(rustudio_core::i18n::t(
+            "Interact with the Interface: the StarterGui is live — drag ScrollingFrames, press buttons, type in TextBoxes (not the property grid). The editing tools pause while it is on.",
+        ));
+        // A release over the arrow that began on the Select button does not
+        // re-activate Select (import_button's split-button contract).
+        if resp.hovered() && act.as_deref() == Some("tool_select") {
+            *act = None;
+        }
+        if resp.clicked() {
+            *act = Some("tool_interact".into());
+        }
+        self.ui_rects.insert("tool_interact", arrow);
     }
 
     /// The selected ribbon tab's buttons, grouped with dividers like Studio's.

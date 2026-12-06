@@ -860,7 +860,25 @@ impl AdaptiveScale {
     /// - `px`: pixels of the target that produced this frame.
     /// - `representative`: false for a frame that reused a cached scene texture
     ///   or drew at a held size mid-animation — it did not render the world.
-    pub fn observe(&mut self, mut frame_ms: f32, render_ms: Option<f32>, px: u32, representative: bool) {
+    pub fn observe(&mut self, frame_ms: f32, render_ms: Option<f32>, px: u32, representative: bool) {
+        self.observe_climb(frame_ms, render_ms, px, representative, true)
+    }
+
+    /// Feed one rendered *probe* frame: the editor's controlled measurement,
+    /// armed only while the viewport is idle and nothing would otherwise
+    /// repaint. It prices the scene as it is, so it may feed every DOWNWARD
+    /// decision — a device sitting above the floor it can hold is pulled
+    /// down by it — but it may never hand pixels back: an idle burst of one
+    /// render every second cannot prove what the viewport will hold while
+    /// actively editing, and letting it climb graphics on a static scene is
+    /// what raised the level on the flat Baseplate and then dropped the
+    /// frame rate the moment the user touched the UI. Pixels are re-earned
+    /// from real frames only.
+    pub fn observe_probe(&mut self, frame_ms: f32, render_ms: Option<f32>, px: u32, representative: bool) {
+        self.observe_climb(frame_ms, render_ms, px, representative, false)
+    }
+
+    fn observe_climb(&mut self, mut frame_ms: f32, render_ms: Option<f32>, px: u32, representative: bool, climb_ok: bool) {
         if !self.enabled {
             self.factor = RES_MAX;
             return;
@@ -882,7 +900,18 @@ impl AdaptiveScale {
             // would put the factor straight back where it came from.
             if self.native_px != 0 && self.native_px != self.native_px_seen {
                 self.native_px_seen = self.native_px;
-                self.apply_budget();
+                // The budget carry re-derives the scale at once, which is a
+                // climb: only real frames earn it, never a probe. A probe
+                // may still take pixels away if the resized viewport can
+                // no longer afford the scale it runs at.
+                if climb_ok {
+                    self.apply_budget();
+                } else if self.budget_px > 0.0 && self.native_px > 0 {
+                    let want = (self.budget_px / self.native_px as f32).sqrt().clamp(self.floor, RES_MAX);
+                    if want < self.factor {
+                        self.factor = want;
+                    }
+                }
                 self.stalled_for = 0;
                 self.stalled = false;
             }
@@ -974,24 +1003,26 @@ impl AdaptiveScale {
             }
         } else if mean < RES_UNDER_MS {
             self.over = 0;
+            self.under = if climb_ok { self.under.saturating_add(1) } else { 0 };
             self.up_soft = 0;
-            self.stalled_for = 0;
-            self.stalled = false;
-            self.under = self.under.saturating_add(1);
-            self.learn_budget();
-            // Deep headroom is where the phone actually lives (7.15 ms against
-            // a 16.667 ms target), and it used to get the *slowest* path: a
-            // fixed 4 % crawl every 150 frames, while the measured solve was
-            // wired only to the narrow band just below the target. Backwards.
-            // Solve when two measurements price a pixel; otherwise crawl, with
-            // the wait scaled to how much of the climb budget is really in use.
-            if self.under >= under_wait(mean) && self.factor < RES_MAX {
-                let next = if self.gpu_times.count >= RES_FIT_MIN_SAMPLES {
-                    self.estimate_up(mean)
-                } else {
-                    self.factor * RES_UP_STEP
-                };
-                self.step(next);
+            if climb_ok {
+                self.stalled_for = 0;
+                self.stalled = false;
+                self.learn_budget();
+                // Deep headroom is where the phone actually lives (7.15 ms against
+                // a 16.667 ms target), and it used to get the *slowest* path: a
+                // fixed 4 % crawl every 150 frames, while the measured solve was
+                // wired only to the narrow band just below the target. Backwards.
+                // Solve when two measurements price a pixel; otherwise crawl, with
+                // the wait scaled to how much of the climb budget is really in use.
+                if self.under >= under_wait(mean) && self.factor < RES_MAX {
+                    let next = if self.gpu_times.count >= RES_FIT_MIN_SAMPLES {
+                        self.estimate_up(mean)
+                    } else {
+                        self.factor * RES_UP_STEP
+                    };
+                    self.step(next);
+                }
             }
         } else if mean < RES_UP_AIM_MS && self.factor < RES_MAX {
             // H2: soft headroom. Above the old climb trigger but still below the
@@ -1000,26 +1031,30 @@ impl AdaptiveScale {
             // 71 fps used to stay there forever at 53 % scale.
             self.over = 0;
             self.under = 0;
-            self.stalled_for = 0;
-            self.stalled = false;
-            self.learn_budget();
-            self.up_soft = self.up_soft.saturating_add(1);
-            if self.up_soft >= RES_UP_SOLVE_FRAMES {
-                let next = if self.gpu_times.count >= RES_FIT_MIN_SAMPLES {
-                    self.estimate_up(mean)
-                } else {
-                    self.factor * RES_UP_STEP
-                };
-                self.step(next);
+            if climb_ok {
+                self.stalled_for = 0;
+                self.stalled = false;
+                self.learn_budget();
+                self.up_soft = self.up_soft.saturating_add(1);
+                if self.up_soft >= RES_UP_SOLVE_FRAMES {
+                    let next = if self.gpu_times.count >= RES_FIT_MIN_SAMPLES {
+                        self.estimate_up(mean)
+                    } else {
+                        self.factor * RES_UP_STEP
+                    };
+                    self.step(next);
+                }
             }
         } else {
             // Inside the dead band: this pixel count demonstrably works.
             self.over = 0;
             self.under = 0;
             self.up_soft = 0;
-            self.stalled_for = 0;
-            self.stalled = false;
-            self.learn_budget();
+            if climb_ok {
+                self.stalled_for = 0;
+                self.stalled = false;
+                self.learn_budget();
+            }
         }
     }
 
@@ -1295,6 +1330,39 @@ mod tests {
         }
         assert_eq!(steps, 1, "the governor must have cut once");
         assert_eq!(g.settle, RES_SETTLE);
+    }
+
+    #[test]
+    fn idle_probes_never_hand_pixels_back() {
+        const NATIVE_TEST: u32 = 2146 * 677;
+        let mut g = AdaptiveScale::with_floor(true, RES_MIN);
+        // Establish the pixel count, then cut on a severe window.
+        g.observe(100.0, Some(80.0), NATIVE_TEST, true);
+        for _ in 0..400 {
+            let before = g.factor();
+            g.observe(100.0, Some(80.0), NATIVE_TEST, true);
+            if (g.factor() - before).abs() > 1e-6 {
+                break;
+            }
+        }
+        let cut = g.factor();
+        assert!(cut < RES_MAX, "the severe window must have cut once");
+        // Deep headroom from idle probe frames: the scale holds.
+        for _ in 0..2000 {
+            g.observe_probe(5.0, Some(5.0), NATIVE_TEST, true);
+        }
+        assert_eq!(g.factor(), cut, "a probe never hands pixels back");
+        // Real (edit, moving) frames still earn the climb.
+        let mut climbed = false;
+        for _ in 0..4000 {
+            let before = g.factor();
+            g.observe(5.0, Some(5.0), NATIVE_TEST, true);
+            if (g.factor() - before).abs() > 1e-6 {
+                climbed = true;
+                break;
+            }
+        }
+        assert!(climbed, "real frames still earn the climb");
     }
 
     #[test]

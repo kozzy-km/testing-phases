@@ -700,6 +700,11 @@ impl Editor {
             self.terrain_ed.hover = None;
             return false;
         }
+        // The interactive UI tool owns the pointer while it is on.
+        if self.ui.ui_interact && !self.game.is_playing() {
+            self.terrain_ed.hover = None;
+            return false;
+        }
         let allowed = self.terrain_editing_allowed();
         let tool = match self.terrain_ed.tool {
             Some(t) if allowed => t,
