@@ -405,7 +405,7 @@ person's own resolution again. Values in `mech.rs`, logic in
 | Minimum pixels worth reclaiming | 200 000 px | estimated |
 | Scene-cost drift ratio | 1.5× | estimated: `drawn_instances` moves every time the camera does, so only a sustained drift throws the evidence window away. It never guesses a scale — the measured loop prices the new scene into the budget |
 | Stall frames before handing over to detail | 150 | estimated: over target that long without moving means this knob cannot help (a driver with no timestamp queries), so detail must be allowed to fall |
-| Longest interval accepted without GPU evidence | 100 ms | the idle Edit viewport repaints every 300 ms (`src/app.rs`): a slept interval is not a 3 fps viewport |
+| Longest interval accepted without GPU evidence | 100 ms | the idle Edit viewport repaints every 300 ms (`src/app.rs`). With a GPU span, a longer interval is re-cast at the span's cost before any verdict; without one, a gap is never a sample |
 | Minimum gap between detail steps | 30 frames (~0.5 s) | estimated: bounds the fast path, which used to be able to fire every 5 frames and reallocate render targets mid-animation |
 | Frames discarded after chrome motion | 30 | estimated: the first calm frame after a ribbon/panel animation snaps the render target back to its real size |
 | Learned pixel budget | measured, not tuned | the pixel count that held the target, learned under the scene on screen; a viewport resize derives the new scale from it at once (`sqrt(budget / native)`), so minimizing the panels costs no visible dip |
@@ -456,6 +456,27 @@ affine models and keeps the **less aggressive** answer:
 Each is wrong in the opposite direction, so taking the larger pixel count means
 neither can cut deeper than the other thinks is needed. The estimate is allowed
 to be optimistic about what the device can keep, never pessimistic.
+
+#### Probe frames in a standing viewport (§19 of the audit)
+
+An idle Edit viewport paints nothing most of the time, so the governor used to
+see *only* 300 ms idle gaps: each one looked over target (or, without GPU spans,
+nothing at all), the window never described the scene, and a viewport that had
+stepped down during a place load could never climb back — the 50.00 floor in the
+capture. The editor therefore arms a **probe** when the frame scheduler decides
+the viewport is idle: 1 Hz while the governor still has pixels to reclaim
+(`adaptive_resolution` on and the factor below 1.0), one every 2 s otherwise. The probe
+frame renders the world for real (never the cached texture), arms the GPU
+timestamp queries for its own frame, and the next sample's wall-clock interval
+is discarded in favour of the frame's measured cost (the GPU span; the scene's
+CPU cost only when no span arrived). Long idle gaps with a GPU span are likewise
+re-cast at the span's cost before any verdict; a gap without one is never a
+sample (see the 100 ms row). The bands, the pixel budget, the settle and the
+HISTORY apply unchanged — a probe is a controlled measurement, not a special
+case in the controller. Play is untouched: it paints at the display's cadence.
+Recovery from the floor is slow by design (~one 4 % step per settle+window of
+probes), but it is honest and bounded, and any real interaction fills the
+window faster.
 
 It falls back to the fixed step whenever the evidence cannot support a fit: one
 point only, two points closer than 5 %, a flat or negative slope (pixels are not

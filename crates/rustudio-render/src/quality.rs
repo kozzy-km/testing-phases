@@ -814,7 +814,7 @@ impl AdaptiveScale {
     /// - `px`: pixels of the target that produced this frame.
     /// - `representative`: false for a frame that reused a cached scene texture
     ///   or drew at a held size mid-animation — it did not render the world.
-    pub fn observe(&mut self, frame_ms: f32, render_ms: Option<f32>, px: u32, representative: bool) {
+    pub fn observe(&mut self, mut frame_ms: f32, render_ms: Option<f32>, px: u32, representative: bool) {
         if !self.enabled {
             self.factor = RES_MAX;
             return;
@@ -843,13 +843,19 @@ impl AdaptiveScale {
             self.reset_window();
             return;
         }
-        if !frame_ms.is_finite() || !(0.1..=500.0).contains(&frame_ms) {
-            return;
+        // A long interval is not a sample of the scene: an edit viewport that
+        // slept until input arrived is idle, not struggling. The GPU span is
+        // the only part of the frame that prices pixels, so with one present
+        // the frame is re-cast at that cost before any verdict (an idle gap
+        // never pinned the window over target — the frozen floor); without
+        // one, a gap is never a sample, exactly as before.
+        if frame_ms > RES_NO_GPU_MAX_MS {
+            match render_ms {
+                Some(cost) => frame_ms = cost,
+                None => return,
+            }
         }
-        // Without GPU spans, a long interval is only a sample if it looks like
-        // a rendering cadence: an edit viewport that slept until input arrived
-        // is idle, not struggling.
-        if render_ms.is_none() && self.gpu_times.count == 0 && frame_ms > RES_NO_GPU_MAX_MS {
+        if !frame_ms.is_finite() || !(0.1..=500.0).contains(&frame_ms) {
             return;
         }
         if self.settle > 0 {
@@ -1787,6 +1793,22 @@ mod tests {
             g.observe(f32::NAN, None, PX_LARGE, true);
         }
         assert_eq!(g.factor(), RES_MAX);
+    }
+
+    #[test]
+    fn an_idle_gap_with_a_cheap_scene_is_not_evidence() {
+        let mut g = AdaptiveScale::new(true);
+        g.observe(20.0, Some(18.0), PX_LARGE, true); // establishes px
+        for _ in 0..300 {
+            // The edit viewport slept 300 ms between wakes; the scene itself
+            // costs 8 ms at this resolution, so the gap is re-cast at that
+            // cost and is nothing like a struggling viewport.
+            g.observe(300.0, Some(8.0), PX_LARGE, true);
+        }
+        assert!(
+            !g.exhausted(),
+            "an idle gap with a cheap scene is not evidence of pressure"
+        );
     }
 
     #[test]
