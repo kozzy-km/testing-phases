@@ -2490,8 +2490,10 @@ impl Game {
         //
         // This must come *after* the read above: `last_scene_ms` returns `None`
         // when the queries are off, so disarming first would strand the sample
-        // the previous frame produced and hand it out stale later.
-        rustudio_render::gpu_timing::set_scene_wanted(self.adaptive_scale.wants_gpu());
+        // the previous frame produced and hand it out stale later. A probe
+        // frame arms them unconditionally: the whole point of the probe is the
+        // GPU span, and a cheap steady-state scene never trips `wants_gpu`.
+        rustudio_render::gpu_timing::set_scene_wanted(self.adaptive_scale.wants_gpu() || probe);
         let sample = match self.quality_frame_at.replace((now, playing)) {
             Some((last, was_playing)) if playing == was_playing => {
                 let ms = now.duration_since(last).as_secs_f32() * 1_000.0;
@@ -2512,11 +2514,13 @@ impl Game {
             // G2: the frame just measured was drawn at the *previous* target, so
             // that is the pixel count these numbers describe. A probe render is a
             // controlled measurement from a standing start: the wall-clock gap
-            // since the previous frame says nothing about the scene, so the
-            // scene's own cost stands in for the cadence. Everything downstream
+            // since the previous frame says nothing about the scene, so the GPU
+            // span stands in for the cadence (the CPU cost only when the driver
+            // produced no span at all — the same second-choice evidence the
+            // governor uses when queries are disarmed). Everything downstream
             // (the bands, the pixel budget, the step rules) applies unchanged.
             let ms = if std::mem::take(&mut self.last_frame_probe) {
-                render_ms.unwrap_or(0.0).max(self.quality_cpu_ms).clamp(0.1, 500.0)
+                render_ms.unwrap_or(self.quality_cpu_ms).clamp(0.1, 500.0)
             } else {
                 ms
             };

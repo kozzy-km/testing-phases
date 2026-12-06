@@ -1724,15 +1724,21 @@ Cambios:
   se arma una sonda (1 s si el gobernador aún tiene píxeles por recuperar —
   adaptive resolution on y factor < 1.0 — y 2 s en régimen permanente) y se
   pide repaint inmediato. El frame resultante **renderiza el mundo de verdad**:
-  nunca texturas cacheadas ni tamaño retenido.
+  nunca texturas cacheadas ni tamaño retenido. La sonda **arma las queries de
+  GPU** para su frame aunque `wants_gpu()` esté en falso (una escena barata en
+  régimen permanente nunca lo dispara; sin span no hay medición honesta).
 * En el muestreo siguiente, el intervalo wall-clock del probe se descarta y en
-  su lugar se alimenta a `observe()` el **coste propio del frame** (máximo
-  entre el span de GPU y el coste CPU de la escena). Las bandas, el
-  presupuesto de píxeles, el settle y el HISTORY aplican sin tocarse; la sonda
-  es sólo una medición honesta hecha a mano.
-* Los **gaps idle con escena barata** (coste ≤ `RES_TARGET_MS`) ya no son
-  evidencia en absoluto — extensión del guard existente a los frames que sí
-  tienen spans de GPU. En reposo, sólo los probes alimentan al gobernador.
+  su lugar se alimenta a `observe()` el **coste propio del frame** (el span de
+  GPU; el coste CPU de la escena sólo si el driver no produjo span — la misma
+  segunda evidencia que el gobernador usa con las queries desarmadas). Las
+  bandas, el presupuesto de píxeles, el settle y el HISTORY aplican sin
+  tocarse; la sonda es sólo una medición honesta hecha a mano.
+* Los **gaps idle con span de GPU** se recastéan a ese span antes de cualquier
+  veredicto. La consecuencia práctica: en reposo, un viewport cuya escena
+  cuesta 4–8 ms alimenta la banda de headroom en vez de la de over-target, y
+  el gobernador puede volver a nativo solo. **Sin span de GPU, un gap nunca es
+  evidencia** — contrato intacto para drivers sin timestamp queries. Un gap
+  cuyo span excede 500 ms se rechaza con el chequeo de rango habitual.
 * Coste: ~un render de ~8 ms por segundo de reposo mientras haya una
   recuperación pendiente; 1 cada 2 s en régimen. Play no cambia (pinta a su
   propia cadencia); escenas activas (input, animaciones) tampoco: el probe
@@ -1745,9 +1751,10 @@ Cambios:
   paso, los mismos límites de siempre, y cualquier interacción del usuario
   genera frames reales que aceleran el proceso.
 * El probe también sirve en la dirección contraria: si la escena se carga
-  mientras el editor está en reposo, el coste > objetivo se comporta como
+  mientras el editor está en reposo, el span > objetivo se comporta como
   evidencia de presión (con el mismo gate de `RES_OVER_FRAMES`).
 
 Tests: `quality::tests::an_idle_gap_with_a_cheap_scene_is_not_evidence`
-(300 ms de intervalo con escena de 8 ms ya no puede empujar al gobernador a
-"stalled"; fallaba antes de este cambio).
+(300 ms de intervalo con span de 8 ms ya no puede empujar al gobernador a
+"stalled"; fallaba antes de este cambio). El contrato previo de
+`an_idle_edit_viewports_long_gaps_are_not_pressure` se conserva intacto.
