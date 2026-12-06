@@ -870,7 +870,13 @@ impl Touch {
         }
         // Play ended (or the game let go of the fingers) under the game's
         // fingers: they end for the game, and egui doesn't inherit them.
-        if !self.game_fingers.is_empty() && self.zones_fresh(frame_no) && !(self.zones.playing && self.zones.game) {
+        // The edit-mode interactive UI tool owns the fingers the same way
+        // the game does while it is on (src/viewport.rs `ui_interact`), so
+        // it must be honoured here too — without it the fingers the tool
+        // handed to the StarterGui's GUI died the same frame they landed
+        // and ScrollingFrames could not be dragged.
+        let gui_owns = (self.zones.playing && self.zones.game) || self.zones.ui_interact;
+        if !self.game_fingers.is_empty() && self.zones_fresh(frame_no) && !gui_owns {
             self.cancel_game_fingers();
         }
         if let Some(p) = self.pointer.as_mut() {

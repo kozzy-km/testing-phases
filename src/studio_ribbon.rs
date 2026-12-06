@@ -90,7 +90,7 @@ fn ribbon_icon_color(icon: &str, pal: &theme::ThemePalette) -> Color32 {
         "movie" | "chart-line" => {
             if pal.is_light { [217, 119, 6] } else { [255, 160, 35] }
         }
-        "app-window" | "square" | "typography" | "click" | "forms" | "border-corner-rounded" |
+        "app-window" | "square" | "typography" | "click" | "hand-click" | "forms" | "border-corner-rounded" |
         "layout-list" | "aspect-ratio" | "layout-grid" => {
             if pal.is_light { [219, 39, 119] } else { [229, 126, 174] }
         }
@@ -641,11 +641,12 @@ impl Editor {
                 self.tool == tool
             };
             let r = self.rb(ui, icon, label, a, on, act);
-            if tool == Tool::Select {
-                self.select_interact_arrow(ui, r, act);
-            }
             self.ui_rects.insert(tool_key(tool), r);
             self.hud.toolbar_buttons += 1;
+            if tool == Tool::Select {
+                // Right after Select: this is where the old split arrow lived.
+                self.interact_button(ui, act);
+            }
         }
         self.rb(ui, "transform", "Transform", "transform", self.tool == Tool::Transform, act);
         divider(ui);
@@ -654,42 +655,89 @@ impl Editor {
         divider(ui);
     }
 
-    /// The split arrow on the Select button (Home tab): toggles the
-    /// "Interact with the Interface" tool — the edit view's StarterGui owns
-    /// the pointer and the wheel like a running game's (drag ScrollingFrames,
-    /// press buttons, type in TextBoxes), so the UI can be tried without
-    /// leaving edit mode. An extra tool next to Select, not an always-on
-    /// behavior; the 2D editing overlay pauses while it is on.
-    fn select_interact_arrow(&mut self, ui: &mut egui::Ui, select_rect: Rect, act: &mut Option<String>) {
+    /// The Interact button (Home tab, next to Select), a dropdown in the
+    /// shape of the UI tab's "Layout" button: one press opens the menu, one
+    /// entry toggles the "Interact with the Interface" tool — the edit
+    /// view's StarterGui owns the pointer and the wheel like a running
+    /// game's (drag ScrollingFrames, press buttons, type in TextBoxes), so
+    /// the UI can be tried without leaving edit mode. Not an always-on
+    /// behavior: the tool is on only while its ribbon button shows the
+    /// check, and the 2D editing overlay pauses while it is on.
+    fn interact_button(&mut self, ui: &mut egui::Ui, act: &mut Option<String>) {
         let pal = theme::current();
-        let on = self.ui.ui_interact;
-        let badge = Rect::from_min_size(select_rect.right_top() + Vec2::new(-14.0, 14.0), Vec2::splat(16.0));
-        let arrow = Rect::from_min_size(select_rect.right_top() + Vec2::new(-12.5, 15.5), Vec2::splat(13.0));
+        let (enabled, active) = self.action_state("tool_interact");
+        let on = active == Some(true);
+        let label_cow = rustudio_core::i18n::t("Interact");
+        let label = label_cow.as_ref();
+        let font = egui::FontId::proportional(11.5);
+        let tw = ui.fonts_mut(|f| f.layout_no_wrap(label.into(), font.clone(), pal.text).size().x);
+        let chev_w = 14.0;
+        let w = (tw + 10.0 + chev_w).max(58.0);
+        let sense = if enabled { Sense::click() } else { Sense::hover() };
+        let (r, resp) = ui.allocate_exact_size(Vec2::new(w, 50.0), sense);
+        let p = ui.painter();
         if on {
-            ui.painter().rect_filled(badge, 3.0, pal.accent);
-            ui.painter()
-                .rect_stroke(badge, 3.0, egui::Stroke::new(1.0, pal.border_strong), egui::StrokeKind::Inside);
+            p.rect_filled(r, 6.0, pal.tab_active);
+            p.rect_stroke(
+                r,
+                6.0,
+                egui::Stroke::new(1.0, pal.border_strong),
+                egui::StrokeKind::Inside,
+            );
+        } else if enabled && resp.hovered() {
+            p.rect_filled(r, 6.0, pal.hover);
         }
-        rustudio_engine::ti::paint(
-            ui.painter(),
-            arrow,
-            "chevron-down",
-            if on { pal.text_on_accent } else { pal.text_muted },
-        );
-        let resp = ui.interact(arrow, egui::Id::new("select_interact_arrow"), Sense::click());
-        // on_hover_text consumes the Response (builder style).
+        let content_cx = r.left() + (r.width() - chev_w) * 0.5;
+        let icon_r = Rect::from_center_size(egui::pos2(content_cx, r.center().y - 8.0), Vec2::splat(24.0));
+        let icon_color = ribbon_icon_color("hand-click", &pal);
+        let icon_color = if enabled { icon_color } else { icon_color.gamma_multiply(0.55) };
+        rustudio_engine::ti::paint(p, icon_r, "hand-click", icon_color);
+        let text_col = if enabled { pal.text } else { pal.text_dim };
+        p.text(egui::pos2(content_cx, r.max.y - 7.0), egui::Align2::CENTER_CENTER, label, font, text_col);
+        let chev_col = if enabled { pal.text_muted } else { pal.text_dim };
+        let chev = Rect::from_center_size(egui::pos2(r.right() - chev_w * 0.5, r.center().y - 4.0), Vec2::splat(11.0));
+        rustudio_engine::ti::paint(p, chev, "chevron-down", chev_col);
+        self.ui_rects.insert("tool_interact", r);
+        self.hud.toolbar_buttons += 1;
+        if !enabled {
+            resp.on_hover_text(format!("{}: {}", label, rustudio_core::i18n::t("stop Play to edit the interface")));
+            return;
+        }
         let resp = resp.on_hover_text(rustudio_core::i18n::t(
             "Interact with the Interface: the StarterGui is live — drag ScrollingFrames, press buttons, type in TextBoxes (not the property grid). The editing tools pause while it is on.",
         ));
-        // A release over the arrow that began on the Select button does not
-        // re-activate Select (import_button's split-button contract).
-        if resp.hovered() && act.as_deref() == Some("tool_select") {
-            *act = None;
-        }
-        if resp.clicked() {
-            *act = Some("tool_interact".into());
-        }
-        self.ui_rects.insert("tool_interact", arrow);
+        egui::Popup::menu(&resp)
+            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+            .show(|ui| {
+                ui.set_min_width(216.0);
+                let row_label = rustudio_core::i18n::t("Interact with the Interface");
+                let (row_r, row_resp) = ui.allocate_exact_size(
+                    Vec2::new(ui.available_width().max(216.0), 30.0),
+                    Sense::click(),
+                );
+                if row_resp.hovered() {
+                    ui.painter().rect_filled(row_r, 4.0, pal.hover);
+                }
+                // The check marks the entry that is on.
+                let icon_r = Rect::from_center_size(
+                    egui::pos2(row_r.left() + 15.0, row_r.center().y),
+                    Vec2::splat(17.0),
+                );
+                if on {
+                    rustudio_engine::ti::paint(ui.painter(), icon_r, "check", pal.accent);
+                }
+                ui.painter().text(
+                    egui::pos2(row_r.left() + 30.0, row_r.center().y),
+                    egui::Align2::LEFT_CENTER,
+                    row_label.as_ref(),
+                    egui::FontId::proportional(13.0),
+                    pal.text,
+                );
+                if row_resp.clicked() {
+                    *act = Some("tool_interact".into());
+                    ui.close();
+                }
+            });
     }
 
     /// The selected ribbon tab's buttons, grouped with dividers like Studio's.
