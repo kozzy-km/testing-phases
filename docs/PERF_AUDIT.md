@@ -1624,3 +1624,42 @@ Conclusión: es un sistema nuevo y vale la pena, pero **después de B1–B3**. B
 lo que hace que una escena grande no se arrastre, y además provee las escenas
 limitadas por píxeles donde esta capa se puede medir. La pieza que sí se solapa
 —selección de textura/LOD por tamaño en pantalla— entra con B1–B3.
+
+## 17. El pico de Play era invisible (esta rama)
+
+Siguiente captura del dispositivo, con los §16.4 y §16.1 funcionando:
+
+* **El split de RSS funciona y da su veredicto.** `heap (anon) 319.5 MB |
+  mapped files 167.8 MB | shared / dma-buf 1.4 MB`. La memoria de GPU (490 MB,
+  Terrain 261 incluido) **no** está mapeada dentro del proceso por la vía de
+  memoria compartida: la hipótesis de memoria unificada queda acotada — las
+  filas de GPU siguen fuera del RSS. Lo que pesa es el heap anon (~286 MB sin
+  contar las filas contabilizadas) más ~167 MB de archivos mapeados.
+* **El pico de Play reproduce exacto**: 281 → 602 (+321 MB antes de Play) →
+  933 → **1345 (+412 MB en 1.2 s)**, y al parar vuelve a 512. Misma magnitud que
+  la vez anterior (+508 MB en 2.1 s). El sospechoso principal sigue siendo el
+  arranque de Play con sus ~50 700 módulos CoreScript: anon, en ráfaga, y que
+  colapsa al parar.
+* Las filas que lo habrían confirmado — `Play DataModels` y `Luau heaps` — leían
+  **0.0**: ambas sólo se alimentaban con la página del Dev Log abierta, y la
+  página vive dentro de Settings, que es inalcanzable durante Play. Ceros
+  rancios, no mediciones.
+
+### 17.1 Muestreo en background durante Play
+
+El Dev Log no puede abrirse durante Play, así que la telemetría deja de depender
+de él:
+
+* `Luau heaps` se alimenta siempre (es una consulta al allocator).
+* `Play DataModels` y el split de RSS se alimentan a **1 Hz sólo durante
+  Play** (el walk de los documentos extra sólo se paga ahí).
+* Si la memoria salta ≥128 MB (o el heap de Luau ≥64 MB) aparece una línea
+  compacta en la consola: `play: N MB resident (+K) | Luau L MB (+M) | extra
+  DataModels D MB`.
+* Al salir de Play se emite **una** línea de resumen con los picos de la sesión
+  (`play ended: peaks ...`), que queda copiable en el reporte aunque la página
+  nunca se haya abierto. Si lmkd mata el proceso en mitad de Play, las líneas
+  de salto siguen en logcat/consola antes del final.
+
+Limpieza deliberada: los picos en sí son de diagnóstico y **nunca** se usan para
+decisiones adaptativas; no controlan nada, sólo miden.

@@ -286,6 +286,14 @@ jobs:
             echo "::error::the ledger_tests filter matched no tests (module renamed?)"
             exit 1
           fi
+          if ! cargo test --locked -p rustudio-core --lib play_tests 2>&1 | tee /tmp/core-play.log; then
+            python3 tools/ci/annotate-errors.py /tmp/core-play.log
+            exit 1
+          fi
+          if grep -qE 'test result: ok\. 0 passed' /tmp/core-play.log; then
+            echo "::error::the play_tests filter matched no tests (module renamed?)"
+            exit 1
+          fi
 
       # gpu_timing_end_frame polled the GPU and scanned the ring even on frames
       # that recorded no timestamps -- every frame of a chrome animation.
