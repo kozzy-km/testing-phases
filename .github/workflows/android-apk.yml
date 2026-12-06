@@ -530,7 +530,14 @@ jobs:
           fi
 
       # Step navigation and the screen-size draft of the first-launch wizard.
+      # This env must match every other cargo invocation in the job: dropping it
+      # flips the fingerprint (debug assertions on, incremental on) and makes
+      # cargo rebuild the entire workspace test binary — which single-handedly
+      # blew the 30-minute job budget.
       - name: Window, list and Start Page motion unit tests
+        env:
+          CARGO_PROFILE_TEST_DEBUG: 0
+          CARGO_INCREMENTAL: 0
         run: |
           set -o pipefail
           cargo test --locked --lib window_fx:: 2>&1 | tee /tmp/window-fx.log
@@ -540,6 +547,9 @@ jobs:
       # chrome heights. All three are host-testable and guard the fixes for
       # "the keyboard shrank my window" and "windows have no exit animation".
       - name: Bounds, exit and layout motion unit tests
+        env:
+          CARGO_PROFILE_TEST_DEBUG: 0
+          CARGO_INCREMENTAL: 0
         run: |
           set -o pipefail
           cargo test --locked --lib ui_bounds:: 2>&1 | tee /tmp/ui-bounds.log
@@ -569,6 +579,9 @@ jobs:
       # The top-row cluster's width plan is pure arithmetic, so the "nothing
       # overlaps at any scale" rule is tested rather than eyeballed on a device.
       - name: Top cluster and theme choice unit tests
+        env:
+          CARGO_PROFILE_TEST_DEBUG: 0
+          CARGO_INCREMENTAL: 0
         run: |
           set -o pipefail
           if ! cargo test --locked --lib top_cluster:: 2>&1 | tee /tmp/top-cluster.log; then
