@@ -471,7 +471,13 @@ timestamp queries for its own frame, and the next sample's wall-clock interval
 is discarded in favour of the frame's measured cost (the GPU span; the scene's
 CPU cost only when no span arrived). Long idle gaps with a GPU span are likewise
 re-cast at the span's cost before any verdict; a gap without one is never a
-sample (see the 100 ms row). The bands, the pixel budget, the settle and the
+sample (see the 100 ms row). A re-cast idle gap is the absence of work, not
+proof the viewport holds more: like a probe frame, its evidence may pull the
+scale (or the detail level) down, never hand it back — an idle burst of one
+render every second cannot price what the viewport holds at cadence, and this
+is what raised resolution on a static Baseplate until the first interaction
+paid for the climb. Pixels and detail are re-earned from interaction-cadence
+frames only. The bands, the pixel budget, the settle and the
 HISTORY apply unchanged — a probe is a controlled measurement, not a special
 case in the controller. Play is untouched: it paints at the display's cadence.
 Recovery from the floor is slow by design (~one 4 % step per settle+window of
