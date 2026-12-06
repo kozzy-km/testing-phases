@@ -25,6 +25,15 @@
   while the editor's animated. It now follows the same preference.
 
 ### Added
+- **New isotype.** The brand mark is now the rounded claw isotype the team
+  provided, replacing the old one everywhere it appears: the Android launcher
+  icon, the native window icon, the in-app mark (tinted to the theme, so the
+  loading/bootstrapper screen, the Start Page, the About dialog and every
+  menu bar button pick it up), the README, the Linux and macOS packaging icons
+  and the scalable SVG. The loading screen now shows the isotype with its
+  background removed (the transparent white mark), so it floats over the boot
+  glow instead of sitting on a black plate. Wide marks now scale up to fill
+  the app icon instead of leaving it half empty.
 - **First-launch setup wizard** (`src/welcome.rs`): a large floating window over
   the Start Page, shown once after the Bootstrapper finishes downloading assets.
   Three steps with **Back** / **Next**, a **Skip** escape at any point, and

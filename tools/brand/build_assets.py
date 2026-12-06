@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Derive every RForge brand asset from the three source JPEGs in assets/brand.
+"""Derive every RForge brand asset from the brand sources in assets/brand.
 
 The source art is a white mark on a near-black plate (bimodal: background ~18,
 mark ~254), so the mark extracts cleanly by luminance. We keep two flavours:
@@ -82,9 +82,13 @@ def fit_square(mark, canvas, fill_ratio):
 
 
 def app_icon(mark, size):
-    """Opaque brand plate + crab. The mark grows a little at tiny sizes so the
-    silhouette stays readable at 16px."""
+    """Opaque brand plate + isotype. The mark grows a little at tiny sizes so the
+    silhouette stays readable at 16px, and a wide mark (the isotype is ~2:1)
+    scales up to fill the square instead of leaving half the icon empty."""
     ratio = 0.74 if size <= 32 else 0.70
+    aspect = max(mark.size) / min(mark.size)
+    if aspect > 1.5:
+        ratio = min(0.90, ratio + 0.18)
     fg = fit_square(mark, size, ratio)
     out = Image.new("RGBA", (size, size), PLATE + (255,))
     out.alpha_composite(fg)
@@ -349,7 +353,7 @@ def main():
         sys.exit(f"missing {BRAND}")
     OUT.mkdir(parents=True, exist_ok=True)
 
-    crab = extract_mark(BRAND / "rforge-isotype.jpg")
+    crab = extract_mark(BRAND / "rforge-isotype.png")
     mono = extract_mark(BRAND / "rforge-monogram.jpg")
     word = extract_mark(BRAND / "rforge-wordmark.jpg")
     print(f"extracted: crab{crab.size} monogram{mono.size} wordmark{word.size}")

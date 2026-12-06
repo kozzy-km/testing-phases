@@ -4,7 +4,7 @@ Three marks, one source of truth.
 
 | Mark | Source | Used for |
 | --- | --- | --- |
-| Isotype (crab) | `assets/brand/rforge-isotype.jpg` | App icon, boot screen, About dialog |
+| Isotype (crab) | `assets/brand/rforge-isotype.png` | App icon, boot screen, About dialog |
 | Monogram (RF) | `assets/brand/rforge-monogram.jpg` | Start Page header, Studio menu bar |
 | Wordmark (RForge) | `assets/brand/rforge-wordmark.jpg` | Boot screen, README banner |
 
@@ -16,7 +16,7 @@ python3 tools/brand/build_assets.py     # from the repository root
 python3 tools/brand/check_assets.py     # verify every reference still resolves
 ```
 
-`build_assets.py` reads the three JPEGs and writes everything in `assets/icons`:
+`build_assets.py` reads the three brand sources (isotype PNG, monogram and wordmark JPEGs) and writes everything in `assets/icons`:
 
 - `rforge-crab.png`, `rforge-monogram.png`, `rforge-wordmark.png`: the marks as
   **white with alpha**, so `src/icons.rs` can tint them to the active theme's
