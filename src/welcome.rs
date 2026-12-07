@@ -284,7 +284,7 @@ impl Welcome {
                     ui.set_max_size(screen.size());
                     let _ = ui.interact(screen, ui.id().with("blocker"), Sense::click_and_drag());
                     let p = ui.painter().clone();
-                    crate::android::bootstrapper::paint_background(&p, screen, &pal, open_elapsed + 40.0, anim);
+                    crate::boot_art::paint_background(&p, screen, &pal, open_elapsed + 40.0, anim);
                     // A warm core that keeps blooming through the beat.
                     let glow_r = screen.width().min(screen.height()) * (0.40 + 0.34 * lt);
                     motion::radial_glow(&p, screen.center(), glow_r, pal.accent_hero, 0.34);
@@ -379,7 +379,7 @@ impl Welcome {
                 // The download screen's own painted background — same gradient,
                 // same warmth pooling under the hero, same vignette and dust —
                 // so the wizard continues the surface instead of replacing it.
-                crate::android::bootstrapper::paint_background(&p, screen, &pal, open_elapsed, anim);
+                crate::boot_art::paint_background(&p, screen, &pal, open_elapsed, anim);
                 // The bloom ring: one warm pulse rolling out from the centre on
                 // the way in. Together with the boot screen lifting off in
                 // `show_leave`, the hand-off reads as RForge starting — not a
