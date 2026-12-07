@@ -989,13 +989,28 @@ impl Editor {
             Pos2::new(outer.max.x - 14.0, outer.max.y),
         );
         let (resp, place, refresh) = command_bar(ui, "start_command_input", &mut self.start.search, busy, bar_r);
+        if resp.changed() {
+            // Typing again clears the complaint from the last bad Enter.
+            self.start.url_error = None;
+        }
         if let Some(place_id) = place {
             todo.push(Do::Cloud(place_id, false));
         } else {
             let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-            if enter {
-                if let Ok(p) = parse_place_ref(&self.start.search) {
-                    todo.push(Do::Cloud(p.place_id, false));
+            if enter && !self.start.search.trim().is_empty() {
+                let q = self.start.search.trim();
+                // Only complain about the input when it was trying to be a
+                // place at all — plain words are just a search.
+                let maybe_place = q.chars().all(|c| c.is_ascii_digit())
+                    || q.contains("roblox.com")
+                    || q.contains("places/")
+                    || q.contains("games/");
+                match parse_place_ref(q) {
+                    Ok(p) => todo.push(Do::Cloud(p.place_id, false)),
+                    Err(_) if maybe_place => {
+                        self.start.url_error = Some(rustudio_core::i18n::t("That doesn't look like a place link or ID").into_owned())
+                    }
+                    Err(_) => {}
                 }
             }
         }

@@ -68,6 +68,7 @@ add("Good evening","Buenas noches","Boa noite","Bonsoir","Guten Abend","Buonaser
 add("Sign in to RForge","Inicia sesión en RForge","Entre no RForge","Connectez-vous à RForge","Bei RForge anmelden","Accedi a RForge","Войдите в RForge","RForgeにサインイン","RForge에 로그인","登录 RForge")
 add("Copy ID","Copiar ID","Copiar ID","Copier l'ID","ID kopieren","Copia ID","Копировать ID","IDをコピー","ID 복사","复制 ID")
 add("Roblox profile","Perfil de Roblox","Perfil do Roblox","Profil Roblox","Roblox-Profil","Profilo Roblox","Профиль Roblox","Robloxプロフィール","Roblox 프로필","Roblox 主页")
+add("That doesn't look like a place link or ID","Eso no parece un enlace o ID de lugar","Isso não parece um link ou ID de lugar","Cela ne ressemble pas à un lien ou un ID de lieu","Das sieht nicht wie ein Place-Link oder eine ID aus","Questo non sembra un link o un ID di luogo","Это не похоже на ссылку или ID места","これはプレイスのリンクまたはIDのようには見えません","이건 플레이스 링크나 ID처럼 보이지 않아요","这看起来不像地点链接或 ID")
 add("ACCOUNT","CUENTA","CONTA","COMPTE","KONTO","ACCOUNT","АККАУНТ","アカウント","계정","账号")
 add("SWITCH ACCOUNT","CAMBIAR DE CUENTA","TROCAR DE CONTA","CHANGER DE COMPTE","KONTO WECHSELN","CAMBIA ACCOUNT","СМЕНИТЬ АККАУНТ","アカウントの切り替え","계정 전환","切换账号")
 add("Studio for Android","Studio para Android","Studio para Android","Studio pour Android","Studio für Android","Studio per Android","Studio для Android","Android版Studio","Android용 Studio","Android 版 Studio")
