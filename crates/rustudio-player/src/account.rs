@@ -57,6 +57,8 @@ pub struct Account {
     pub adding: bool,
     pub cookie_input: String,
     pub add_error: Option<String>,
+    /// Whether the .ROBLOSECURITY cookie fallback is unfolded.
+    pub cookie_open: bool,
     pub confirm_remove: Option<u64>,
     /// Who the active session belongs to (account switching).
     user: Option<u64>,
@@ -114,6 +116,7 @@ impl Account {
             adding: false,
             cookie_input: String::new(),
             add_error: None,
+            cookie_open: false,
             confirm_remove: None,
             user: None,
             changed: false,

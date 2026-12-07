@@ -497,7 +497,7 @@ impl Editor {
                 self.ui_rects.insert("account", r);
                 let resp = resp.on_hover_text(self.game.account.status_short());
                 if resp.clicked() {
-                    self.game.account.open = !self.game.account.open;
+                    self.toggle_account_popover();
                     self.game.account.adding = false;
                 }
 
