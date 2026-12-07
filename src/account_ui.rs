@@ -162,17 +162,19 @@ impl Editor {
         self.roblox_destination_window(ctx);
     }
 
-    /// The profile menu: a floating glass panel anchored *above* the
-    /// profile button, springing out of it (a bubble entrance), holding
-    /// every account affordance — sign in, add account, sign out, ID,
-    /// and Settings.
+    /// The profile menu: a floating glass panel anchored to the account
+    /// button — opening upward from the bottom bar, downward from the
+    /// editor's top-right avatar — springing out of it (a bubble entrance),
+    /// holding every account affordance — sign in, add account, sign out,
+    /// ID, and Settings.
     fn account_popover(&mut self, ctx: &egui::Context) {
         const W: f32 = 316.0;
         let button = self.ui_rects.get("account").copied();
         let screen = crate::ui_bounds::window_rect(ctx);
-        // Anchor to the button itself: it sits at the bottom-right of the
-        // Start Page's bottom bar, so the menu opens upward from it and
-        // right-aligns to it. With no button on screen (the first-launch
+        // Anchor to the button itself and right-align to it: the Start
+        // Page's account button sits at the *bottom* of the bar, so the
+        // menu opens upward from it; the editor's avatar is at the top, so
+        // it opens downward. With no button on screen (the first-launch
         // setup), it opens in the top-right corner instead.
         let anchor = button.unwrap_or_else(|| {
             let right = screen.max.x - 8.0;
@@ -182,9 +184,12 @@ impl Editor {
                 egui::pos2(right, screen.min.y + 8.0),
             )
         });
-        // The bubble: the whole layer scales out of the button's top-right
-        // anchor point. The layer transform also keeps hit-testing honest
-        // while it is mid-spring.
+        // The bubble: the whole layer scales out of the button's near
+        // corner (its top edge when anchored at the bottom bar, its bottom
+        // edge under the ribbon). The layer transform also keeps
+        // hit-testing honest while it is mid-spring.
+        let opens_up = anchor.center().y > screen.center().y;
+        let pivot = egui::pos2(anchor.max.x, if opens_up { anchor.min.y } else { anchor.max.y });
         let layer = egui::LayerId::new(egui::Order::Foreground, egui::Id::new("account_popover"));
         let elapsed = popover_elapsed(ctx);
         if let Some(elapsed) = elapsed {
@@ -192,7 +197,6 @@ impl Editor {
             if t < 1.0 {
                 if crate::motion::enabled() {
                     let s = 0.58 + 0.42 * crate::motion::spring(t);
-                    let pivot = egui::pos2(anchor.max.x, anchor.min.y);
                     let ts = egui::emath::TSTransform::from_translation(pivot.to_vec2())
                         * egui::emath::TSTransform::from_scaling(s)
                         * egui::emath::TSTransform::from_translation(-pivot.to_vec2());
@@ -219,9 +223,8 @@ impl Editor {
                 spread: 2,
                 color: egui::Color32::from_black_alpha(if pal.is_light { 55 } else { 130 }),
             });
-        let align_above = button.is_some();
-        let align = if align_above { egui::RectAlign::TOP_END } else { egui::RectAlign::BOTTOM_END };
-        let alternatives: &[egui::RectAlign] = if align_above {
+        let align = if opens_up { egui::RectAlign::TOP_END } else { egui::RectAlign::BOTTOM_END };
+        let alternatives: &[egui::RectAlign] = if opens_up {
             &[egui::RectAlign::TOP_START, egui::RectAlign::BOTTOM_END, egui::RectAlign::BOTTOM_START]
         } else {
             &[egui::RectAlign::BOTTOM_START, egui::RectAlign::TOP_END, egui::RectAlign::TOP_START]
