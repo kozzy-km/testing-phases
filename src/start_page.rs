@@ -911,7 +911,7 @@ impl Editor {
         let painter = ui.painter();
         // A quiet vertical lift from canvas toward card tone.
         crate::motion::gradient(
-            &painter,
+            painter,
             hero_r,
             crate::motion::mix(pal.start_canvas, pal.card, 0.5),
             crate::motion::mix(pal.start_card, pal.card, 0.35),
@@ -919,7 +919,7 @@ impl Editor {
         );
         // Accent light pooling under the watermark, upper right.
         crate::motion::radial_glow(
-            &painter,
+            painter,
             Pos2::new(hero_r.max.x - hero_r.width() * 0.15, hero_r.min.y + hero_r.height() * 0.24),
             hero_r.width() * 0.46,
             pal.accent_hero,
@@ -928,7 +928,7 @@ impl Editor {
         // Ruppy, quietly presiding — head-only, low alpha, on-brand.
         let crab = hero_r.height() * 0.84;
         crate::icons::paint_logo_tinted(
-            &painter,
+            painter,
             Rect::from_center_size(Pos2::new(hero_r.max.x - crab * 0.66, hero_r.center().y + 2.0), Vec2::splat(crab)),
             crate::motion::fade(pal.accent_hero, 0.17),
         );
@@ -1923,7 +1923,7 @@ impl Editor {
         }
         // Renaming: the title is a text box.
         if renaming {
-            let tbox = Rect::from_min_size(Pos2::new(r.min.x + 8.0, tr.max.y + 6.0), Vec2::new(card_w - 16.0, 22.0));
+            let tbox = Rect::from_min_size(Pos2::new(r.min.x + 10.0, r.max.y - 36.0), Vec2::new(card_w - 20.0, 23.0));
             let escape = ui.input(|i| i.key_pressed(egui::Key::Escape));
             let (k, text) = self.start.tpl_rename.as_mut().unwrap();
             let k = k.clone();
@@ -2832,12 +2832,12 @@ fn icon_thumb(p: &egui::Painter, r: Rect, icon: Option<egui::TextureId>, name: &
     let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
     match icon {
         Some(t) => {
-            p.add(egui::epaint::RectShape::filled(ir, CornerRadius::same(8), Color32::WHITE).with_texture(t, uv));
+            p.add(egui::epaint::RectShape::filled(ir, CornerRadius::same(12), Color32::WHITE).with_texture(t, uv));
         }
         None => {
             let h = name.bytes().fold(7u32, |a, b| a.wrapping_mul(31).wrapping_add(b as u32));
             let c = Color32::from_rgb(60 + (h % 90) as u8, 70 + ((h >> 8) % 80) as u8, 110 + ((h >> 16) % 100) as u8);
-            p.rect_filled(ir, CornerRadius::same(8), c);
+            p.rect_filled(ir, CornerRadius::same(12), c);
             let letter: String = name.chars().next().map(|c| c.to_uppercase().collect()).unwrap_or_default();
             p.text(ir.center(), egui::Align2::CENTER_CENTER, letter, egui::FontId::proportional(34.0), Color32::WHITE);
         }
