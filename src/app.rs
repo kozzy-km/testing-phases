@@ -488,11 +488,6 @@ pub struct RustudioApp {
     last_cutout_mode: &'static str,
     #[cfg(target_os = "android")]
     ribbon_focused_id: Option<egui::Id>,
-    discord_rpc: crate::discord_rpc::DiscordRpc,
-    discord_prompt_open: bool,
-    prev_discord_rpc_enabled: bool,
-    discord_ui_dirty: bool,
-    last_discord_ui_sync: Option<Instant>,
     #[cfg(target_os = "android")]
     last_memory_doing: (u64, bool, String),
     /// Last applied theme generation from `theme::generation()` for live switching.
@@ -927,18 +922,6 @@ impl RustudioApp {
             last_cutout_mode: "",
             #[cfg(target_os = "android")]
             ribbon_focused_id: None,
-            discord_rpc: crate::discord_rpc::DiscordRpc::default(),
-            discord_prompt_open: !rustudio_core::rustudio_settings::discord_prompt_seen()
-                || (rustudio_core::rustudio_settings::discord_rpc_enabled()
-                    && rustudio_core::rustudio_settings::discord_tokens()
-                        .discord_access_token
-                        .is_empty()
-                    && rustudio_core::rustudio_settings::discord_tokens()
-                        .discord_refresh_token
-                        .is_empty()),
-            prev_discord_rpc_enabled: rustudio_core::rustudio_settings::discord_rpc_enabled(),
-            discord_ui_dirty: true,
-            last_discord_ui_sync: None,
             #[cfg(target_os = "android")]
             last_memory_doing: (0, false, String::new()),
             last_theme_gen: theme::generation(),
@@ -5311,199 +5294,6 @@ impl RustudioApp {
         // (the whole frame, for --bench: the editor's and --no-ui's alike)
         let _frame_scope = rustudio_core::bench::scope("frame");
         rustudio_core::sim_clock::advance();
-        {
-            let ctx = ui.ctx().clone();
-            let place_name = if self.ed.start.visible {
-                None
-            } else if let Some(c) = self.ed.game.doc.cloud.as_ref() {
-                let n = if !c.name.trim().is_empty() {
-                    c.name.as_str()
-                } else {
-                    c.experience.as_str()
-                };
-                (!n.trim().is_empty()).then_some(n)
-            } else {
-                self.ed
-                    .game
-                    .doc
-                    .path
-                    .as_ref()
-                    .and_then(|p| p.file_stem())
-                    .and_then(|s| s.to_str())
-            };
-            let mut started_auth = false;
-            let mut disconnected_msg = false;
-            if let Some(action) = crate::studio_settings::take_discord_ui_action() {
-                match action {
-                    crate::studio_settings::DiscordUiAction::Connect => {
-                        rustudio_core::rustudio_settings::set_discord_rpc_enabled(true);
-                        rustudio_core::rustudio_settings::set_discord_prompt_seen(true);
-                        self.prev_discord_rpc_enabled = true;
-                        self.discord_prompt_open = false;
-                        self.discord_rpc.begin_authorize();
-                        started_auth = true;
-                    }
-                    crate::studio_settings::DiscordUiAction::Disconnect => {
-                        self.discord_rpc.disconnect();
-                        rustudio_core::rustudio_settings::set_discord_rpc_enabled(false);
-                        self.prev_discord_rpc_enabled = false;
-                        disconnected_msg = true;
-                    }
-                }
-            }
-            let rpc_enabled = rustudio_core::rustudio_settings::discord_rpc_enabled();
-            if rpc_enabled && !self.prev_discord_rpc_enabled {
-                let toks = rustudio_core::rustudio_settings::discord_tokens();
-                if toks.discord_access_token.is_empty() && toks.discord_refresh_token.is_empty() {
-                    self.discord_rpc.begin_authorize();
-                    started_auth = true;
-                }
-            }
-            self.prev_discord_rpc_enabled = rpc_enabled;
-            self.discord_rpc.tick(rpc_enabled, place_name);
-            if started_auth {
-                self.ed.info("Connecting to Discord...");
-            }
-            if disconnected_msg {
-                self.ed.info("Disconnected from Discord");
-            }
-            let mut discord_notice = false;
-            if let Some((is_err, msg)) = self.discord_rpc.take_notice() {
-                discord_notice = true;
-                if is_err {
-                    self.ed.warn(msg);
-                    if self.discord_rpc.auth_failed_without_tokens() {
-                        rustudio_core::rustudio_settings::set_discord_rpc_enabled(false);
-                        self.prev_discord_rpc_enabled = false;
-                    }
-                } else {
-                    self.ed.info(msg);
-                }
-            }
-            let sync_discord_ui = self.discord_ui_dirty
-                || started_auth
-                || disconnected_msg
-                || discord_notice
-                || self.ed.ui.studio_settings.open
-                || (rpc_enabled
-                    && self
-                        .last_discord_ui_sync
-                        .is_none_or(|t| t.elapsed() >= std::time::Duration::from_millis(500)));
-            if sync_discord_ui {
-                self.discord_ui_dirty = false;
-                self.last_discord_ui_sync = Some(Instant::now());
-                let toks = rustudio_core::rustudio_settings::discord_tokens();
-                let auth_st = self.discord_rpc.auth_state();
-                let busy = matches!(
-                    auth_st,
-                    crate::discord_rpc::AuthState::Authorizing
-                        | crate::discord_rpc::AuthState::ExchangingToken
-                        | crate::discord_rpc::AuthState::RefreshingToken
-                        | crate::discord_rpc::AuthState::UpdatingToken
-                        | crate::discord_rpc::AuthState::Connecting
-                );
-                let is_error = matches!(auth_st, crate::discord_rpc::AuthState::Error(_));
-                let has_tokens = !toks.discord_access_token.is_empty()
-                    || !toks.discord_refresh_token.is_empty();
-                let username = self
-                    .discord_rpc
-                    .connected_username()
-                    .map(str::to_string)
-                    .or_else(|| {
-                        if !toks.discord_username.is_empty() {
-                            Some(toks.discord_username.clone())
-                        } else {
-                            None
-                        }
-                    });
-                crate::studio_settings::set_discord_ui_state(
-                    crate::studio_settings::DiscordUiState {
-                        status: self.discord_rpc.status_label(),
-                        connected: self.discord_rpc.is_connected(),
-                        busy,
-                        has_tokens,
-                        username,
-                        is_error,
-                    },
-                );
-            }
-            if let Some(interval) = self.discord_rpc.next_repaint_interval(rpc_enabled) {
-                ctx.request_repaint_after(interval);
-            }
-            #[cfg(target_os = "android")]
-            let ready_for_discord_prompt = !self.bootstrapper.is_active()
-                && self.ed.game.frame_no >= 12
-                && !self.ed.place_loading();
-            #[cfg(not(target_os = "android"))]
-            let ready_for_discord_prompt =
-                self.ed.game.frame_no >= 12 && !self.ed.place_loading();
-            if self.discord_prompt_open && ready_for_discord_prompt && !self.ed.harness.run.no_ui {
-                let mut connect = false;
-                let mut skip = false;
-                crate::ui_bounds::modal(&ctx, egui::Id::new("discord_connect_first_run"))
-                    .frame(
-                        egui::Frame::new()
-                            .fill(theme::current().chrome)
-                            .stroke(egui::Stroke::new(1.0, theme::current().divider))
-                            .corner_radius(10.0)
-                            .inner_margin(20.0),
-                    )
-                    .show(&ctx, |ui| {
-                        ui.set_width(340.0);
-                        ui.label(
-                            egui::RichText::new("Connect Discord Rich Presence?")
-                                .size(16.0)
-                                .strong()
-                                .color(theme::current().text),
-                        );
-                        ui.add_space(8.0);
-                        ui.label(
-                            egui::RichText::new(
-                                "Show your friends what you're building in RForge on your Discord profile (e.g. \"Editing Baseplate\"). You can change this anytime in Studio Settings → Interface.",
-                            )
-                            .size(12.5)
-                            .color(theme::current().text_dim),
-                        );
-                        ui.add_space(16.0);
-                        ui.horizontal(|ui| {
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                if ui
-                                    .add(
-                                        egui::Button::new(
-                                            egui::RichText::new("Connect Discord")
-                                                .strong()
-                                                .color(theme::current().text_on_accent),
-                                        )
-                                        .fill(theme::current().accent)
-                                        .min_size(egui::vec2(132.0, 30.0)),
-                                    )
-                                    .clicked()
-                                {
-                                    connect = true;
-                                }
-                                ui.add_space(8.0);
-                                if ui
-                                    .add(egui::Button::new("Not Now").min_size(egui::vec2(84.0, 30.0)))
-                                    .clicked()
-                                {
-                                    skip = true;
-                                }
-                            });
-                        });
-                    });
-                if connect {
-                    rustudio_core::rustudio_settings::set_discord_rpc_enabled(true);
-                    rustudio_core::rustudio_settings::set_discord_prompt_seen(true);
-                    self.prev_discord_rpc_enabled = true;
-                    self.discord_prompt_open = false;
-                    self.discord_rpc.begin_authorize();
-                    self.ed.info("Connecting to Discord...");
-                } else if skip {
-                    rustudio_core::rustudio_settings::set_discord_prompt_seen(true);
-                    self.discord_prompt_open = false;
-                }
-            }
-        }
         let ctx = ui.ctx().clone();
         self.watchdog.begin(ctx.input(|i| !i.viewport().minimized.unwrap_or(false)) && (self.ed.game.play.is_some() || self.ed.harness.run.screenshot.is_some()));
         // The panels end above the soft keyboard while a field is typed in
@@ -6864,16 +6654,6 @@ static STUDIO_CONTENT_OFFLINE_DISMISSED: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
 impl RustudioApp {
-    fn discord_prompt_visible(&self) -> bool {
-        #[cfg(target_os = "android")]
-        let ready = !self.bootstrapper.is_active()
-            && self.ed.game.frame_no >= 12
-            && !self.ed.place_loading();
-        #[cfg(not(target_os = "android"))]
-        let ready = self.ed.game.frame_no >= 12 && !self.ed.place_loading();
-        self.discord_prompt_open && ready && !self.ed.harness.run.no_ui
-    }
-
     fn studio_content_offline_visible(&self) -> bool {
         #[cfg(target_os = "android")]
         if self.bootstrapper.continued_offline() {
@@ -6886,7 +6666,6 @@ impl RustudioApp {
         self.ed.is_modal_open(ctx)
             || self.crash_dialog.is_open()
             || self.updater.is_visible()
-            || self.discord_prompt_visible()
             || self.studio_content_offline_visible()
     }
 

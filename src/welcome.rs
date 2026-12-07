@@ -1,34 +1,33 @@
-//! First-launch setup: a full-screen, four-step introduction.
+//! First-launch setup: Ruppy's guided tour, four steps over the boot screen.
 //!
-//! Shown once, after the Bootstrapper has finished downloading assets (so nobody
-//! waits on a network fetch behind it) and before the Start Page. It used to be a
-//! floating card over a dimmed editor; it now owns the whole screen, so there is
-//! no window chrome, no scrim and nothing behind it to distract from the choice
-//! in front of you.
+//! Shown once, after the Bootstrapper has finished downloading assets and
+//! sharing its exact painted background — the two screens read as one
+//! continuous surface, and the hand-off between them is a rise-and-bloom, not
+//! a cut. Everything else about the tour is Ruppy: the illustrations greet,
+//! demonstrate and celebrate, with a speech bubble per step (the text types
+//! itself in) and spring-and-slide choreography on every **Next**.
 //!
 //! 1. **Appearance** — the app's theme. Each card previews the *layout* in that
 //!    palette, not just four colour dots, so the difference is legible at a
 //!    glance. Applies immediately, wizard included.
 //! 2. **Display** — interface size. The diagram is a device outline whose mock
-//!    interface resizes live with the slider, which says what the number means
-//!    far better than the old miniature of the whole editor.
-//! 3. **Controls** — the on-screen pointer. A labelled touchpad-and-cursor
-//!    diagram, then the toggles that matter.
-//! 4. **Account** — sign in to Roblox, or continue offline with the limits stated
-//!    plainly instead of discovered later.
+//!    interface resizes live with the slider.
+//! 3. **Controls** — the on-screen pointer, demonstrated on the diagram.
+//! 4. **Account** — sign in to Roblox, or continue offline.
 //!
-//! **Back** / **Next** walk the steps, **Skip setup** leaves at any point, and the
-//! last step's button reads **Finish**. Completing or skipping persists
-//! `welcome_done`, so later launches go straight to the Start Page.
+//! **Back** / **Next** walk the steps (each Next is a full page turn with its
+//! own spring choreography and a spark-burst on the button), **Skip setup**
+//! leaves at any point, and finishing plays a short launch flourish — Ruppy
+//! accompanying RForge's start — before the Start Page opens. Completing or
+//! skipping persists `welcome_done`, so later launches go straight there.
 //!
 //! ## Cost
 //!
-//! Everything is painter arithmetic: no textures, no retained scene graph, no
-//! per-frame growth. Transitions ask for full-rate frames only while they are
-//! travelling; the two ambient diagrams ask for 30 fps and only while their own
-//! step is on screen. The static steps ask for nothing, so the wizard is not a
-//! 60 fps loop on a phone. With **Interface animations off** it draws one pose
-//! and stops.
+//! Everything is painter arithmetic plus six pre-embedded illustration PNGs
+//! (uploaded once, then plain textured quads). Transitions ask for full-rate
+//! frames only while they are travelling; the two ambient diagrams ask for
+//! 30 fps and only while their own step is on screen. With **Interface
+//! animations off** it draws one pose and stops.
 
 use std::time::Instant;
 
@@ -40,7 +39,16 @@ use crate::motion;
 use crate::studio_ui::theme::{self, ThemePalette};
 
 /// How long the step cross-fade takes.
-const PAGE_SECS: f32 = 0.26;
+const PAGE_SECS: f32 = 0.30;
+/// Seconds of launch flourish between "Finish" and the Start Page.
+const LAUNCH_SECS: f32 = 1.05;
+/// Indices into [`ruppy_textures`].
+const R_WELCOME: usize = 0;
+const R_CONFIGURATION: usize = 1;
+const R_VERIFICATION: usize = 2;
+const R_READY: usize = 3;
+const R_NAVIGATION: usize = 4;
+const R_LAUNCH: usize = 5;
 const STEPS: usize = 4;
 /// Ambient diagram cadence. A slow demo does not need 60 fps, and this is the
 /// difference between the wizard costing a full frame budget and half of one.
@@ -102,7 +110,7 @@ pub struct Welcome {
     active: bool,
     page: usize,
     opened_at: Instant,
-    /// When the current step appeared, for the cross-fade between steps.
+    /// When the current step appeared, for the spring "page turn" between steps.
     page_at: Instant,
     /// +1 when moving forward, -1 when moving back (slide direction).
     dir: f32,
@@ -113,6 +121,13 @@ pub struct Welcome {
     theme_gen: u64,
     /// Smoothed progress-bar fill.
     progress: f32,
+    /// The six Ruppy illustrations, uploaded on first paint. Cheap to clone
+    /// (`TextureHandle` is a refcount).
+    ruppy: Option<[egui::TextureHandle; 6]>,
+    /// Some while the launch flourish after "Finish" is playing.
+    launch_at: Option<Instant>,
+    /// Some while the spark-burst on the Next/Finish button is travelling.
+    burst_at: Option<Instant>,
 }
 
 impl Default for Welcome {
@@ -136,6 +151,9 @@ impl Welcome {
             scale_pct: saved.map(|s| s * 100.0).unwrap_or(100.0),
             theme_gen: theme::generation(),
             progress: 0.0,
+            ruppy: None,
+            launch_at: None,
+            burst_at: None,
         }
     }
 
@@ -164,6 +182,44 @@ impl Welcome {
         rs::set_welcome_done(true);
         self.active = false;
         WelcomeAction::Finished
+    }
+
+    /// The "Finish" path plays a short launch flourish first: Ruppy catches the
+    /// rocket alongside RForge's start, then the Start Page opens. With
+    /// Interface animations off the overlay's first frame resolves straight to
+    /// [`Welcome::finish`].
+    fn begin_launch(&mut self) {
+        self.launch_at = Some(Instant::now());
+    }
+
+    /// The six Ruppy illustrations, uploaded once and kept for the process.
+    fn ruppy_textures(&mut self, ctx: &egui::Context) -> [egui::TextureHandle; 6] {
+        if let Some(t) = &self.ruppy {
+            return t.clone();
+        }
+        const BYTES: [&[u8]; 6] = [
+            include_bytes!("../assets/ruppy/ruppy_welcome.png"),
+            include_bytes!("../assets/ruppy/ruppy_configuration.png"),
+            include_bytes!("../assets/ruppy/ruppy_verification.png"),
+            include_bytes!("../assets/ruppy/ruppy_ready.png"),
+            include_bytes!("../assets/ruppy/ruppy_navigation.png"),
+            include_bytes!("../assets/ruppy/ruppy_launch.png"),
+        ];
+        let textures: Vec<egui::TextureHandle> = BYTES
+            .iter()
+            .enumerate()
+            .map(|(i, bytes)| {
+                let decoded = image::load_from_memory(bytes)
+                    .expect("embedded Ruppy illustration must decode")
+                    .to_rgba8();
+                let size = [decoded.width() as usize, decoded.height() as usize];
+                let ci = egui::ColorImage::from_rgba_unmultiplied(size, decoded.as_raw());
+                ctx.load_texture(format!("ruppy_{i}"), ci, egui::TextureOptions::LINEAR)
+            })
+            .collect();
+        let arr: [egui::TextureHandle; 6] = textures.try_into().expect("six illustrations");
+        self.ruppy = Some(arr.clone());
+        arr
     }
 
     fn go(&mut self, page: usize) {
@@ -196,9 +252,85 @@ impl Welcome {
         let pal = theme::current();
         let screen = ctx.viewport_rect();
         let anim = motion::enabled();
-        let enter = motion::progress(self.opened_at.elapsed().as_secs_f32(), motion::ENTER);
+        let open_elapsed = self.opened_at.elapsed().as_secs_f32();
+        let enter = motion::progress(open_elapsed, motion::ENTER);
         let page_t = motion::progress(self.page_at.elapsed().as_secs_f32(), PAGE_SECS);
         let mut action = WelcomeAction::None;
+
+        // Ruppy is the guide, on every step: loaded once and shared.
+        let ruppy = self.ruppy_textures(ctx);
+
+        // The launch flourish after "Finish": Ruppy catches the rocket for a
+        // beat, then this returns `Finished` and the Start Page opens under
+        // it. Input is swallowed by the blocker as everywhere else.
+        if let Some(at) = self.launch_at {
+            let elapsed = at.elapsed().as_secs_f32();
+            let lt = if anim { (elapsed / LAUNCH_SECS).clamp(0.0, 1.0) } else { 1.0 };
+            if lt >= 1.0 {
+                self.launch_at = None;
+                self.burst_at = None;
+                return self.finish();
+            }
+            let order = if account.dialog_open { egui::Order::Middle } else { egui::Order::Foreground };
+            egui::Area::new(egui::Id::new("rforge_welcome_launch"))
+                .order(order)
+                .fixed_pos(screen.min)
+                .constrain_to(screen)
+                .show(ctx, |ui| {
+                    ui.set_min_size(screen.size());
+                    ui.set_max_size(screen.size());
+                    let _ = ui.interact(screen, ui.id().with("blocker"), Sense::click_and_drag());
+                    let p = ui.painter().clone();
+                    crate::android::bootstrapper::paint_background(&p, screen, &pal, open_elapsed + 40.0, anim);
+                    // A warm core that keeps blooming through the beat.
+                    let glow_r = screen.width().min(screen.height()) * (0.40 + 0.34 * lt);
+                    motion::radial_glow(&p, screen.center(), glow_r, pal.accent_hero, 0.34);
+                    // Ruppy, springing up to meet the start of it all.
+                    let spring_t = (lt / 0.62).clamp(0.0, 1.0);
+                    let scale = 0.52 + 0.48 * motion::spring(spring_t);
+                    let rise = (1.0 - motion::ease_out(spring_t)) * 64.0;
+                    let img_h = screen.height().clamp(300.0, 560.0) * 0.62;
+                    paint_ruppy(
+                        &p,
+                        &ruppy[R_LAUNCH],
+                        Pos2::new(screen.center().x, screen.center().y - screen.height() * 0.075 + rise),
+                        Vec2::splat(img_h),
+                        scale,
+                        (lt / 0.18).clamp(0.0, 1.0),
+                    );
+                    // Thirteen sparks on a golden-angle spiral, travelling out
+                    // and fading — the same "RForge has started" signal the
+                    // boot screen sent, answered.
+                    let spark_t = motion::ease_out(((lt - 0.08) / 0.72).clamp(0.0, 1.0));
+                    for i in 0..13u32 {
+                        let golden = i as f32 * 2.39996 + 0.7;
+                        let dist = (0.16 + (i as f32 * 0.618) % 1.0) * spark_t * screen.height() * 0.42;
+                        let dir = Vec2::new(golden.cos(), golden.sin());
+                        let from = screen.center() + dir * dist * 0.55;
+                        let to = screen.center() + dir * dist;
+                        let a = (1.0 - spark_t).max(0.0) * 0.85;
+                        if a > 0.02 {
+                            p.line_segment(
+                                [from, to],
+                                Stroke::new(2.0, motion::fade(if i % 3 == 0 { pal.text } else { pal.accent_hero }, a)),
+                            );
+                        }
+                    }
+                    // The line under it all.
+                    let text_t = motion::ease_out(((lt - 0.30) / 0.42).clamp(0.0, 1.0));
+                    if text_t > 0.0 {
+                        p.text(
+                            Pos2::new(screen.center().x, screen.max.y - screen.height() * 0.155),
+                            egui::Align2::CENTER_CENTER,
+                            t("Let's build!"),
+                            crate::display::extrabold(30.0),
+                            motion::fade(pal.text, text_t),
+                        );
+                    }
+                });
+            ctx.request_repaint();
+            return WelcomeAction::None;
+        }
 
         let dt = ctx.input(|i| i.stable_dt).clamp(0.0, 0.05);
         let target = self.page as f32 / (STEPS - 1) as f32;
@@ -208,7 +340,11 @@ impl Welcome {
         // steps keep a slow ambient tick; the static steps ask for nothing, so
         // the wizard is not a 60 fps loop sitting on a phone.
         if anim {
-            if enter < 1.0 || page_t < 1.0 || (self.progress - target).abs() > 0.0005 {
+            // The page turn keeps frames until the guide's typewriter has had
+            // time to finish typing, not just until the slide settles.
+            let typing = self.page_at.elapsed().as_secs_f32() < 1.7;
+            let launch_age = self.burst_at.map(|b| b.elapsed().as_secs_f32()).unwrap_or(1.0);
+            if enter < 1.0 || page_t < 1.0 || (self.progress - target).abs() > 0.0005 || typing || launch_age < 0.6 {
                 ctx.request_repaint();
             } else if matches!(self.page, 1 | 2) {
                 ctx.request_repaint_after(std::time::Duration::from_millis(AMBIENT_MS));
@@ -237,18 +373,26 @@ impl Welcome {
                 let _ = ui.interact(screen, ui.id().with("blocker"), Sense::click_and_drag());
 
                 let p = ui.painter().clone();
-                p.rect_filled(screen, 0.0, pal.canvas);
-                // A quiet vertical wash and one soft accent glow, so the screen
-                // has depth without a texture or a per-frame allocation.
-                motion::gradient(&p, screen, pal.canvas, pal.start_sidebar, false);
-                let glow_r = screen.width().min(screen.height()) * 0.55;
-                motion::radial_glow(
-                    &p,
-                    Pos2::new(screen.max.x - glow_r * 0.35, screen.min.y + glow_r * 0.25),
-                    glow_r,
-                    pal.accent_hero,
-                    0.10 * enter,
-                );
+                // The download screen's own painted background — same gradient,
+                // same warmth pooling under the hero, same vignette and dust —
+                // so the wizard continues the surface instead of replacing it.
+                crate::android::bootstrapper::paint_background(&p, screen, &pal, open_elapsed, anim);
+                // The bloom ring: one warm pulse rolling out from the centre on
+                // the way in. Together with the boot screen lifting off in
+                // `show_leave`, the hand-off reads as RForge starting — not a
+                // cross-fade.
+                if anim && open_elapsed < 0.95 {
+                    let bt = motion::ease_out((open_elapsed / 0.95).clamp(0.0, 1.0));
+                    let max_r = screen.width().hypot(screen.height()) * 0.55;
+                    let alpha = (1.0 - bt) * (1.0 - bt) * 0.52;
+                    if alpha > 0.02 {
+                        p.add(egui::Shape::Circle(egui::epaint::CircleShape::stroke(
+                            screen.center(),
+                            (bt * max_r).max(1.0),
+                            Stroke::new(3.0 + 17.0 * (1.0 - bt), motion::fade(pal.accent_hero, alpha)),
+                        )));
+                    }
+                }
 
                 let wide = screen.width() >= WIDE;
                 let pad = if screen.width() < 480.0 { 16.0 } else { 28.0 };
@@ -275,7 +419,7 @@ impl Welcome {
                     let body_h = (ui.available_height() - footer_h).max(0.0);
                     let body = Rect::from_min_size(ui.cursor().min, Vec2::new(inner.width(), body_h));
 
-                    let (rail_r, page_r) = if wide {
+                    let (rail_r, right) = if wide {
                         let rw = 208.0;
                         (
                             Rect::from_min_size(body.min, Vec2::new(rw, body.height())),
@@ -296,14 +440,50 @@ impl Welcome {
                         step_rail(&mut rail_ui, self.page, self.progress, &pal);
                     }
 
-                    // The step itself, cross-faded and slid a little so moving
-                    // between steps reads as one surface changing.
-                    let slide = (1.0 - page_t) * 22.0 * self.dir;
-                    let shifted = page_r.translate(Vec2::new(slide, 0.0));
+                    // Ruppy presents the step: a guide band across the top of
+                    // the content with a speech bubble. The art pops with a
+                    // spring on every step turn, the text types itself in.
+                    let page_elapsed = self.page_at.elapsed().as_secs_f32();
+                    let guide_h = (right.height() * 0.34).clamp(76.0, 148.0);
+                    let guide_r = Rect::from_min_size(right.min, Vec2::new(right.width(), guide_h));
+                    let content_r = Rect::from_min_max(
+                        Pos2::new(right.min.x, guide_r.max.y + 2.0),
+                        right.max,
+                    );
+                    {
+                        let g_p = ui.painter().clone();
+                        let (line, img) = match self.page {
+                            0 => (t("Hi! I'm Ruppy. Pick the look of RForge."), R_WELCOME),
+                            1 => (t("Slide it — the mock shows exactly what changes."), R_CONFIGURATION),
+                            2 => (t("This is how your finger steers the pointer."), R_NAVIGATION),
+                            _ => {
+                                if account.signed_in {
+                                    (t("Verified! Everything is ready to go."), R_VERIFICATION)
+                                } else {
+                                    (t("Sign in to Roblox, or keep building offline."), R_READY)
+                                }
+                            }
+                        };
+                        paint_guide(
+                            &g_p,
+                            guide_r,
+                            &pal,
+                            &ruppy[img],
+                            &line,
+                            page_elapsed,
+                            anim,
+                        );
+                    }
+
+                    // The step itself, slid in with a little extra travel, so
+                    // moving between steps reads as a surface being thrown
+                    // across, not a swap.
+                    let slide = (1.0 - motion::ease_out(page_t)) * 46.0 * self.dir;
+                    let shifted = content_r.translate(Vec2::new(slide, 0.0));
                     let mut page_ui = ui.new_child(
                         egui::UiBuilder::new().max_rect(shifted).layout(egui::Layout::top_down(egui::Align::Min)),
                     );
-                    page_ui.set_clip_rect(page_r);
+                    page_ui.set_clip_rect(content_r);
                     page_ui.multiply_opacity(0.15 + 0.85 * page_t);
                     page_ui.spacing_mut().item_spacing.y = 8.0;
 
@@ -332,13 +512,23 @@ impl Welcome {
                         Footer::None => {}
                         Footer::Back => self.go(self.page.saturating_sub(1)),
                         Footer::Next => {
-                            if self.page + 1 >= STEPS {
-                                action = self.finish();
-                            } else {
-                                self.go(self.page + 1);
-                            }
+                            self.burst_at = Some(Instant::now());
+                            self.go(self.page + 1);
                         }
-                        Footer::Finish => action = self.finish(),
+                        Footer::Finish => self.begin_launch(),
+                    }
+                    // Sparks off the button that was just pressed.
+                    if let Some(at) = self.burst_at {
+                        let age = at.elapsed().as_secs_f32();
+                        if age < 0.6 {
+                            let bw = if footer.width() < 420.0 { 150.0 } else { 190.0 };
+                            paint_burst(
+                                ui.painter(),
+                                Pos2::new(inner.max.x - bw * 0.5 - 4.0, footer.center().y),
+                                age,
+                                &pal,
+                            );
+                        }
                     }
                 });
             });
@@ -348,28 +538,25 @@ impl Welcome {
 
     // ------------------------------------------------------------------ chrome
 
-    /// Wordmark, step counter and the escape hatch. True when Skip was pressed.
+    /// Ruppy's face, the wordmark and the escape hatch. True when Skip was pressed.
     fn header(&mut self, ui: &mut egui::Ui, w: f32, pal: &ThemePalette) -> bool {
         let mut skip = false;
-        // The description wraps inside the space the escape hatch leaves, so a
-        // long translation cannot push "Skip setup" off the screen.
-        let text_w = (w - 30.0 - 120.0 - 30.0).max(90.0);
+        // The mark pops in with the rest of the entrance and then rests.
+        let pop = motion::spring(motion::progress(self.opened_at.elapsed().as_secs_f32(), 0.62));
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 10.0;
-            crate::icons::monogram(ui, 30.0);
-                ui.vertical(|ui| {
-                ui.set_max_width(text_w);
-                ui.spacing_mut().item_spacing.y = 0.0;
-                ui.label(RichText::new(t("Set up RForge")).font(crate::display::semibold(16.5)).color(pal.text));
-                ui.add(
-                    egui::Label::new(
-                        RichText::new(t("Four quick choices. You can change all of them later."))
-                            .size(11.5)
-                            .color(pal.text_dim),
-                    )
-                    .wrap(),
-                );
-            });
+            let size = 26.0 + 8.0 * pop;
+            let (r, _) = ui.allocate_exact_size(Vec2::splat(size.max(1.0)), Sense::hover());
+            let tex = self.ruppy_textures(ui.ctx())[R_READY].clone();
+            paint_ruppy(
+                ui.painter(),
+                &tex,
+                r.center(),
+                Vec2::splat(size.max(1.0)),
+                1.0,
+                1.0,
+            );
+            ui.label(RichText::new(t("Set up RForge")).font(crate::display::semibold(17.0)).color(pal.text));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ghost_button(ui, &t("Skip setup"), pal) {
                     skip = true;
@@ -421,12 +608,6 @@ impl Welcome {
                 if hero_button(ui, &label, bw, pal) {
                     out = if last { Footer::Finish } else { Footer::Next };
                 }
-                if !last && w >= 420.0 {
-                    ui.add_space(4.0);
-                    ui.label(
-                        RichText::new(step_hint(self.page)).size(11.5).color(pal.text_dim),
-                    );
-                }
             });
         });
         out
@@ -435,13 +616,6 @@ impl Welcome {
     // ------------------------------------------------------------------ step 1
 
     fn page_theme(&mut self, ui: &mut egui::Ui, pal: &ThemePalette) {
-        step_title(ui, &t("Make it yours"), pal);
-        step_sub(
-            ui,
-            &t("Pick the look of the whole app. Everything changes as you choose, including this screen."),
-            pal,
-        );
-        ui.add_space(14.0);
         let choices = theme_choices();
         let avail = ui.available_width();
         let cols = if avail >= 520.0 { 2 } else { 1 };
@@ -470,13 +644,7 @@ impl Welcome {
     // ------------------------------------------------------------------ step 2
 
     fn page_scale(&mut self, ui: &mut egui::Ui, pal: &ThemePalette) {
-        step_title(ui, &t("Comfortable on your screen"), pal);
-        step_sub(
-            ui,
-            &t("Make the interface larger to tap easily, or smaller to fit more on screen."),
-            pal,
-        );
-        ui.add_space(14.0);
+        ui.add_space(4.0);
 
         let avail = ui.available_width();
         let wide = avail >= 560.0;
@@ -543,13 +711,7 @@ impl Welcome {
     // ------------------------------------------------------------------ step 3
 
     fn page_pointer(&mut self, ui: &mut egui::Ui, pal: &ThemePalette) {
-        step_title(ui, &t("How you point and click"), pal);
-        step_sub(
-            ui,
-            &t("On a touchscreen, an on-screen pointer turns taps into precise mouse clicks."),
-            pal,
-        );
-        ui.add_space(12.0);
+        ui.add_space(4.0);
 
         let on = rs::virtual_mouse_enabled();
         let avail = ui.available_width();
@@ -615,12 +777,6 @@ impl Welcome {
     fn page_account(&mut self, ui: &mut egui::Ui, pal: &ThemePalette, account: AccountStatus) -> WelcomeAction {
         let mut action = WelcomeAction::None;
         if account.signed_in {
-            step_title(ui, &t("You're signed in"), pal);
-            step_sub(
-                ui,
-                &t("Your experiences, Team Create and publishing are ready. That's everything set up."),
-                pal,
-            );
             ui.add_space(16.0);
             let avail = ui.available_width();
             let (r, _) = ui.allocate_exact_size(Vec2::new(avail, 96.0), Sense::hover());
@@ -647,12 +803,6 @@ impl Welcome {
             return action;
         }
 
-        step_title(ui, &t("Sign in, or work offline"), pal);
-        step_sub(
-            ui,
-            &t("RForge works without an account. Signing in adds anything that lives on Roblox."),
-            pal,
-        );
         ui.add_space(14.0);
 
         let avail = ui.available_width();
@@ -708,7 +858,7 @@ impl Welcome {
                 }
                 ui.add_space(8.0);
                 if ghost_button(ui, &t("Continue without signing in"), pal) {
-                    action = self.finish();
+                    self.begin_launch();
                 }
                 ui.add_space(8.0);
                 note(
@@ -721,6 +871,8 @@ impl Welcome {
     }
 }
 
+// --------------------------------------------------------------------- text
+
 enum Footer {
     None,
     Back,
@@ -728,32 +880,148 @@ enum Footer {
     Finish,
 }
 
-fn step_hint(page: usize) -> String {
-    match page {
-        0 => t("You can import more themes later.").into_owned(),
-        1 => t("Settings → Interface has the fine controls.").into_owned(),
-        _ => t("Settings → Input has every gesture.").into_owned(),
-    }
-}
-
-// --------------------------------------------------------------------- text
-
-fn step_title(ui: &mut egui::Ui, text: &str, pal: &ThemePalette) {
-    ui.label(RichText::new(text).font(crate::display::extrabold(23.0)).color(pal.text));
-}
-
-fn step_sub(ui: &mut egui::Ui, text: &str, pal: &ThemePalette) {
-    ui.add(
-        egui::Label::new(RichText::new(text).font(crate::display::regular(13.0)).color(pal.text_muted))
-            .wrap(),
-    );
-}
-
 fn note(ui: &mut egui::Ui, text: &str, pal: &ThemePalette) {
     ui.add(
         egui::Label::new(RichText::new(text).size(11.5).color(pal.text_dim))
             .wrap(),
     );
+}
+
+// ----------------------------------------------------------------- Ruppy art
+
+/// Draws one illustration, contain-fit inside `box_size`, centred on `center`,
+/// scaled by `scale`, at `alpha`. Never exceeds the box, keeps the aspect.
+fn paint_ruppy(
+    p: &egui::Painter,
+    tex: &egui::TextureHandle,
+    center: Pos2,
+    box_size: Vec2,
+    scale: f32,
+    alpha: f32,
+) {
+    if alpha <= 0.01 {
+        return;
+    }
+    let size = tex.size_vec2();
+    let aspect = (size.x / size.y.max(1.0)).max(0.05);
+    let mut w = box_size.x;
+    let mut h = w / aspect;
+    if h > box_size.y {
+        h = box_size.y;
+        w = h * aspect;
+    }
+    w *= scale.max(0.05);
+    h *= scale.max(0.05);
+    let r = Rect::from_center_size(center, Vec2::new(w, h));
+    p.image(
+        tex.id(),
+        r,
+        Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+        motion::fade(egui::Color32::WHITE, alpha),
+    );
+}
+
+/// The guide band that opens every step: Ruppy on the left, springing in with
+/// a hop, and a speech bubble on the right whose text types itself in. This is
+/// the "Ruppy is guiding you" the illustrations are for.
+#[allow(clippy::too_many_arguments)]
+fn paint_guide(
+    p: &egui::Painter,
+    band: Rect,
+    pal: &ThemePalette,
+    tex: &egui::TextureHandle,
+    line: &str,
+    page_elapsed: f32,
+    anim: bool,
+) {
+    // Ruppy: spring pop + rise from below on every step turn.
+    let t = if anim { (page_elapsed / 0.55).clamp(0.0, 1.0) } else { 1.0 };
+    let spring = motion::spring(t);
+    let scale = 0.52 + 0.48 * spring;
+    let rise = (1.0 - motion::ease_out(t)) * 30.0;
+    let img_box = band.height();
+    let img_center = Pos2::new(band.min.x + img_box * 0.5, band.center().y + rise);
+
+    // Bubble: appears a beat later, holds the line, types it in.
+    let b_t = if anim { ((page_elapsed - 0.08) / 0.48).clamp(0.0, 1.0) } else { 1.0 };
+    let b_a = motion::ease_out(b_t);
+    let tail = 13.0;
+    let gap = 6.0;
+    let bubble = Rect::from_min_max(
+        Pos2::new(band.min.x + img_box + tail + gap, band.min.y + 3.0),
+        Pos2::new(band.max.x, band.max.y - 3.0),
+    );
+    if b_a > 0.01 && bubble.width() > 40.0 {
+        let cy = bubble.center().y;
+        // Tail first, then the plate over its seam.
+        p.add(egui::Shape::convex_polygon(
+            vec![
+                Pos2::new(bubble.min.x - 0.5, cy - 8.0),
+                Pos2::new(bubble.min.x - 0.5, cy + 8.0),
+                Pos2::new(bubble.min.x - tail, cy),
+            ],
+            motion::fade(pal.card, b_a),
+            egui::Stroke::NONE,
+        ));
+        p.rect_filled(bubble, CornerRadius::same(12), motion::fade(pal.card, b_a));
+        p.rect_stroke(
+            bubble,
+            CornerRadius::same(12),
+            Stroke::new(1.0, motion::fade(pal.border, b_a)),
+            egui::StrokeKind::Inside,
+        );
+        // Typewriter reveal, deterministic from the step clock.
+        let total = line.chars().count();
+        let shown = if anim { ((page_elapsed.max(0.0) * 40.0) as usize).min(total) } else { total };
+        let visible: String = line.chars().take(shown).collect();
+        let font = FontId::proportional(13.5);
+        let text_color = motion::fade(pal.text, b_a);
+        let galley = p.layout(visible, font, text_color, (bubble.width() - 22.0).max(20.0));
+        p.galley(
+            Pos2::new(bubble.min.x + 11.0, bubble.center().y - galley.size().y * 0.5),
+            galley,
+            text_color,
+        );
+        // A caret while the sentence is still arriving.
+        if anim && shown < total {
+            let caret_a = ((page_elapsed * 3.2).sin() * 0.5 + 0.5) * 0.8 + 0.2;
+            p.rect_filled(
+                Rect::from_min_size(
+                    Pos2::new(bubble.min.x + 11.0, bubble.max.y - 9.0),
+                    Vec2::new(14.0, 2.0),
+                ),
+                CornerRadius::same(1),
+                motion::fade(pal.accent_hero, caret_a * b_a),
+            );
+        }
+    }
+
+    // Ruppy last so the art sits on top of the burst and tail.
+    paint_ruppy(p, tex, img_center, Vec2::splat(img_box), scale, (t / 0.30).clamp(0.0, 1.0));
+}
+
+/// The spark-burst off the Next/Finish button: twelve-odd particles on the
+/// golden-angle spiral, travelling out fast, easing out, dying young.
+fn paint_burst(p: &egui::Painter, center: Pos2, age: f32, pal: &ThemePalette) {
+    let t = (age / 0.55).clamp(0.0, 1.0);
+    let eased = motion::ease_out(t);
+    for i in 0..13u32 {
+        let golden = i as f32 * 2.39996 + 0.35;
+        let speed = 30.0 + ((i * 37 % 29) as f32);
+        let dist = speed * eased;
+        let a = (1.0 - t) * (1.0 - t) * 0.9;
+        if a <= 0.02 {
+            continue;
+        }
+        let dir = Vec2::new(golden.cos(), golden.sin());
+        let r = (2.5 - 1.7 * t).max(0.6);
+        let color = match i % 3 {
+            0 => pal.text,
+            1 => pal.accent_hero,
+            _ => pal.accent_soft,
+        };
+        p.circle_filled(center + dir * dist, r, motion::fade(color, a));
+    }
 }
 
 // --------------------------------------------------------------------- rail
@@ -1283,6 +1551,23 @@ mod tests {
     fn hidden_wizard_never_shows() {
         let w = Welcome::hidden();
         assert!(!w.is_active());
+    }
+
+    #[test]
+    fn embedded_ruppy_illustrations_decode() {
+        // The wizard paints these with no network and no fallback: a bad or
+        // missing asset would panic on the first frame of first-launch.
+        for bytes in [
+            &include_bytes!("../assets/ruppy/ruppy_welcome.png")[..],
+            &include_bytes!("../assets/ruppy/ruppy_configuration.png")[..],
+            &include_bytes!("../assets/ruppy/ruppy_verification.png")[..],
+            &include_bytes!("../assets/ruppy/ruppy_ready.png")[..],
+            &include_bytes!("../assets/ruppy/ruppy_navigation.png")[..],
+            &include_bytes!("../assets/ruppy/ruppy_launch.png")[..],
+        ] {
+            let img = image::load_from_memory(bytes).expect("embedded Ruppy illustration must decode");
+            assert!(img.width() > 64 && img.height() > 64);
+        }
     }
 
     #[test]

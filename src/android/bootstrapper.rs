@@ -21,9 +21,9 @@ use crate::update::{UpdateStageKind, Updater};
 const UPDATE_CHECK_SOFT_TIMEOUT: Duration = Duration::from_secs(5);
 const API_LOAD_SOFT_TIMEOUT: Duration = Duration::from_secs(4);
 const DONE_SETTLE_DELAY: Duration = Duration::from_millis(180);
-/// How long the finished loading screen keeps drawing, fading out over the
-/// wizard, so the hand-off is a cross-fade rather than a hard cut.
-const LEAVE: f32 = 0.38;
+/// How long the finished loading screen keeps drawing while it lifts off over
+/// the wizard — the hand-off is a rise-and-bloom, not a plain dissolve.
+const LEAVE: f32 = 0.62;
 
 /// How fast the meter chases the real progress. Fast enough to feel live, slow
 /// enough that a burst of packages reads as one smooth sweep instead of a jump.
@@ -117,12 +117,14 @@ impl Bootstrapper {
         self.leave.is_some()
     }
 
-    /// Cross-fade the last loading frame out over the next screen. A no-op unless
-    /// a hand-off is in progress. The shapes are painted on a layer above the
-    /// wizard with a falling opacity, so the loading screen dissolves into it
-    /// rather than cutting. Call once per frame after the next screen has drawn.
+    /// Lift the last loading frame off over the next screen — the download
+    /// screen rises away like a lid while a warm ring blooms out from the
+    /// centre, so the download screen dissolving into the wizard reads as
+    /// "RForge is starting", not a cut or a plain fade. A no-op unless a
+    /// hand-off is in progress. The shapes are painted on a layer above the
+    /// wizard. Call once per frame after the next screen has drawn.
     pub fn show_leave(&mut self, ctx: &egui::Context) {
-        // Take the cross-fade out so the shapes are owned while we paint them;
+        // Take the hand-off out so the shapes are owned while we paint them;
         // put it back if it is still running. This keeps the borrow checker happy
         // (no assignment to `self.leave` while its contents are borrowed).
         let Some((at, shapes)) = self.leave.take() else { return };
@@ -131,14 +133,37 @@ impl Bootstrapper {
         if elapsed >= dur {
             return;
         }
-        let a = 1.0 - crate::motion::progress(elapsed, dur.max(0.001));
+        let t = (elapsed / dur.max(0.001)).clamp(0.0, 1.0);
+        let screen = ctx.viewport_rect();
+        // The screen rises away and eases back: slow start, firm exit.
+        let smooth = t * t * (3.0 - 2.0 * t);
+        let rise = -0.115 * screen.height() * smooth;
+        // Opacity falls late, so the lift reads before the screen departs.
+        let a = (1.0 - t).powf(1.45);
         // Collect first, then paint: `ctx.graphics_mut` takes the context lock,
         // so nothing inside it may call back into the context.
-        let mut paint: Vec<(egui::Rect, egui::epaint::Shape)> = Vec::with_capacity(shapes.len());
+        let mut paint: Vec<(egui::Rect, egui::epaint::Shape)> = Vec::with_capacity(shapes.len() + 2);
         for cs in &shapes {
             let mut shape = cs.shape.clone();
+            shape.translate(egui::vec2(0.0, rise));
             crate::exit_fx::fade_shape(&mut shape, a);
-            paint.push((cs.clip_rect, shape));
+            let clip = cs.clip_rect.translate(egui::vec2(0.0, rise));
+            paint.push((clip, shape));
+        }
+        // The bloom ring: a warm accent stroke that races out from the middle
+        // of the screen and thins as it goes. It sells the reveal that the
+        // wizard underneath is opening, not merely fading in.
+        let pal = crate::studio_ui::theme::current();
+        let ring_t = crate::motion::ease_out(t);
+        let max_r = screen.width().hypot(screen.height()) * 0.58;
+        let ring_a = (1.0 - t) * (1.0 - t) * 0.62;
+        if ring_a > 0.02 {
+            let ring = egui::Shape::Circle(egui::epaint::CircleShape::stroke(
+                screen.center(),
+                (ring_t * max_r).max(1.0),
+                egui::Stroke::new((26.0 * (1.0 - t) + 4.0).max(1.0), crate::motion::fade(pal.accent_hero, ring_a)),
+            ));
+            paint.push((screen, ring));
         }
         let ghost = egui::LayerId::new(egui::Order::Tooltip, egui::Id::new("rforge_boot_leave"));
         ctx.graphics_mut(|g| {
@@ -806,7 +831,10 @@ fn blink_at(t: f32) -> f32 {
 
 /// The workshop at rest: a deep falling gradient, a vignette that closes the
 /// corners, and slow dust motes drifting up through the light.
-fn paint_background(p: &egui::Painter, screen: Rect, pal: &crate::studio_ui::theme::ThemePalette, elapsed: f32, anim: bool) {
+/// The boot screen's painted background (canvas falloff, warmth pooling low,
+/// vignette, rising dust motes). Shared with the first-launch wizard so the
+/// download screen and the onboarding that follows it read as one surface.
+pub(crate) fn paint_background(p: &egui::Painter, screen: Rect, pal: &crate::studio_ui::theme::ThemePalette, elapsed: f32, anim: bool) {
     let canvas = pal.canvas;
     let floor = crate::motion::mix(canvas, Color32::BLACK, if pal.is_light { 0.04 } else { 0.40 });
     let crown = crate::motion::mix(canvas, Color32::BLACK, if pal.is_light { 0.02 } else { 0.24 });

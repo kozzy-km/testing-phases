@@ -129,9 +129,6 @@ pub fn should_show_post_update_changelog(
 /// data from a previous installation (distinguishing an upgrade from `r4` vs. a
 /// brand-new fresh install).
 pub fn has_existing_user_data() -> bool {
-    if rustudio_core::rustudio_settings::discord_prompt_seen() {
-        return true;
-    }
     let cfg_dir = rustudio_core::paths::config().join("rustudio");
     cfg_dir.join("rustudio-settings.json").is_file()
         || cfg_dir.join("recent.txt").is_file()
@@ -1080,7 +1077,7 @@ mod tests {
                 "draft": false,
                 "published_at": "2026-12-02T10:00:00Z",
                 "html_url": "https://github.com/kozzy-km/testing-phases/releases/tag/v1.0.9r5",
-                "body": "## Highlights\n- Fixed **Discord RPC** with `notify_app_resumed()`"
+                "body": "## Highlights\n- Fixed **place loading** with `notify_app_resumed()`"
             },
             {
                 "tag_name": "v1.0.9r4",

@@ -33,9 +33,7 @@ the localization system, and any other changes) are likewise governed by
   contributors. Modifications are GPL-3.0-or-later.
 
 Vendored crates in `vendor/` retain their own licenses (see each crate and
-[CREDITS.md](CREDITS.md)). The optional Discord Social SDK, when fetched at
-build time, is under its own proprietary terms and is covered by the GPLv3
-Section 7 linking exception noted in the upstream README.
+[CREDITS.md](CREDITS.md)).
 
 ## Vendored components
 

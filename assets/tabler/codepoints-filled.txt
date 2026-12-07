@@ -163,7 +163,6 @@ box-multiple 1001f
 brand-angular 10095
 brand-apple fd74
 brand-bitbucket 100cb
-brand-discord f7e4
 brand-dribbble f7e5
 brand-facebook f7e6
 brand-github f7e7

@@ -335,16 +335,6 @@ def register(add):
         "バックグラウンド自動保存スナップショットの間隔（秒）（3–300秒、デフォルト5秒）。",
         "백그라운드 자동 저장 스냅샷 사이의 초(3–300초, 기본 5초).",
         "后台自动保存快照之间的秒数（3–300秒，默认5秒）。")
-    add("Show your active Rustudio project on Discord (RustudioAndroid - Place Name).",
-        "Muestra tu proyecto activo de Rustudio en Discord (RustudioAndroid - Nombre del lugar).",
-        "Mostra seu projeto ativo do Rustudio no Discord (RustudioAndroid - Nome do lugar).",
-        "Affiche votre projet Rustudio actif sur Discord (RustudioAndroid - Nom du lieu).",
-        "Zeigt Ihr aktives Rustudio-Projekt auf Discord an (RustudioAndroid - Ortsname).",
-        "Mostra il tuo progetto Rustudio attivo su Discord (RustudioAndroid - Nome del luogo).",
-        "Показывает ваш активный проект Rustudio в Discord (RustudioAndroid — название места).",
-        "アクティブな Rustudio プロジェクトを Discord に表示します（RustudioAndroid - プレイス名）。",
-        "활성 Rustudio 프로젝트를 Discord에 표시합니다(RustudioAndroid - 플레이스 이름).",
-        "在 Discord 上显示你当前的 Rustudio 项目（RustudioAndroid - 场景名称）。")
     add("Shows a compact FPS, frame-time, 3D resolution scale, GPU info, and memory HUD in the top-left of the viewport.",
         "Muestra un HUD compacto de FPS, tiempo de fotograma, escala de resolución 3D, información de la GPU y memoria en la esquina superior izquierda del viewport.",
         "Mostra um HUD compacto de FPS, tempo de quadro, escala de resolução 3D, informações da GPU e memória no canto superior esquerdo da viewport.",

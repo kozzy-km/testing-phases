@@ -25,11 +25,7 @@ import android.content.pm.PackageInstaller;
 import android.content.pm.PackageManager;
 import android.content.res.Configuration;
 import android.database.Cursor;
-import android.net.ConnectivityManager;
-import android.net.Network;
-import android.net.NetworkCapabilities;
 import android.net.Uri;
-import android.os.SystemClock;
 import android.provider.OpenableColumns;
 import android.provider.Settings;
 import android.webkit.MimeTypeMap;
@@ -103,12 +99,6 @@ public class RustudioActivity extends NativeActivity {
     private float lastUncapturedMouseY = Float.NaN;
     private float lastTouchpadX = Float.NaN;
     private float lastTouchpadY = Float.NaN;
-    private ConnectivityManager discordConnectivityManager = null;
-    private ConnectivityManager.NetworkCallback discordNetworkCallback = null;
-    private volatile boolean discordHadInitialNetwork = false;
-    private volatile int discordLastTransportMask = -1;
-    private volatile long discordLastNetworkNotifyMs = 0L;
-    private volatile boolean discordServiceRunning = false;
 
     static {
         // Register librustudio_android.so with this ClassLoader so ART resolves
@@ -131,7 +121,6 @@ public class RustudioActivity extends NativeActivity {
     static native void nativeOnTrimMemory(int level);
     static native void nativeOnSafDocumentCreated(String uri);
     static native void nativeOnSafDocumentOpened(String uri);
-    static native void nativeOnNetworkChanged();
 
     private void applyDarkFullscreenWindow() {
         Window w = getWindow();
@@ -720,130 +709,6 @@ public class RustudioActivity extends NativeActivity {
         captureView.setClickable(false);
         addContentView(captureView, new FrameLayout.LayoutParams(1, 1));
         installCapturedPointerListenerIfNeeded(captureView);
-        initDiscordSocialSdk();
-        registerDiscordNetworkCallback();
-    }
-
-    private void initDiscordSocialSdk() {
-        try {
-            Class<?> initClass = Class.forName("com.discord.socialsdk.DiscordSocialSdkInit");
-            java.lang.reflect.Method setActivity = initClass.getMethod("setEngineActivity", android.app.Activity.class);
-            setActivity.invoke(null, this);
-        } catch (Throwable t) {
-            android.util.Log.w("RustudioDiscord", "DiscordSocialSdkInit failed", t);
-        }
-    }
-
-    /**
-     * Called from Rust JNI (src/discord_rpc.rs) when Discord Rich Presence becomes
-     * active or is disabled/disconnected, so the lightweight foreground keepalive
-     * service runs only while needed.
-     */
-    public void setDiscordPresenceServiceActive(final boolean active) {
-        if (discordServiceRunning == active) {
-            return;
-        }
-        discordServiceRunning = active;
-        try {
-            Intent intent = new Intent(this, DiscordPresenceService.class);
-            if (active) {
-                intent.setAction(DiscordPresenceService.ACTION_START);
-                if (Build.VERSION.SDK_INT >= 26) {
-                    startForegroundService(intent);
-                } else {
-                    startService(intent);
-                }
-            } else {
-                intent.setAction(DiscordPresenceService.ACTION_STOP);
-                stopService(intent);
-            }
-        } catch (Throwable t) {
-            discordServiceRunning = false;
-            android.util.Log.w("RustudioDiscord", "Failed to update DiscordPresenceService (active=" + active + ")", t);
-        }
-    }
-
-    private static int discordTransportMask(NetworkCapabilities caps) {
-        if (caps == null) {
-            return 0;
-        }
-        int mask = 0;
-        if (caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) {
-            mask |= 1;
-        }
-        if (caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)) {
-            mask |= 2;
-        }
-        if (caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)) {
-            mask |= 4;
-        }
-        return mask;
-    }
-
-    private void notifyDiscordNetworkChanged() {
-        long now = SystemClock.elapsedRealtime();
-        if (now - discordLastNetworkNotifyMs < 350L) {
-            return;
-        }
-        discordLastNetworkNotifyMs = now;
-        try {
-            nativeOnNetworkChanged();
-        } catch (Throwable ignored) {
-        }
-    }
-
-    private void registerDiscordNetworkCallback() {
-        if (discordNetworkCallback != null) {
-            return;
-        }
-        try {
-            discordConnectivityManager =
-                    (ConnectivityManager) getSystemService(Context.CONNECTIVITY_SERVICE);
-            if (discordConnectivityManager == null) {
-                return;
-            }
-            discordHadInitialNetwork = false;
-            discordLastTransportMask = -1;
-            discordNetworkCallback = new ConnectivityManager.NetworkCallback() {
-                @Override
-                public void onAvailable(Network network) {
-                    if (!discordHadInitialNetwork) {
-                        discordHadInitialNetwork = true;
-                        return;
-                    }
-                    notifyDiscordNetworkChanged();
-                }
-
-                @Override
-                public void onLost(Network network) {
-                    notifyDiscordNetworkChanged();
-                }
-
-                @Override
-                public void onCapabilitiesChanged(Network network, NetworkCapabilities caps) {
-                    int mask = discordTransportMask(caps);
-                    int prev = discordLastTransportMask;
-                    discordLastTransportMask = mask;
-                    if (prev != -1 && prev != mask) {
-                        notifyDiscordNetworkChanged();
-                    }
-                }
-            };
-            discordConnectivityManager.registerDefaultNetworkCallback(discordNetworkCallback);
-        } catch (Throwable t) {
-            android.util.Log.w("RustudioDiscord", "Failed to register NetworkCallback", t);
-            discordNetworkCallback = null;
-        }
-    }
-
-    private void unregisterDiscordNetworkCallback() {
-        if (discordConnectivityManager != null && discordNetworkCallback != null) {
-            try {
-                discordConnectivityManager.unregisterNetworkCallback(discordNetworkCallback);
-            } catch (Throwable ignored) {
-            }
-        }
-        discordNetworkCallback = null;
     }
 
     private boolean hasAnyPhysicalHardwareMouse() {
@@ -1289,10 +1154,6 @@ public class RustudioActivity extends NativeActivity {
             }
             installReceiver = null;
         }
-        unregisterDiscordNetworkCallback();
-        if (isFinishing()) {
-            setDiscordPresenceServiceActive(false);
-        }
         super.onDestroy();
     }
 
@@ -1436,7 +1297,6 @@ public class RustudioActivity extends NativeActivity {
      * running C/C++ atexit destructors while background threads are still alive.
      */
     public void exitApp() {
-        setDiscordPresenceServiceActive(false);
         try {
             if (Build.VERSION.SDK_INT >= 21) {
                 finishAndRemoveTask();

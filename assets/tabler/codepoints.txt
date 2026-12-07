@@ -736,7 +736,6 @@ brand-denodo f610
 brand-deviantart ecfb
 brand-digg fa73
 brand-dingtalk f5ea
-brand-discord ece3
 brand-disney f20a
 brand-disqus edc9
 brand-django f349

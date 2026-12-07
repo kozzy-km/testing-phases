@@ -134,7 +134,6 @@ These are downloaded or fetched at build time, not compiled from our source, so 
 
 | Blob | Where | ABIs available today | In the shipped APK? |
 |---|---|---|---|
-| Discord Social SDK | CI, private mirror repo | `arm64-v8a`, `x86_64` | **Yes** |
 | Turnip (custom Adreno Vulkan driver) | `tools/android/fetch-turnip.sh` | `arm64-v8a` only (`dest=.../libs/arm64-v8a`) | No |
 | libadrenotools | same script | `libadrenotools-arm64-v8a.zip` | No |
 | panvk / Mali shim | same script | arm64 | No |
@@ -144,11 +143,6 @@ These are downloaded or fetched at build time, not compiled from our source, so 
 
 What this means for a 32-bit build, in order of how much it actually matters:
 
-- **Discord Rich Presence is the real gap.** It is bundled into the release APK,
-  and the vendor ships no `armeabi-v7a` `.so`. A 32-bit build would have to ship
-  without it. The code already treats the SDK as optional (presence gates plus a
-  guarded class lookup on the Java side), so it should degrade cleanly, but that
-  needs verifying rather than assuming.
 - **Turnip / adrenotools / panvk are not a release blocker.** Worth being precise
   here: `fetch-turnip.sh` is a local developer tool, CI never runs it, and the
   universal-APK verifier actively *rejects* any `turnip` / `freedreno` / `panvk` /
@@ -205,7 +199,6 @@ Things that would still need touching:
 
 - The APK verifier step asserts `arm64-v8a` is the *only* ABI present; it would
   need to accept/require the new ABI.
-- The Discord bundling loop is now `("arm64-v8a",)`.
 - Page alignment: the 16 KB alignment requirement is a 64-bit concern; 32-bit libs
   stay at 4 KB. The zipalign/apksigner step would need per-ABI handling.
 - APK size grows by roughly one more copy of `librustudio_android.so`.
@@ -240,12 +233,12 @@ fundamental one.
 | Option | What it costs | What you get |
 |---|---|---|
 | **A. Do nothing** | 0 | Keeps the single arm64 APK. 32-bit devices stay unsupported. |
-| **B. Separate 32-bit APK** | Medium. One extra CI job, direct cargo build, own memory budget, no Discord. | 64-bit APK unchanged and lean; older devices get a clearly-labelled build. |
+| **B. Separate 32-bit APK** | Medium. One extra CI job, direct cargo build, own memory budget. | 64-bit APK unchanged and lean; older devices get a clearly-labelled build. |
 | **C. Add the ABI to the release APK** | Medium-high. Same work as B, plus a bigger download for every phone, more per-ABI packaging care, and relaxing the single-ABI assertion. | One file that installs anywhere — and a name that has to be honest about it this time. |
 
 My recommendation, if we decide to do this: **option B**, a separate
 `rforge-v<version>-armeabi-v7a-release.apk`, built by bypassing `xbuild` for that
-ABI, with Discord disabled and a reduced graphics/memory preset. It
+ABI, with a reduced graphics/memory preset. It
 keeps the main APK untouched and makes the tradeoffs explicit instead of silently
 degrading the 64-bit experience.
 

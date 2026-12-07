@@ -93,6 +93,13 @@ struct Fx {
     /// The scroll viewport's rect, set by the body before the cards lay out.
     /// The edge fade and the depth scaling measure against it.
     edge_viewport: Option<Rect>,
+    /// When the floating "pick up where you left off" banner first drew,
+    /// for its spring drop-in. Reset by `end()`.
+    pop_at: Option<Instant>,
+    /// The last search string seen (trimmed, lowercased), and when it
+    /// changed — drives the "breathe" re-flow of the grids.
+    search_key: String,
+    search_at: Option<Instant>,
 }
 
 thread_local! {
@@ -174,6 +181,31 @@ pub fn entrance(ctx: &Context, slot: u32) -> f32 {
     crate::motion::ease_out(t)
 }
 
+/// The banner's drop-in: its own clock (the shared `born` is spent on the
+/// page entrance), spring curve, a short lead. Replays when the page closes
+/// and reopens (`end()` resets it).
+pub fn pop(ctx: &Context) -> f32 {
+    if !crate::motion::enabled() {
+        return 1.0;
+    }
+    FX.with(|f| {
+        let mut f = f.borrow_mut();
+        if f.pop_at.is_none() {
+            f.pop_at = Some(Instant::now());
+        }
+        let Some(at) = f.pop_at else {
+            return 1.0;
+        };
+        let t = ((at.elapsed().as_secs_f32() - 0.28) / 0.34).clamp(0.0, 1.0);
+        if t < 1.0 {
+            ctx.request_repaint();
+        } else {
+            return 1.0;
+        }
+        crate::motion::spring(t)
+    })
+}
+
 /// The traveling accent pill behind the active bottom-bar tab.
 ///
 /// `target` is the active tab's rect this frame. The pill travels to it
@@ -215,33 +247,76 @@ pub fn pill_to_paint() -> Option<Rect> {
     FX.with(|f| f.borrow().pill_draw)
 }
 
-/// Opacity and horizontal offset for the section body, after a section change.
-pub fn section(ctx: &Context, key: &str) -> (f32, f32) {
+/// Horizontal offset for the section body, after a section change.
+///
+/// The cross-fade is gone: on egui an opacity dip punches straight through
+/// to whatever is painted behind, which read on screen as the whole canvas
+/// washing out gray for a beat. A tab switch is now an instant content cut
+/// with a whisper of travel — the bottom bar's pill does the talking.
+/// The page's entrance clock is deliberately NOT reset here, so tapping a
+/// tab no longer replays the whole arrival.
+pub fn section(ctx: &Context, key: &str) -> f32 {
     if !crate::motion::enabled() {
         FX.with(|f| {
             let mut f = f.borrow_mut();
             f.section = key.to_string();
             f.section_at = None;
         });
-        return (1.0, 0.0);
+        return 0.0;
     }
     FX.with(|f| {
         let mut f = f.borrow_mut();
         if f.section != key {
             f.section = key.to_string();
             f.section_at = Some(Instant::now());
-            f.born = Some(Instant::now());
         }
         let Some(at) = f.section_at else {
-            return (1.0, 0.0);
+            return 0.0;
         };
-        let t = crate::motion::progress(at.elapsed().as_secs_f32(), 0.26);
+        let t = crate::motion::progress(at.elapsed().as_secs_f32(), 0.16);
         ctx.request_repaint();
         if t >= 1.0 {
             f.section_at = None;
-            return (1.0, 0.0);
+            return 0.0;
         }
-        (0.15 + 0.85 * t, 16.0 * (1.0 - t))
+        12.0 * (1.0 - t)
+    })
+}
+
+/// Publish the current search query. Called every frame; when the trimmed
+/// query actually changed, the grids get a short "breathe" so results re-flow
+/// instead of snapping from one filter to the next.
+pub fn search_changed(query: &str) {
+    let key = query.trim().to_lowercase();
+    FX.with(|f| {
+        let mut f = f.borrow_mut();
+        if f.search_key == key {
+            return;
+        }
+        f.search_key = key;
+        f.search_at = if crate::motion::enabled() { Some(Instant::now()) } else { None };
+    });
+}
+
+/// A card's "breathe" while the search filter changes: it dips smaller and
+/// dimmer and springs back as the results settle, staggered a hair per slot,
+/// so filtering reads as one fluid re-flow rather than cards vanishing and
+/// re-appearing. 1.0 at rest.
+pub fn search_breathe(ctx: &Context, index: usize) -> f32 {
+    if !crate::motion::enabled() {
+        return 1.0;
+    }
+    FX.with(|f| {
+        let f = f.borrow();
+        let Some(at) = f.search_at else { return 1.0 };
+        let elapsed = at.elapsed().as_secs_f32();
+        if elapsed > 0.5 {
+            return 1.0;
+        }
+        ctx.request_repaint();
+        let lead = (index as f32 * 0.016).min(0.15);
+        let t = ((elapsed - lead) / 0.30).clamp(0.0, 1.0);
+        0.58 + 0.42 * crate::motion::spring(t)
     })
 }
 
@@ -352,9 +427,21 @@ mod tests {
         end();
         let r = Rect::from_min_size(Pos2::new(140.0, 320.0), egui::vec2(40.0, 40.0));
         assert_eq!(bar_pill(&c, Some(r)).unwrap().min.x, 140.0);
-        assert_eq!(section(&c, "home"), (1.0, 0.0));
-        assert_eq!(section(&c, "recent"), (1.0, 0.0));
+        assert_eq!(section(&c, "home"), 0.0);
+        assert_eq!(section(&c, "recent"), 0.0);
         assert_eq!(card(&c, 7), 1.0);
+        assert_eq!(search_breathe(&c, 0), 1.0);
+        end();
+    }
+
+    #[test]
+    fn search_breathe_dips_on_a_query_change() {
+        let _pin = crate::motion::test_support::pin(true);
+        let c = Context::default();
+        end();
+        assert_eq!(search_breathe(&c, 0), 1.0, "no search ever ran");
+        search_changed("base");
+        assert!(search_breathe(&c, 0) < 0.75, "a new query dips the grid");
         end();
     }
 

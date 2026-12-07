@@ -727,7 +727,7 @@ def register(add):
         "첫 실행 시의 환영 창을 다시 엽니다: 테마, 화면 크기, 마우스와 터치패드.",
         "重新打开首次启动的欢迎窗口：主题、屏幕大小、鼠标与触摸板。")
     add("Drag to move", "Arrastra para mover", "Arraste para mover", "Glisser pour déplacer", "Zum Verschieben ziehen", "Trascina per spostare", "Перетащите, чтобы переместить", "ドラッグして移動", "드래그하여 이동", "拖动以移动")
-    # Settings dialog chrome, Themes page and the Discord card.
+    # Settings dialog chrome and the Themes page.
     add("Search settings...", "Buscar ajustes...", "Buscar configurações...", "Rechercher des paramètres...", "Einstellungen suchen...", "Cerca impostazioni...", "Поиск настроек...", "設定を検索...", "설정 검색...", "搜索设置...")
     add("Reset all settings", "Restablecer todos los ajustes", "Redefinir todas as configurações", "Réinitialiser tous les paramètres", "Alle Einstellungen zurücksetzen", "Ripristina tutte le impostazioni", "Сбросить все настройки", "すべての設定をリセット", "모든 설정 초기화", "重置所有设置")
     add("Show all (Luau settings())", "Mostrar todo (Luau settings())", "Mostrar tudo (Luau settings())", "Tout afficher (Luau settings())", "Alle anzeigen (Luau settings())", "Mostra tutto (Luau settings())", "Показать всё (Luau settings())", "すべて表示 (Luau settings())", "모두 표시 (Luau settings())", "显示全部 (Luau settings())")
@@ -774,9 +774,7 @@ def register(add):
     add("Connected as @{user}", "Conectado como @{user}", "Conectado como @{user}", "Connecté en tant que @{user}", "Verbunden als @{user}", "Connesso come @{user}", "Подключено как @{user}", "@{user} として接続中", "@{user}(으)로 연결됨", "已连接为 @{user}")
     add("Connecting...", "Conectando...", "Conectando...", "Connexion...", "Verbinden...", "Connessione...", "Подключение...", "接続中...", "연결 중...", "连接中...")
     add("Not connected", "No conectado", "Não conectado", "Non connecté", "Nicht verbunden", "Non connesso", "Не подключено", "未接続", "연결되지 않음", "未连接")
-    add("Discord Account", "Cuenta de Discord", "Conta do Discord", "Compte Discord", "Discord-Konto", "Account Discord", "Аккаунт Discord", "Discord アカウント", "Discord 계정", "Discord 账号")
     add("Reconnect", "Reconectar", "Reconectar", "Reconnecter", "Erneut verbinden", "Riconnetti", "Переподключить", "再接続", "다시 연결", "重新连接")
-    add("Connect Discord", "Conectar Discord", "Conectar Discord", "Connecter Discord", "Discord verbinden", "Connetti Discord", "Подключить Discord", "Discord を接続", "Discord 연결", "连接 Discord")
     add("{label} (too small for your screen)", "{label} (demasiado pequeño para tu pantalla)", "{label} (muito pequeno para sua tela)", "{label} (trop petit pour votre écran)", "{label} (zu klein für deinen Bildschirm)", "{label} (troppo piccolo per il tuo schermo)", "{label} (слишком мелко для вашего экрана)", "{label} (画面に対して小さすぎます)", "{label} (화면에 비해 너무 작음)", "{label} (对你的屏幕来说太小)")
     add("Search object", "Buscar objeto", "Buscar objeto", "Rechercher un objet", "Objekt suchen", "Cerca oggetto", "Поиск объекта", "オブジェクトを検索", "객체 검색", "搜索对象")
     add("Suggested", "Sugeridos", "Sugeridos", "Suggérés", "Vorgeschlagen", "Suggeriti", "Рекомендуемые", "おすすめ", "추천", "推荐")
