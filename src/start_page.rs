@@ -720,6 +720,7 @@ impl Editor {
         }
         if self.game.doc.id != self.start.doc_id {
             self.start.visible = false;
+            self.start.card_open = None;
             crate::start_fx::end();
             return false;
         }

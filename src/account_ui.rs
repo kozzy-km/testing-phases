@@ -653,7 +653,7 @@ impl Editor {
                             ui.spacing_mut().item_spacing.x = 8.0;
                             let ready = !a.busy() && !a.cookie_input.trim().is_empty();
                             let label = if a.busy() { t("Signing in…") } else { t("Sign in") };
-                            go |= key_signin_button(ui, ready, &label, pal).clicked();
+                            go |= key_signin_button(ui, ready, label.as_ref(), &pal).clicked();
                             if (signed || !accounts.is_empty() || a.quick.is_some())
                                 && ui
                                     .add(egui::Button::new(RichText::new(t("Cancel")).color(pal.text_muted)).fill(egui::Color32::TRANSPARENT).corner_radius(8.0).min_size(egui::vec2(64.0, 28.0)))
