@@ -641,6 +641,7 @@ impl Account {
     /// Signs the active account out and forgets it on this computer; other
     /// saved accounts stay for switching.
     pub fn sign_out(&mut self) {
+        self.success_pending = false;
         let id = self.user;
         if let Some(id) = id {
             self.config().accounts.retain(|a| a.id != id);
