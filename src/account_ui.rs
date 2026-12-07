@@ -92,7 +92,6 @@ fn copy_login_code(ctx: &egui::Context, code: &str) {
 }
 
 use crate::app::Editor;
-use crate::account::client_snapshot;
 pub use crate::account::SessionState;
 
 #[path = "account_destination.rs"]
