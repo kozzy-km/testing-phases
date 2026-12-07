@@ -2029,7 +2029,7 @@ impl Editor {
             let glyph = if p.is_dir() { "folder" } else { "file-code" };
             rustudio_engine::ti::paint(ui.painter(), badge.shrink(8.0), glyph, theme::current().text_muted);
             let max_text_w = (r.max.x - (badge.max.x + 12.0) - 12.0).max(40.0);
-            let name_font = egui::FontId::proportional(13.5);
+            let name_font = crate::display::semibold(13.5);
             let name_elided = elide(ui.painter(), &name, &name_font, max_text_w);
             ui.painter().text(
                 Pos2::new(badge.max.x + 12.0, r.min.y + 15.0),
@@ -2043,7 +2043,7 @@ impl Editor {
             } else {
                 format!("missing  ·  {}", p.display())
             };
-            let sub_font = egui::FontId::proportional(11.5);
+            let sub_font = crate::display::regular(11.5);
             let sub_elided = elide(ui.painter(), &sub, &sub_font, max_text_w);
             ui.painter().text(
                 Pos2::new(badge.max.x + 12.0, r.min.y + 32.0),
@@ -2184,7 +2184,7 @@ impl Editor {
                 if e.team_create == Some(true) {
                     let b = Rect::from_min_size(rect.min + Vec2::new(6.0, 6.0), Vec2::new(86.0, 18.0));
                     p.rect_filled(b, CornerRadius::same(3), Color32::from_black_alpha(180));
-                    p.text(b.center(), egui::Align2::CENTER_CENTER, "Team Create", egui::FontId::proportional(11.0), Color32::WHITE);
+                    p.text(b.center(), egui::Align2::CENTER_CENTER, "Team Create", crate::display::semibold(10.5), Color32::WHITE);
                 }
             });
             let r = r.on_hover_text(format!("{}\nby {} · universe {}", e.name, creator(e), e.id));
@@ -2354,7 +2354,7 @@ fn command_bar(
             br.center(),
             egui::Align2::CENTER_CENTER,
             rustudio_core::i18n::t("Open"),
-            egui::FontId::proportional(13.0),
+            crate::display::semibold(13.0),
             pal.text_on_accent,
         );
         if bresp.hovered() {
@@ -2413,7 +2413,7 @@ fn command_bar(
 fn filter_pill(ui: &mut egui::Ui, label: &str, active: bool) -> egui::Response {
     let label_cow = rustudio_core::i18n::t(label);
     let label = label_cow.as_ref();
-    let font = egui::FontId::proportional(13.0);
+    let font = crate::display::semibold(13.0);
     let text_w = ui.painter().layout_no_wrap(label.to_string(), font.clone(), theme::current().text_on_accent).size().x;
     let (r, resp) = ui.allocate_exact_size(Vec2::new(text_w + 24.0, 30.0), Sense::click());
     let p = ui.painter();
@@ -2596,12 +2596,12 @@ fn add_card(ui: &mut egui::Ui, card_w: f32) -> egui::Response {
     let col = if hov { theme::current().text_on_accent } else { theme::current().text };
     p.line_segment([c - Vec2::new(7.5, 0.0), c + Vec2::new(7.5, 0.0)], Stroke::new(2.0, col));
     p.line_segment([c - Vec2::new(0.0, 7.5), c + Vec2::new(0.0, 7.5)], Stroke::new(2.0, col));
-    p.text(Pos2::new(r.center().x, c.y + 34.0), egui::Align2::CENTER_CENTER, "Add template", egui::FontId::proportional(m.body), theme::current().text);
+    p.text(Pos2::new(r.center().x, c.y + 34.0), egui::Align2::CENTER_CENTER, "Add template", crate::display::semibold(m.body), theme::current().text);
     p.text(
         Pos2::new(r.center().x, c.y + 53.0),
         egui::Align2::CENTER_CENTER,
         "From a place file…",
-        egui::FontId::proportional(11.5),
+        crate::display::regular(11.5),
         theme::current().text_muted,
     );
     resp

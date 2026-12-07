@@ -641,8 +641,8 @@ impl Editor {
                     let head = egui::Rect::from_min_size(egui::pos2(r.min.x + 14.0, r.center().y - 15.0), egui::vec2(30.0, 30.0));
                     a.paint_head(ui, head, x.id, &x.name);
                     let tx = head.max.x + 10.0;
-                    ui.painter().text(egui::pos2(tx, r.center().y - 7.5), egui::Align2::LEFT_CENTER, disp(x), egui::FontId::proportional(13.0), pal.text);
-                    ui.painter().text(egui::pos2(tx, r.center().y + 8.5), egui::Align2::LEFT_CENTER, format!("@{}", x.name), egui::FontId::proportional(11.5), pal.text_muted);
+                    ui.painter().text(egui::pos2(tx, r.center().y - 7.5), egui::Align2::LEFT_CENTER, disp(x), crate::display::semibold(13.0), pal.text);
+                    ui.painter().text(egui::pos2(tx, r.center().y + 8.5), egui::Align2::LEFT_CENTER, format!("@{}", x.name), crate::display::regular(11.5), pal.text_muted);
                     let xr = egui::Rect::from_center_size(egui::pos2(r.max.x - 24.0, r.center().y), egui::vec2(22.0, 22.0));
                     let mut on_x = false;
                     if a.confirm_remove == Some(x.id) {
@@ -825,7 +825,7 @@ fn fit_text(ui: &egui::Ui, s: &str, font: &egui::FontId, max: f32) -> String {
 /// A small rounded status chip with a coloured dot, painted absolutely —
 /// used inside the identity plate, which owns its own pixels.
 fn paint_chip(p: &egui::Painter, top_left: egui::Pos2, label: &str, color: egui::Color32, pal: &theme::ThemePalette) {
-    let font = egui::FontId::proportional(10.5);
+    let font = crate::display::semibold(10.5);
     let text_w = p.layout_no_wrap(label.to_string(), font.clone(), pal.text).size().x;
     let w = text_w + 22.0;
     let h = 17.0;
@@ -854,7 +854,7 @@ fn capsule_action(ui: &mut egui::Ui, icon: &str, label: &str, w: f32) -> egui::R
         egui::Stroke::new(1.0, crate::motion::mix(pal.border, pal.border_strong, hov)),
         egui::StrokeKind::Inside,
     );
-    let font = egui::FontId::proportional(12.0);
+    let font = crate::display::semibold(12.0);
     let lw = ui.painter().layout_no_wrap(label.to_string(), font.clone(), pal.text).size().x;
     let total = 14.0 + 6.0 + lw;
     let ix = r.center().x - total * 0.5;
@@ -935,7 +935,7 @@ fn pop_row(ui: &mut egui::Ui, icon: &str, label: &str, enabled: bool) -> egui::R
 /// A quiet, clickable fact chip for the account footer.
 fn fact_chip(ui: &mut egui::Ui, label: &str) -> egui::Response {
     let pal = theme::current();
-    let font = egui::FontId::proportional(11.0);
+    let font = crate::display::regular(11.0);
     let tw = ui.painter().layout_no_wrap(label.to_string(), font.clone(), pal.text).size().x;
     let (r, resp) = ui.allocate_exact_size(egui::vec2(tw + 18.0, 22.0), egui::Sense::click());
     let hov = crate::motion::hover(ui.ctx(), resp.id.with("hov"), resp.hovered());
