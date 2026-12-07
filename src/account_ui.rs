@@ -100,6 +100,24 @@ pub use crate::account::SessionState;
 /// Reset whenever the popover is found closed, so each open replays it.
 thread_local! {
     static POPOVER_AT: std::cell::Cell<Option<std::time::Instant>> = const { std::cell::Cell::new(None) };
+    /// When the popover started closing, for its collapse-back exit.
+    /// Set by [`begin_popover_close`]; cleared when the exit lands.
+    static POPOVER_CLOSING: std::cell::Cell<Option<std::time::Instant>> = const { std::cell::Cell::new(None) };
+}
+
+/// Begin the popover's exit (if not already leaving): it collapses back
+/// into the account button over ~0.22 s — the mirror of its entrance.
+fn begin_popover_close() {
+    POPOVER_CLOSING.with(|c| {
+        if c.get().is_none() {
+            c.set(Some(std::time::Instant::now()));
+        }
+    });
+}
+
+/// Seconds since the exit started, or `None` when not closing.
+fn popover_closing_elapsed() -> Option<f32> {
+    POPOVER_CLOSING.with(|c| c.get().map(|t| t.elapsed().as_secs_f32()))
 }
 
 fn popover_elapsed(ctx: &egui::Context) -> Option<f32> {
@@ -138,7 +156,7 @@ impl Editor {
                 let _ = poll_circular_headshot(ctx, id);
             }
         }
-        if !self.game.account.open {
+        if !self.game.account.open && popover_closing_elapsed().is_none() {
             POPOVER_AT.with(|c| c.set(None));
             // Any mid-flight bubble transform belongs to the closed popup now.
             ctx.set_transform_layer(
@@ -155,11 +173,28 @@ impl Editor {
                 self.game.account.success_at = None;
                 self.game.account.open = true;
                 POPOVER_AT.with(|c| c.set(None));
+                POPOVER_CLOSING.with(|c| c.set(None));
             }
-        } else if self.game.account.open {
+        } else if self.game.account.open || popover_closing_elapsed().is_some() {
             self.account_popover(ctx);
         }
         self.roblox_destination_window(ctx);
+    }
+
+    /// Toggle the popover from the account button: closed -> opens (with
+    /// the bubble entrance), open -> collapses back out (with the exit),
+    /// mid-exit -> called off (it springs back open).
+    pub(crate) fn toggle_account_popover(&mut self) {
+        if popover_closing_elapsed().is_some() {
+            // Tapped the button while it was leaving: call it back.
+            POPOVER_CLOSING.with(|c| c.set(None));
+            return;
+        }
+        if self.game.account.open {
+            begin_popover_close();
+        } else {
+            self.game.account.open = true;
+        }
     }
 
     /// The profile menu: a floating glass panel anchored to the account
@@ -191,37 +226,56 @@ impl Editor {
         let opens_up = anchor.center().y > screen.center().y;
         let pivot = egui::pos2(anchor.max.x, if opens_up { anchor.min.y } else { anchor.max.y });
         let layer = egui::LayerId::new(egui::Order::Foreground, egui::Id::new("account_popover"));
-        let elapsed = popover_elapsed(ctx);
-        if let Some(elapsed) = elapsed {
-            let t = (elapsed / 0.34).clamp(0.0, 1.0);
-            if t < 1.0 {
-                if crate::motion::enabled() {
-                    let s = 0.58 + 0.42 * crate::motion::spring(t);
-                    let ts = egui::emath::TSTransform::from_translation(pivot.to_vec2())
-                        * egui::emath::TSTransform::from_scaling(s)
-                        * egui::emath::TSTransform::from_translation(-pivot.to_vec2());
-                    ctx.set_transform_layer(layer, ts);
-                } else {
-                    ctx.set_transform_layer(layer, egui::emath::TSTransform::IDENTITY);
-                }
+        // Closing collapses the bubble back into the account button.
+        let exit = popover_closing_elapsed().map(|e| (e / 0.22).clamp(0.0, 1.0));
+        if let Some(t) = exit {
+            if crate::motion::enabled() && t < 1.0 {
+                // Accelerating collapse, mirrored back into the button.
+                let s = 1.0 - 0.44 * t * t;
+                let ts = egui::emath::TSTransform::from_translation(pivot.to_vec2())
+                    * egui::emath::TSTransform::from_scaling(s)
+                    * egui::emath::TSTransform::from_translation(-pivot.to_vec2());
+                ctx.set_transform_layer(layer, ts);
                 ctx.request_repaint();
             } else {
                 ctx.set_transform_layer(layer, egui::emath::TSTransform::IDENTITY);
             }
+        } else {
+            let elapsed = popover_elapsed(ctx);
+            if let Some(elapsed) = elapsed {
+                let t = (elapsed / 0.34).clamp(0.0, 1.0);
+                if t < 1.0 {
+                    if crate::motion::enabled() {
+                        let s = 0.58 + 0.42 * crate::motion::spring(t);
+                        let ts = egui::emath::TSTransform::from_translation(pivot.to_vec2())
+                            * egui::emath::TSTransform::from_scaling(s)
+                            * egui::emath::TSTransform::from_translation(-pivot.to_vec2());
+                        ctx.set_transform_layer(layer, ts);
+                    } else {
+                        ctx.set_transform_layer(layer, egui::emath::TSTransform::IDENTITY);
+                    }
+                    ctx.request_repaint();
+                } else {
+                    ctx.set_transform_layer(layer, egui::emath::TSTransform::IDENTITY);
+                }
+            }
         }
         let pal = theme::current();
+        // Everything the sheet is made of fades with the collapse.
+        let fade_k = exit.map(|t| 1.0 - 0.92 * t).unwrap_or(1.0);
         // Mini liquid glass: a faintly translucent slate plate over the
         // canvas with a bright top rim — depth without a blur pass.
-        let glass = Color32::from_rgba_unmultiplied(pal.popup_bg.r(), pal.popup_bg.g(), pal.popup_bg.b(), 243);
+        let glass = crate::motion::fade(crate::motion::fade(pal.popup_bg, 0.95), fade_k);
+        let rim = crate::motion::mix(pal.border, pal.accent, 0.18);
         let frame = egui::Frame::new()
             .fill(glass)
-            .stroke(egui::Stroke::new(1.0, crate::motion::mix(pal.border, pal.accent, 0.18)))
+            .stroke(egui::Stroke::new(1.0, crate::motion::fade(rim, fade_k)))
             .corner_radius(16.0)
             .shadow(egui::epaint::Shadow {
                 offset: [0, 10],
                 blur: 26,
                 spread: 2,
-                color: egui::Color32::from_black_alpha(if pal.is_light { 55 } else { 130 }),
+                color: crate::motion::fade(egui::Color32::from_black_alpha(if pal.is_light { 55 } else { 130 }), fade_k),
             });
         let align = if opens_up { egui::RectAlign::TOP_END } else { egui::RectAlign::BOTTOM_END };
         let alternatives: &[egui::RectAlign] = if opens_up {
@@ -239,6 +293,10 @@ impl Editor {
         .gap(10.0)
         .frame(frame)
         .show(|ui| {
+            if let Some(t) = exit {
+                ui.multiply_opacity(1.0 - t);
+                ui.disable();
+            }
             ui.set_width(W);
             // The popover never outgrows the screen: on a landscape phone
             // the cookie form scrolls inside instead of running off the top.
@@ -255,23 +313,35 @@ impl Editor {
         })
         .expect("account popup is open");
         // Click outside (not on the button, which toggles) or Esc closes it.
-        let outside = ctx.input(|i| {
-            i.pointer.any_pressed()
-                && i.pointer.interact_pos().is_some_and(|p| {
-                    !shown.response.rect.contains(p) && !button.is_some_and(|b| b.contains(p))
-                })
-        });
-        let esc = ctx.input(|i| i.key_pressed(egui::Key::Escape));
-        if outside || esc {
-            self.game.account.open = false;
-            // A browser sign-in that is waiting goes on behind the closed
-            // popup (the browser took the screen; a tap back here, or
-            // Android's Back, mustn't throw the code away): its Cancel
-            // button is the way to stop it.
-            if self.game.account.quick.is_none() {
-                self.game.account.adding = false;
-                self.game.account.cookie_input.clear();
-                self.game.account.add_error = None;
+        if exit.is_none() {
+            let outside = ctx.input(|i| {
+                i.pointer.any_pressed()
+                    && i.pointer.interact_pos().is_some_and(|p| {
+                        !shown.response.rect.contains(p) && !button.is_some_and(|b| b.contains(p))
+                    })
+            });
+            let esc = ctx.input(|i| i.key_pressed(egui::Key::Escape));
+            if outside || esc {
+                // Collapse back into the button — the mirror of the entrance.
+                begin_popover_close();
+            }
+        }
+        // The exit lands: close for real, reset the sign-in form.
+        if let Some(t) = exit {
+            if t >= 1.0 {
+                self.game.account.open = false;
+                POPOVER_CLOSING.with(|c| c.set(None));
+                POPOVER_AT.with(|c| c.set(None));
+                ctx.set_transform_layer(layer, egui::emath::TSTransform::IDENTITY);
+                // A browser sign-in that is waiting goes on behind the closed
+                // popup (the browser took the screen; a tap back here, or
+                // Android's Back, mustn't throw the code away): its Cancel
+                // button is the way to stop it.
+                if self.game.account.quick.is_none() {
+                    self.game.account.adding = false;
+                    self.game.account.cookie_input.clear();
+                    self.game.account.add_error = None;
+                }
             }
         }
     }
@@ -466,31 +536,6 @@ impl Editor {
                     ui.add_space(2.0);
                     ui.label(RichText::new(t("Add account")).size(13.0).strong().color(pal.text));
                 });
-                ui.add_space(8.0);
-                let field = ui.add(
-                    egui::TextEdit::singleline(&mut a.cookie_input)
-                        .password(true)
-                        .hint_text(t("Paste .ROBLOSECURITY cookie"))
-                        .margin(egui::vec2(8.0, 6.0))
-                        .desired_width(f32::INFINITY),
-                );
-                // (not back from a loss: a soft keyboard the user hid
-                // releases the focus — android/keyboard.rs)
-                // (nor during a browser sign-in: the code is what matters,
-                // and the soft keyboard would cover it)
-                if a.adding && a.quick.is_none() && a.cookie_input.is_empty() && !field.has_focus() && !field.lost_focus() && a.add_error.is_none() {
-                    field.request_focus();
-                }
-                ui.add_space(6.0);
-                ui.label(
-                    RichText::new(t("From a browser signed in to roblox.com"))
-                        .size(11.5)
-                        .color(pal.text_muted),
-                );
-                if let Some(e) = &a.add_error {
-                    ui.add_space(6.0);
-                    ui.label(RichText::new(e).size(12.0).color(pal.danger));
-                }
                 ui.add_space(10.0);
                 if let Some(q) = &mut a.quick {
                     let code = q.code.lock().unwrap().clone();
@@ -563,65 +608,89 @@ impl Editor {
                     }
                     ui.ctx().request_repaint_after(std::time::Duration::from_millis(300));
                 } else {
-                    // The browser flow is the way in almost everyone takes, so
-                    // it carries the accent; the cookie field below is the
-                    // fallback and reads as secondary.
-                    let browser = ui.add_enabled(
-                        !a.busy(),
-                        egui::Button::new(
-                            RichText::new(t("Sign in with your browser"))
-                                .size(13.5)
-                                .strong()
-                                .color(pal.text_on_accent),
-                        )
-                        .fill(if a.busy() { pal.pill_bg } else { pal.accent_hero })
-                        .corner_radius(10.0)
-                        .min_size(egui::vec2(ui.available_width(), 38.0)),
-                    );
-                    ui.add_space(4.0);
-                    ui.vertical_centered(|ui| {
-                        ui.label(
-                            RichText::new(t("Shows a code to confirm on roblox.com, in the browser you're signed in to"))
-                                .size(11.5)
-                                .color(pal.text_muted),
-                        );
-                    });
+                    // The browser flow is the way in almost everyone takes:
+                    // a two-line hero row with a world chip, carrying the
+                    // accent and a glow. The cookie is the quiet fallback,
+                    // folded away until asked for.
+                    let browser = browser_signin_button(ui, !a.busy());
                     if browser.clicked() {
                         todo = Some(Do::BrowserSignIn);
                     }
-                }
-                ui.add_space(10.0);
-                let mut go = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                let row = egui::vec2(ui.available_width(), 28.0);
-                ui.allocate_ui_with_layout(row, egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.spacing_mut().item_spacing.x = 6.0;
-                    let ready = !a.busy() && !a.cookie_input.trim().is_empty();
-                    let label = if a.busy() { t("Signing in…") } else { t("Sign in") };
-                    go |= ui
-                        .add_enabled(
-                            ready,
-                            egui::Button::new(RichText::new(label).color(pal.text))
-                                .fill(pal.card)
-                                .stroke(egui::Stroke::new(1.0, pal.border))
-                                .corner_radius(9.0)
-                                .min_size(egui::vec2(84.0, 30.0)),
-                        )
-                        .clicked();
-                    if (signed || !accounts.is_empty() || a.quick.is_some())
-                        && ui
-                            .add(egui::Button::new(RichText::new(t("Cancel")).color(pal.text_muted)).fill(egui::Color32::TRANSPARENT).corner_radius(8.0).min_size(egui::vec2(64.0, 28.0)))
-                            .clicked()
-                    {
-                        if let Some(q) = &a.quick {
-                            q.cancel();
-                        }
-                        a.adding = false;
-                        a.cookie_input.clear();
-                        a.add_error = None;
+                    ui.add_space(6.0);
+                    let toggle = quiet_toggle(ui, a.cookie_open, "Or paste a .ROBLOSECURITY cookie");
+                    if toggle.clicked() {
+                        a.cookie_open = !a.cookie_open;
                     }
-                });
-                if go && !a.busy() && !a.cookie_input.trim().is_empty() {
-                    a.add_account();
+                    if let Some(e) = &a.add_error {
+                        ui.add_space(4.0);
+                        ui.label(RichText::new(e).size(12.0).color(pal.danger));
+                    }
+                    if a.cookie_open {
+                        ui.add_space(6.0);
+                        let field = ui.add(
+                            egui::TextEdit::singleline(&mut a.cookie_input)
+                                .password(true)
+                                .hint_text(t("Paste .ROBLOSECURITY cookie"))
+                                .margin(egui::vec2(8.0, 6.0))
+                                .desired_width(f32::INFINITY),
+                        );
+                        // (not back from a loss: a soft keyboard the user hid
+                        // releases the focus — android/keyboard.rs; nor during
+                        // a browser sign-in: the code is what matters, and the
+                        // soft keyboard would cover it)
+                        if a.adding && a.quick.is_none() && a.cookie_input.is_empty() && !field.has_focus() && !field.lost_focus() && a.add_error.is_none() {
+                            field.request_focus();
+                        }
+                        ui.label(
+                            RichText::new(t("From a browser signed in to roblox.com"))
+                                .size(11.0)
+                                .color(pal.text_muted),
+                        );
+                        ui.add_space(8.0);
+                        let mut go = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                        let row = egui::vec2(ui.available_width(), 30.0);
+                        ui.allocate_ui_with_layout(row, egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            ui.spacing_mut().item_spacing.x = 8.0;
+                            let ready = !a.busy() && !a.cookie_input.trim().is_empty();
+                            let label = if a.busy() { t("Signing in…") } else { t("Sign in") };
+                            go |= key_signin_button(ui, ready, &label, pal).clicked();
+                            if (signed || !accounts.is_empty() || a.quick.is_some())
+                                && ui
+                                    .add(egui::Button::new(RichText::new(t("Cancel")).color(pal.text_muted)).fill(egui::Color32::TRANSPARENT).corner_radius(8.0).min_size(egui::vec2(64.0, 28.0)))
+                                    .clicked()
+                            {
+                                if let Some(q) = &a.quick {
+                                    q.cancel();
+                                }
+                                a.adding = false;
+                                a.cookie_input.clear();
+                                a.add_error = None;
+                            }
+                        });
+                        if go && !a.busy() && !a.cookie_input.trim().is_empty() {
+                            a.add_account();
+                        }
+                    }
+                }
+                // A Cancel lives under the code too, so a browser sign-in can
+                // always be backed out of.
+                if a.quick.is_some() {
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui
+                                .add(egui::Button::new(RichText::new(t("Cancel")).color(pal.text_muted)).fill(egui::Color32::TRANSPARENT).corner_radius(8.0).min_size(egui::vec2(64.0, 28.0)))
+                                .clicked()
+                            {
+                                if let Some(q) = &a.quick {
+                                    q.cancel();
+                                }
+                                a.adding = false;
+                                a.cookie_input.clear();
+                                a.add_error = None;
+                            }
+                        });
+                    });
                 }
             });
             });
@@ -769,7 +838,8 @@ impl Editor {
             Some(Do::BrowserSignIn) => a.browser_sign_in(),
             Some(Do::Settings) => {
                 // The same surface as the old rail's gear: rustudio settings.
-                self.game.account.open = false;
+                // The popover collapses out behind the settings window.
+                begin_popover_close();
                 self.ui.studio_settings.open_at("rustudio", false);
             }
             None => {}
@@ -836,6 +906,100 @@ fn paint_chip(p: &egui::Painter, top_left: egui::Pos2, label: &str, color: egui:
     p.rect_filled(r, egui::CornerRadius::same(9), crate::motion::fade(color, 0.16));
     p.circle_filled(egui::pos2(r.min.x + 8.0, r.center().y), 2.6, color);
     p.text(egui::pos2(r.min.x + 14.0, r.center().y), egui::Align2::LEFT_CENTER, label, font, pal.text_muted);
+}
+
+/// The hero sign-in: a two-line accent row — a world chip, then the label
+/// and its one-line promise — with a glow under it and an arrow that
+/// nudges on hover. This is the door almost everyone takes in.
+fn browser_signin_button(ui: &mut egui::Ui, enabled: bool) -> egui::Response {
+    let pal = theme::current();
+    let h = 48.0;
+    let (r, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), h), if enabled { egui::Sense::click() } else { egui::Sense::hover() });
+    let hov = crate::motion::hover(ui.ctx(), resp.id.with("hov"), enabled && resp.hovered());
+    let press = crate::motion::press(ui.ctx(), resp.id.with("press"), enabled && resp.is_pointer_button_down_on());
+    let r = crate::motion::scale(r, crate::motion::press_scale(press));
+    let p = ui.painter();
+    if enabled {
+        p.add(egui::epaint::Shadow {
+            offset: [0, 5],
+            blur: (12.0 + 8.0 * hov) as u8,
+            spread: 0,
+            color: crate::motion::fade(pal.accent_hero, 0.45 + 0.25 * hov),
+        }.as_shape(r, egui::CornerRadius::same(12)));
+    }
+    let base = if enabled { crate::motion::mix(pal.accent_hero, Color32::WHITE, 0.12 * hov) } else { pal.pill_bg };
+    p.rect_filled(r, egui::CornerRadius::same(12), base);
+    // Leading world chip.
+    let chip = Rect::from_center_size(Pos2::new(r.min.x + 15.0 + 15.0, r.center().y), Vec2::splat(30.0));
+    p.circle_filled(chip.center(), 15.0, crate::motion::fade(if enabled { pal.text_on_accent } else { pal.text_dim }, 0.18));
+    rustudio_engine::ti::paint(p, chip.shrink(8.0), "world", if enabled { pal.text_on_accent } else { pal.text_dim });
+    let tx = chip.max.x + 11.0;
+    let fg = if enabled { pal.text_on_accent } else { pal.text_muted };
+    p.text(Pos2::new(tx, r.center().y - 8.0), egui::Align2::LEFT_CENTER, t("Sign in with your browser"), crate::display::semibold(13.0), fg);
+    p.text(
+        Pos2::new(tx, r.center().y + 8.5),
+        egui::Align2::LEFT_CENTER,
+        t("Confirm a code on roblox.com"),
+        egui::FontId::proportional(10.0),
+        if enabled { Color32::from_white_alpha(205) } else { pal.text_dim },
+    );
+    // Trailing chevron, sliding a touch on hover.
+    let ax = r.max.x - 16.0 - 4.0 * hov;
+    rustudio_engine::ti::paint(p, Rect::from_center_size(Pos2::new(ax, r.center().y), Vec2::splat(15.0)), "arrow-right", fg);
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    resp
+}
+
+/// The quiet toggle under the hero row: chevron + whisper label, unfolding
+/// the .ROBLOSECURITY cookie fallback.
+fn quiet_toggle(ui: &mut egui::Ui, open: bool, label: &str) -> egui::Response {
+    let pal = theme::current();
+    let (r, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 24.0), egui::Sense::click());
+    let hov = crate::motion::hover(ui.ctx(), resp.id.with("hov"), resp.hovered());
+    if hov > 0.02 {
+        ui.painter().rect_filled(r, egui::CornerRadius::same(7), crate::motion::fade(pal.hover, hov));
+    }
+    let col = crate::motion::mix(pal.text_muted, pal.text, hov);
+    rustudio_engine::ti::paint(ui.painter(), Rect::from_center_size(Pos2::new(r.min.x + 8.0 + 6.5, r.center().y), Vec2::splat(13.0)), if open { "chevron-up" } else { "chevron-down" }, col);
+    ui.painter().text(Pos2::new(r.min.x + 25.0, r.center().y), egui::Align2::LEFT_CENTER, t(label), egui::FontId::proportional(11.5), col);
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    resp
+}
+
+/// The cookie sign-in, redesigned: an outlined accent pill with a real key
+/// glyph — it embosses what it does — instead of a plain bordered button.
+fn key_signin_button(ui: &mut egui::Ui, enabled: bool, label: &str, pal: &theme::ThemePalette) -> egui::Response {
+    let fg = if enabled { pal.accent } else { pal.text_dim };
+    let (r, resp) = ui.allocate_exact_size(egui::vec2(104.0, 30.0), if enabled { egui::Sense::click() } else { egui::Sense::hover() });
+    let hov = crate::motion::hover(ui.ctx(), resp.id.with("hov"), enabled && resp.hovered());
+    let press = crate::motion::press(ui.ctx(), resp.id.with("press"), enabled && resp.is_pointer_button_down_on());
+    let r = crate::motion::scale(r, crate::motion::press_scale(press));
+    let p = ui.painter();
+    if enabled {
+        p.rect_filled(r, egui::CornerRadius::same(9), crate::motion::fade(pal.accent, 0.10 + 0.10 * hov));
+    } else {
+        p.rect_filled(r, egui::CornerRadius::same(9), pal.card);
+    }
+    p.rect_stroke(
+        r,
+        egui::CornerRadius::same(9),
+        egui::Stroke::new(1.0, if enabled { crate::motion::mix(pal.accent, pal.accent_hover, hov) } else { pal.border }),
+        egui::StrokeKind::Inside,
+    );
+    let font = crate::display::semibold(12.5);
+    let lw = ui.painter().layout_no_wrap(label.to_string(), font.clone(), fg).size().x;
+    let total = 14.0 + 5.0 + lw;
+    let ix = r.center().x - total * 0.5;
+    rustudio_engine::ti::paint(p, Rect::from_center_size(Pos2::new(ix + 7.0, r.center().y), Vec2::splat(13.0)), "key", fg);
+    p.text(Pos2::new(ix + 14.0 + 5.0, r.center().y), egui::Align2::LEFT_CENTER, label, font, fg);
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    resp
 }
 
 /// A full-width capsule action: icon and label centred as one group,
