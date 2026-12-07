@@ -148,8 +148,11 @@ pub fn edge_depth(y: f32) -> (f32, f32) {
     };
     let half = (v.height() * 0.5).max(1.0);
     let d = ((y - v.center().y).abs() / half).clamp(0.0, 1.0);
-    let t = smoothstep(0.52, 1.0, d);
-    (1.055 - 0.175 * t, 1.0 - 0.42 * t)
+    // A whisper of depth, not a carousel: the band starts later and the
+    // amount is halved, so scrolling reads as continuous instead of the
+    // cards pumping in and out at the edges.
+    let t = smoothstep(0.66, 1.0, d);
+    (1.028 - 0.088 * t, 1.0 - 0.22 * t)
 }
 
 /// Slot-staggered entrance progress for a major element of the page, driven
@@ -244,6 +247,9 @@ pub fn section(ctx: &Context, key: &str) -> (f32, f32) {
 
 /// The next card's slot in this frame's cascade. Cards are drawn in order, so a
 /// counter is enough and stays stable while the grid is scrolled.
+///
+/// The index is de-linearized a little (early cards lead, later cards
+/// follow in a tighter pack) so the wave reads organic, not metronomic.
 pub fn next_card() -> usize {
     FX.with(|f| {
         let mut f = f.borrow_mut();
@@ -254,6 +260,10 @@ pub fn next_card() -> usize {
 }
 
 /// A card's arrival, staggered by its index so a grid cascades in.
+///
+/// Cards rise and bloom one by one on a spring curve: the cascade leads
+/// with the first row and packs the rest behind it, which reads organic
+/// and alive instead of a uniform wave.
 pub fn card(ctx: &Context, index: usize) -> f32 {
     if !crate::motion::enabled() {
         return 1.0;
@@ -261,12 +271,16 @@ pub fn card(ctx: &Context, index: usize) -> f32 {
     FX.with(|f| {
         let f = f.borrow();
         let Some(born) = f.born else { return 1.0 };
-        // The whole cascade takes 0.55s; the last card starts 30% in.
+        // A slower, more deliberate wave; the last card settles by ~0.8s.
         let elapsed = born.elapsed().as_secs_f32();
-        if elapsed < 0.55 {
+        if elapsed < 0.85 {
             ctx.request_repaint();
         }
-        crate::motion::stagger(index, 12, elapsed / 0.55, 0.30)
+        // Ease the index itself: quick lead, tight tail pack.
+        let eased_index = (index as f32).powf(1.22).round() as usize;
+        let lead = 0.34 * (eased_index as f32 / 11.0).clamp(0.0, 1.0);
+        let t = ((elapsed - 0.05 - lead * 0.55) / 0.42).clamp(0.0, 1.0);
+        crate::motion::spring(t)
     })
 }
 
@@ -349,7 +363,7 @@ mod tests {
         end();
         set_edge_viewport(Rect::from_min_size(Pos2::ZERO, egui::vec2(800.0, 400.0)));
         let (mid_s, mid_a) = edge_depth(200.0);
-        assert!((mid_s - 1.055).abs() < 0.001 && (mid_a - 1.0).abs() < 0.001);
+        assert!((mid_s - 1.028).abs() < 0.001 && (mid_a - 1.0).abs() < 0.001);
         let (far_s, far_a) = edge_depth(0.0);
         assert!(far_s < mid_s && far_s > 0.80, "far cards shrink, got {far_s}");
         assert!(far_a < mid_a);

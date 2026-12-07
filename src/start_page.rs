@@ -51,6 +51,24 @@ enum Msg {
     Done,
 }
 
+/// A place card bloomed into its detail surface, liquid-glass style.
+/// Everything the expanded sheet needs is captured at open time, so it
+/// animates independently of the grid and survives scroll position.
+struct CardExpansion {
+    /// The place to play / edit; None for entries that can't open.
+    place_id: Option<u64>,
+    universe_id: u64,
+    name: String,
+    creator: String,
+    sub: String,
+    team_create: bool,
+    icon: Option<egui::TextureId>,
+    /// The card's rect when it was tapped — the spring's origin.
+    origin: Rect,
+    opened_at: std::time::Instant,
+    closing_at: Option<std::time::Instant>,
+}
+
 pub struct StartPage {
     pub visible: bool,
     /// The document that was open when the page came up: another one means
@@ -107,6 +125,8 @@ pub struct StartPage {
     tpl_note: Option<(String, bool)>,
     /// Custom thumbnails by file.
     tpl_thumbs: HashMap<PathBuf, Option<egui::TextureHandle>>,
+    /// The place card currently bloomed open, liquid-glass style.
+    card_open: Option<CardExpansion>,
 }
 
 fn is_stale_default_place_name(name: &str, place_id: u64) -> bool {
@@ -247,6 +267,7 @@ impl Default for StartPage {
             tpl_remove: None,
             tpl_note: None,
             tpl_thumbs: HashMap::new(),
+            card_open: None,
         }
     }
 }
@@ -854,7 +875,7 @@ impl Editor {
                     self.ui.recent.retain(|r| *r != p);
                     crate::studio_ui::save_recent(&self.ui);
                 }
-                Do::Account => self.game.account.open = !self.game.account.open,
+                Do::Account => self.toggle_account_popover(),
                 Do::Settings => self.ui.studio_settings.open_at("rustudio", false),
                 Do::Copy(s) => ctx.copy_text(s),
                 Do::ShareFile(p) => {
@@ -873,115 +894,29 @@ impl Editor {
         true
     }
 
-    /// The canvas header: a tiny accent greeting and one display line on the
-    /// left, the search field and the refresh action on the right. On a
-    /// narrow screen the search drops to its own row instead of squeezing
-    /// the copy.
-    /// The canvas header: a hero banner — time-aware greeting over a quiet
-    /// accent glow with Ruppy presiding from the right — with the command
-    /// bar docked on its bottom edge. One header, one instrument: the bar
-    /// filters everything on the page as you type, and turns into an "Open"
-    /// button when what you pasted parses as a place link or ID.
+    /// The command bar. The old hero banner (greeting, date, the crab)
+    /// is gone: the page opens straight into one floating capsule, wide
+    /// enough to be the instrument it is — no more full-width banner
+    /// eating the top of the canvas. It filters everything on the page as
+    /// you type, and turns into an "Open" button when what you pasted
+    /// parses as a place link or ID.
     fn start_search_header(&mut self, ui: &mut egui::Ui, todo: &mut Vec<Do>) {
-        use egui::text::{LayoutJob, TextFormat};
         let busy = self.start.busy() || self.cloud.busy();
-        let pal = theme::current();
         let m = crate::start_fx::metrics();
         let avail = ui.available_width();
         let compact = avail < 560.0;
         let scale = m.scale.clamp(0.85, 1.15);
-        let hero_h = (if compact { 96.0 } else { 110.0 }) * scale;
-        let bar_h = 46.0;
-        let overlap = 21.0;
-        let total = hero_h + bar_h - overlap;
-        // Slot 0: the hero arrives first of all.
+        let bar_h = 44.0 * scale;
+        let bar_w = if compact { avail } else { avail.min(690.0 * scale) };
+        let offset = (avail - bar_w) * 0.5;
+        // Slot 0: the bar arrives first of all, dropping in from above.
         let enter = crate::start_fx::entrance(ui.ctx(), 0);
 
-        let (outer, _) = ui.allocate_exact_size(Vec2::new(avail, total), Sense::hover());
+        let (row, _) = ui.allocate_exact_size(Vec2::new(avail, bar_h + 4.0), Sense::hover());
         if enter < 0.999 {
             ui.multiply_opacity(enter);
         }
-        let hero_r = Rect::from_min_size(outer.min, Vec2::new(avail, hero_h));
-        let painter = ui.painter();
-        // A quiet vertical lift from canvas toward card tone.
-        crate::motion::gradient(
-            painter,
-            hero_r,
-            crate::motion::mix(pal.start_canvas, pal.card, 0.5),
-            crate::motion::mix(pal.start_card, pal.card, 0.35),
-            false,
-        );
-        // Accent light pooling under the watermark, upper right.
-        crate::motion::radial_glow(
-            painter,
-            Pos2::new(hero_r.max.x - hero_r.width() * 0.15, hero_r.min.y + hero_r.height() * 0.24),
-            hero_r.width() * 0.46,
-            pal.accent_hero,
-            0.17,
-        );
-        // Ruppy, quietly presiding — head-only, low alpha, on-brand.
-        let crab = hero_r.height() * 0.84;
-        crate::icons::paint_logo_tinted(
-            painter,
-            Rect::from_center_size(Pos2::new(hero_r.max.x - crab * 0.66, hero_r.center().y + 2.0), Vec2::splat(crab)),
-            crate::motion::fade(pal.accent_hero, 0.17),
-        );
-        // The frame and a whisper of light along the top edge.
-        painter.rect_stroke(
-            hero_r,
-            CornerRadius::same(18),
-            Stroke::new(1.0, crate::motion::mix(pal.border, pal.accent, 0.25)),
-            egui::StrokeKind::Inside,
-        );
-        painter.rect_filled(
-            Rect::from_min_max(hero_r.min, Pos2::new(hero_r.max.x, hero_r.min.y + 1.5)),
-            CornerRadius { nw: 18, ne: 18, sw: 0, se: 0 },
-            Color32::from_white_alpha(if pal.is_light { 60 } else { 20 }),
-        );
-        // Time-aware greeting overline.
-        use chrono::Timelike;
-        let hour = chrono::Local::now().hour();
-        let greet = if hour < 12 {
-            "Good morning"
-        } else if hour < 19 {
-            "Good afternoon"
-        } else {
-            "Good evening"
-        };
-        let pad_l = 20.0 * scale;
-        let overline_y = hero_r.min.y + 15.0 * scale;
-        overline(ui, Pos2::new(hero_r.min.x + pad_l, overline_y), &rustudio_core::i18n::t(greet).to_uppercase(), 9.5 * scale, 2.3, pal.accent_hero);
-        // The display line.
-        ui.painter().text(
-            Pos2::new(hero_r.min.x + pad_l, overline_y + 28.0 * scale + 2.0),
-            egui::Align2::LEFT_CENTER,
-            rustudio_core::i18n::t("What are we making today?"),
-            crate::display::extrabold((if compact { 21.0 } else { 25.0 }) * scale),
-            pal.text,
-        );
-        // A quiet date in mono at the top right of the hero.
-        if !compact {
-            let date = chrono::Local::now().format("%a · %b %d").to_string().to_uppercase();
-            let mut djob = LayoutJob::default();
-            djob.append(
-                &date,
-                0.0,
-                TextFormat {
-                    font_id: egui::FontId::monospace(9.0),
-                    color: pal.text_dim,
-                    extra_letter_spacing: 1.6,
-                    ..Default::default()
-                },
-            );
-            let dg = ui.fonts_mut(|f| f.layout_job(djob));
-            let dw = dg.size().x;
-            ui.painter().galley(Pos2::new(hero_r.max.x - 16.0 - dw, hero_r.min.y + 14.0), dg, Color32::WHITE);
-        }
-        // The command bar, docked on the hero's bottom edge.
-        let bar_r = Rect::from_min_max(
-            Pos2::new(outer.min.x + 14.0, outer.max.y - bar_h),
-            Pos2::new(outer.max.x - 14.0, outer.max.y),
-        );
+        let bar_r = Rect::from_min_size(Pos2::new(row.min.x + offset, row.min.y + 2.0), Vec2::new(bar_w, bar_h));
         let (resp, place, refresh) = command_bar(ui, "start_command_input", &mut self.start.search, busy, bar_r);
         if resp.changed() {
             // Typing again clears the complaint from the last bad Enter.
@@ -1475,7 +1410,216 @@ impl Editor {
                 };
                 edge(ui, true, 0.95 * ramp(offset));
                 edge(ui, false, 0.95 * ramp(remaining));
+                // The bloomed place card floats above everything else in the
+                // canvas — the searchbar, the grid, the masks. The bottom bar
+                // is a separate panel below and keeps working.
+                let canvas = ui.max_rect();
+                self.expanded_place_card(ui, canvas, todo);
             });
+    }
+
+
+    /// The liquid-glass place card. Tapping a place card blooms it from
+    /// its own rect out into a large glass sheet — art on top, name on a
+    /// lit plate, what it is underneath, and the two actions that matter:
+    /// **Jugar** (launch Roblox to play) and **Editar** (open in RForge).
+    /// While it is up, the whole canvas — searchbar included — sits behind
+    /// a dimmed veil; the bottom bar stays fully usable.
+    fn expanded_place_card(&mut self, ui: &mut egui::Ui, canvas: Rect, todo: &mut Vec<Do>) {
+        let Some(mut e) = self.start.card_open.take() else { return };
+        let pal = theme::current();
+        let now = std::time::Instant::now();
+        let open_t = now.saturating_duration_since(e.opened_at).as_secs_f32() / 0.40;
+        let open_t = open_t.clamp(0.0, 1.0);
+        let close_t = e.closing_at.map(|c| now.saturating_duration_since(c).as_secs_f32() / 0.22);
+        let close_t = close_t.map(|t| t.clamp(0.0, 1.0));
+        let spring = crate::motion::spring(open_t);
+        // Spring-overshoot on the way in (t may exceed 1); a clean
+        // accelerating collapse on the way out.
+        let param = match close_t {
+            Some(ct) => 1.0 - ct * ct,
+            None => spring,
+        };
+        let scrim = match close_t {
+            Some(ct) => (1.0 - ct) * 0.68,
+            None => crate::motion::ease_out(open_t) * 0.68,
+        };
+        let closing = close_t.is_some();
+        // The veil: the canvas — searchbar included — goes dark and quiet.
+        // (The bottom bar is a separate panel and is untouched.)
+        if scrim > 0.003 {
+            ui.painter().rect_filled(canvas, 0.0, Color32::from_rgba_unmultiplied(5, 7, 12, (scrim * 255.0) as u8));
+        }
+        // Tapping the veil closes.
+        let scrim_resp = ui.interact(canvas, egui::Id::new("place_expansion_scrim"), Sense::click());
+        if !closing && scrim_resp.hovered() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        if !closing && (scrim_resp.clicked() || ui.ctx().input(|i| i.key_pressed(egui::Key::Escape))) {
+            e.closing_at = Some(now);
+        }
+        // Where the sheet rests when open.
+        let avail_w = (canvas.width() - 28.0).max(280.0);
+        let avail_h = (canvas.height() - 20.0).max(220.0);
+        let target = Rect::from_center_size(
+            canvas.center(),
+            Vec2::new(avail_w.min(600.0).max(360.0), avail_h.min(396.0).max(258.0)),
+        );
+        let rect = lerp_rect(e.origin, target, param.max(0.0));
+        // The sheet is a click blocker: taps on it must not fall through
+        // to the veil (which would close the card mid-tap). Buttons get
+        // the final say below.
+        let _block = ui.interact(rect, egui::Id::new("place_expansion_sheet"), Sense::click());
+        let corner = (16.0 + 6.0 * param.clamp(0.0, 1.0)) as u8;
+        // Interactions only once the sheet is nearly home.
+        let interactive = !closing && open_t >= 0.6;
+
+        let mut p = ui.painter().with_clip_rect(rect);
+        // Deep shadow, so the sheet floats far off the canvas.
+        let sh_a = (scrim / 0.68).clamp(0.0, 1.0);
+        p.add(egui::epaint::Shadow {
+            offset: [0, 18],
+            blur: 46,
+            spread: 0,
+            color: crate::motion::fade(pal.overlay_scrim, 0.85 * sh_a),
+        }.as_shape(rect, CornerRadius::same(corner)));
+        // Body: dark glass — a lifted slate over the veil.
+        let body = crate::motion::mix(pal.start_card, pal.card, 0.30);
+        p.rect_filled(rect, CornerRadius::same(corner), body);
+        // ---- Hero art, top 53% ----------------------------------------
+        let hero_h = rect.height() * 0.53;
+        let hero = Rect::from_min_size(rect.min, Vec2::new(rect.width(), hero_h));
+        match e.icon {
+            Some(t) => {
+                p.add(egui::epaint::RectShape::filled(hero, CornerRadius { nw: corner, ne: corner, sw: 0, se: 0 }, Color32::WHITE).with_texture(t, cover_uv(hero)));
+            }
+            None => {
+                p.rect_filled(hero, CornerRadius { nw: corner, ne: corner, sw: 0, se: 0 }, theme::current().panel_alt);
+                let letter: String = e.name.chars().next().map(|c| c.to_uppercase().collect()).unwrap_or_default();
+                p.text(hero.center(), egui::Align2::CENTER_CENTER, letter, crate::display::extrabold(88.0), Color32::from_white_alpha(64));
+            }
+        }
+        // Fold the art into the body with a long gradient.
+        crate::motion::gradient(&p, Rect::from_min_max(Pos2::new(hero.min.x, hero.max.y - 84.0), hero.max), Color32::from_black_alpha(0), body, false);
+        // Name on the lit plate at the art's foot.
+        let name_font = crate::display::extrabold(18.5);
+        let name_elided = elide(&p, &e.name, &name_font, (hero.width() - 28.0).max(60.0));
+        p.text(Pos2::new(hero.min.x + 16.0, hero.max.y - 30.0), egui::Align2::LEFT_CENTER, name_elided, name_font, Color32::WHITE);
+        let creator_elided = elide(&p, &format!("by {}", e.creator), &crate::display::regular(11.5), (hero.width() - 28.0).max(60.0));
+        p.text(Pos2::new(hero.min.x + 16.0, hero.max.y - 12.0), egui::Align2::LEFT_CENTER, creator_elided, crate::display::regular(11.5), Color32::from_white_alpha(205));
+        // Team Create riding the top-left, like the grid's badge.
+        if e.team_create {
+            let b = Rect::from_min_size(hero.min + Vec2::new(12.0, 10.0), Vec2::new(96.0, 19.0));
+            p.rect_filled(b, CornerRadius::same(9), Color32::from_black_alpha(150));
+            rustudio_engine::ti::paint(&p, Rect::from_center_size(b.min + Vec2::new(11.0, 9.5), Vec2::splat(12.0)), "users", Color32::WHITE);
+            p.text(b.min + Vec2::new(22.0, 9.5), egui::Align2::LEFT_CENTER, "Team Create", crate::display::semibold(10.0), Color32::WHITE);
+        }
+        // ---- Facts strip ------------------------------------------------
+        let body_min_y = hero.max.y + 12.0;
+        // One quiet line: when it was touched.
+        let sub_font = crate::display::regular(12.0);
+        let sub_elided = elide(&p, &e.sub, &sub_font, (rect.width() - 32.0).max(60.0));
+        p.text(Pos2::new(rect.min.x + 16.0, body_min_y + 8.0), egui::Align2::LEFT_CENTER, sub_elided, sub_font, pal.text_muted);
+        // ID chip: tap to copy the place id (or universe). Handler below.
+        let chip_y = body_min_y + 30.0;
+        let id_label = e.place_id.or(Some(e.universe_id));
+        let chip_text = match e.place_id {
+            Some(pid) => format!("place {pid}"),
+            None => format!("universe {}", e.universe_id),
+        };
+        let chip_font = egui::FontId::monospace(10.5);
+        let chip_w = ui.painter().layout_no_wrap(chip_text.clone(), chip_font.clone(), pal.text_dim).size().x + 28.0;
+        let chip_r = Rect::from_min_size(Pos2::new(rect.min.x + 16.0, chip_y), Vec2::new(chip_w.min(rect.width() - 32.0), 20.0));
+        p.rect_filled(chip_r, CornerRadius::same(10), pal.pill_bg);
+        p.rect_stroke(chip_r, CornerRadius::same(10), Stroke::new(1.0, pal.border), egui::StrokeKind::Inside);
+        rustudio_engine::ti::paint(&p, Rect::from_center_size(Pos2::new(chip_r.min.x + 10.0, chip_r.center().y), Vec2::splat(12.0)), "copy", pal.text_dim);
+        p.text(Pos2::new(chip_r.min.x + 19.0, chip_r.center().y), egui::Align2::LEFT_CENTER, chip_text, chip_font, pal.text_dim);
+        let chip_resp = ui.interact(chip_r, egui::Id::new("place_expansion_copy"), Sense::click());
+        if interactive && chip_resp.clicked() {
+            if let Some(id) = id_label {
+                todo.push(Do::Copy(id.to_string()));
+            }
+        }
+        if chip_resp.hovered() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        // ---- Actions ----------------------------------------------------
+        let act_h = 38.0;
+        let act_y = rect.max.y - act_h - 15.0;
+        let jug_w = 132.0;
+        let edit_w = 132.0;
+        let gap = 10.0;
+        let row_w = jug_w + edit_w + gap;
+        let mut ax = rect.center().x - row_w * 0.5;
+        // Jugar.
+        let jug_r = Rect::from_min_size(Pos2::new(ax, act_y), Vec2::new(jug_w, act_h));
+        let jug_id = egui::Id::new("place_expansion_play");
+        let jug_resp = ui.interact(jug_r, jug_id, Sense::click());
+        let jug_hov = crate::motion::hover(ui.ctx(), jug_id.with("hov"), jug_resp.hovered());
+        let jug_press = crate::motion::press(ui.ctx(), jug_id.with("press"), jug_resp.is_pointer_button_down_on());
+        let jug_r2 = crate::motion::scale(jug_r, crate::motion::press_scale(jug_press));
+        if e.place_id.is_some() {
+            ui.painter().rect_filled(jug_r2, CornerRadius::same(12), crate::motion::mix(pal.accent_hero, Color32::WHITE, 0.10 * jug_hov));
+            rustudio_engine::ti::paint(ui.painter(), Rect::from_center_size(Pos2::new(jug_r2.min.x + 21.0, jug_r2.center().y), Vec2::splat(16.0)), "player-play", pal.text_on_accent);
+            ui.painter().text(jug_r2.center() + Vec2::new(6.0, 0.0), egui::Align2::CENTER_CENTER, "Jugar", crate::display::semibold(13.5), pal.text_on_accent);
+            if interactive && jug_resp.clicked() {
+                if let Some(pid) = e.place_id {
+                    crate::browser::open_url(ui.ctx(), &format!("https://www.roblox.com/games/{pid}"));
+                }
+                e.closing_at = Some(now);
+            }
+        } else {
+            ui.painter().rect_filled(jug_r2, CornerRadius::same(12), pal.pill_bg);
+            ui.painter().text(jug_r2.center(), egui::Align2::CENTER_CENTER, "Jugar", crate::display::semibold(13.5), pal.text_dim);
+        }
+        if jug_resp.hovered() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        ax += jug_w + gap;
+        // Editar.
+        let ed_r = Rect::from_min_size(Pos2::new(ax, act_y), Vec2::new(edit_w, act_h));
+        let ed_id = egui::Id::new("place_expansion_edit");
+        let ed_resp = ui.interact(ed_r, ed_id, Sense::click());
+        let ed_hov = crate::motion::hover(ui.ctx(), ed_id.with("hov"), ed_resp.hovered());
+        let ed_press = crate::motion::press(ui.ctx(), ed_id.with("press"), ed_resp.is_pointer_button_down_on());
+        let ed_r2 = crate::motion::scale(ed_r, crate::motion::press_scale(ed_press));
+        let ed_ok = e.place_id.is_some();
+        ui.painter().rect_filled(ed_r2, CornerRadius::same(12), crate::motion::mix(pal.pill_bg, pal.pill_hover, ed_hov));
+        ui.painter().rect_stroke(ed_r2, CornerRadius::same(12), Stroke::new(1.0, crate::motion::mix(pal.border, pal.border_strong, ed_hov)), egui::StrokeKind::Inside);
+        let ed_fg = if ed_ok { pal.text } else { pal.text_dim };
+        rustudio_engine::ti::paint(ui.painter(), Rect::from_center_size(Pos2::new(ed_r2.min.x + 19.0, ed_r2.center().y), Vec2::splat(15.0)), "edit", ed_fg);
+        ui.painter().text(ed_r2.center() + Vec2::new(6.0, 0.0), egui::Align2::CENTER_CENTER, "Editar", crate::display::semibold(13.5), ed_fg);
+        if interactive && ed_ok && ed_resp.clicked() {
+            if let Some(pid) = e.place_id {
+                todo.push(Do::Cloud(pid, false));
+            }
+            e.closing_at = Some(now);
+        }
+        if ed_resp.hovered() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        // The chevron-up collapse affordance, riding the card's foot.
+        let chev_r = Rect::from_center_size(Pos2::new(rect.center().x, rect.max.y - 6.5), Vec2::new(54.0, 11.0));
+        let chev_id = egui::Id::new("place_expansion_close");
+        let chev_resp = ui.interact(chev_r, chev_id, Sense::click());
+        rustudio_engine::ti::paint(ui.painter(), Rect::from_center_size(chev_r.center(), Vec2::splat(12.0)), "chevron-up", if chev_resp.hovered() { pal.text } else { pal.text_muted });
+        if interactive && chev_resp.clicked() {
+            e.closing_at = Some(now);
+        }
+        if chev_resp.hovered() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        // Sheet rim light.
+        ui.painter().rect_stroke(rect, CornerRadius::same(corner), Stroke::new(1.0, crate::motion::mix(pal.border, pal.accent, 0.28)), egui::StrokeKind::Inside);
+
+        // Done? The close collapse lands on the grid card.
+        let finished = matches!(close_t, Some(ct) if ct >= 1.0);
+        if !finished {
+            if close_t.is_some() || open_t < 1.0 {
+                ui.ctx().request_repaint();
+            }
+            self.start.card_open = Some(e);
+        }
     }
 
     /// A foldable section header (click to fold). Returns whether it's open.
@@ -1587,7 +1731,7 @@ impl Editor {
                         .unwrap_or(o.experience.as_str());
                     let sub = format!("Opened {}", ago(now, recent[i].opened_at));
                     let icon = self.start.icons.get(&o.universe_id).map(|t| t.id());
-                    let r = card(ui, card_w, display_name, &sub, |p, rect| icon_thumb(p, rect, icon, display_name));
+                    let r = card(ui, card_w, &display_name, &sub, |p, rect| icon_thumb(p, rect, icon, &display_name));
                     let r = r.on_hover_text(format!(
                         "{} by {}\nplace {} · universe {}",
                         exp_title,
@@ -1596,7 +1740,19 @@ impl Editor {
                         o.universe_id
                     ));
                     if r.clicked() {
-                        todo.push(Do::Cloud(o.place_id, false));
+                        let ic = self.start.icons.get(&o.universe_id).map(|t| t.id());
+                        self.start.card_open = Some(CardExpansion {
+                            place_id: Some(o.place_id),
+                            universe_id: o.universe_id,
+                            name: display_name.clone(),
+                            creator: o.creator_label(),
+                            sub: sub.clone(),
+                            team_create: false,
+                            icon: ic,
+                            origin: r.rect,
+                            opened_at: std::time::Instant::now(),
+                            closing_at: None,
+                        });
                     }
                     r.context_menu(|ui| {
                         if ui.button(rustudio_core::i18n::t("Open")).clicked() {
@@ -2189,9 +2345,19 @@ impl Editor {
             });
             let r = r.on_hover_text(format!("{}\nby {} · universe {}", e.name, creator(e), e.id));
             if r.clicked() {
-                if let Some(p) = e.root_place_id {
-                    todo.push(Do::Cloud(p, false));
-                }
+                let ic = self.start.icons.get(&e.id).map(|t| t.id());
+                self.start.card_open = Some(CardExpansion {
+                    place_id: e.root_place_id,
+                    universe_id: e.id,
+                    name: e.name.clone(),
+                    creator: creator(e),
+                    sub: sub.clone(),
+                    team_create: e.team_create == Some(true),
+                    icon: ic,
+                    origin: r.rect,
+                    opened_at: std::time::Instant::now(),
+                    closing_at: None,
+                });
             }
             r.context_menu(|ui| {
                 if let Some(p) = e.root_place_id {
@@ -2216,6 +2382,15 @@ impl Editor {
         });
         self.experience_buttons(ui, key, src, exps.len(), shown, todo);
     }
+}
+
+/// Linear interpolation between two rects (per-edge lerp); `t` may
+/// overshoot 1.0 for a springy expand.
+fn lerp_rect(a: Rect, b: Rect, t: f32) -> Rect {
+    Rect::from_min_max(
+        Pos2::new(a.min.x + (b.min.x - a.min.x) * t, a.min.y + (b.min.y - a.min.y) * t),
+        Pos2::new(a.max.x + (b.max.x - a.max.x) * t, a.max.y + (b.max.y - a.max.y) * t),
+    )
 }
 
 fn creator(e: &Experience) -> String {
@@ -2267,6 +2442,11 @@ fn overline(ui: &egui::Ui, top_left: Pos2, text: &str, size: f32, spacing: f32, 
 /// or ID. Docked on the hero's bottom edge; painted at `r`, which the
 /// caller has sized and positioned. Returns the field's response, the
 /// place to open if any, and whether refresh was asked.
+/// The command bar, redesigned as one floating capsule: search glyph in
+/// the accent, a hint that promises both jobs (search and paste), a pair
+/// of real key caps teaching Ctrl+K, a ghost refresh, and — the moment
+/// what you typed parses as a place — the capsule grows a single accent
+/// "Open" action where the keys were.
 fn command_bar(
     ui: &mut egui::Ui,
     id_salt: &str,
@@ -2280,51 +2460,54 @@ fn command_bar(
     let ft = crate::motion::hover(ui.ctx(), edit_id.with("focus"), focused);
     let parse = parse_place_ref(value.as_str()).ok();
     let p = ui.painter().clone();
-    // Focus glow, then a floating plate.
+    let radius = r.height() * 0.5;
+    // Focus: an accent glow pooled behind the capsule, quiet.
     if ft > 0.01 {
-        crate::motion::radial_glow(&p, r.center(), r.width() * 0.52, pal.accent_hero, 0.10 * ft);
+        crate::motion::radial_glow(&p, r.center(), r.width() * 0.5, pal.accent_hero, 0.10 * ft);
     }
+    // Deep, soft shadow — the capsule floats above the canvas.
     p.add(egui::epaint::Shadow {
-        offset: [0, 5],
-        blur: 16,
+        offset: [0, 6],
+        blur: 20,
         spread: 0,
         color: crate::motion::fade(pal.overlay_scrim, 0.55),
-    }.as_shape(r, CornerRadius::same(16)));
-    crate::motion::gradient(&p, r, crate::motion::mix(pal.input_bg, pal.card, 0.55), pal.input_bg, false);
+    }.as_shape(r, CornerRadius::same(radius as u8)));
+    // Glass body: a diagonal, barely-there gradient.
+    crate::motion::gradient(&p, r, crate::motion::mix(pal.input_bg, pal.card, 0.42), pal.input_bg, false);
     p.rect_stroke(
         r,
-        CornerRadius::same(16),
-        Stroke::new(1.0 + 0.75 * ft, crate::motion::mix(pal.border, pal.accent, 0.35 + 0.65 * ft)),
+        CornerRadius::same(radius as u8),
+        Stroke::new(1.0 + 0.7 * ft, crate::motion::mix(pal.border, pal.accent, 0.32 + 0.6 * ft)),
         egui::StrokeKind::Inside,
     );
-    // A whisper of top light inside the plate.
+    // A whisper of light along the top rim.
     p.rect_filled(
         Rect::from_min_max(r.min, Pos2::new(r.max.x, r.min.y + 1.5)),
-        CornerRadius { nw: 16, ne: 16, sw: 0, se: 0 },
-        Color32::from_white_alpha(if pal.is_light { 70 } else { 26 }),
+        CornerRadius { nw: radius as u8, ne: radius as u8, sw: 0, se: 0 },
+        Color32::from_white_alpha(if pal.is_light { 64 } else { 20 }),
     );
-    // Leading disc: search, or a globe once the input parses as a place.
-    let disc_r = Rect::from_center_size(Pos2::new(r.min.x + 12.0 + 13.0, r.center().y), Vec2::splat(26.0));
-    p.circle_filled(disc_r.center(), 13.0, crate::motion::fade(pal.accent, 0.16 + 0.14 * ft));
-    rustudio_engine::ti::paint(&p, disc_r.shrink(7.0), if parse.is_some() { "world" } else { "search" }, pal.accent);
-    // Reserve the trailing slot: the widest arrangement is x + kbd + refresh.
+    // Leading glyph, bare in the accent — no disc, no circle.
+    rustudio_engine::ti::paint(&p, Rect::from_center_size(Pos2::new(r.min.x + 21.0, r.center().y), Vec2::splat(18.0)), if parse.is_some() { "world" } else { "search" }, pal.accent);
+    // Reserve the trailing slot.
     let right_pad = if busy {
-        42.0
+        46.0
     } else if parse.is_some() {
-        104.0
+        96.0
+    } else if value.is_empty() {
+        108.0
     } else {
-        116.0
+        138.0
     };
     let text_rect = Rect::from_min_max(
-        Pos2::new(r.min.x + 12.0 + 26.0 + 10.0, r.min.y + 4.0),
-        Pos2::new((r.max.x - right_pad).max(r.min.x + 54.0), r.max.y - 4.0),
+        Pos2::new(r.min.x + 40.0, r.min.y + 3.0),
+        Pos2::new((r.max.x - right_pad).max(r.min.x + 56.0), r.max.y - 3.0),
     );
     let resp = ui.put(
         text_rect,
         egui::TextEdit::singleline(value)
             .id(edit_id)
             .frame(egui::Frame::NONE)
-            .font(egui::FontId::proportional(14.0))
+            .font(egui::FontId::proportional(14.5))
             .text_color(pal.text)
             .hint_text(RichText::new(rustudio_core::i18n::t("Search or paste a place ID / URL…")).color(pal.text_dim))
             .vertical_align(egui::Align::Center),
@@ -2338,11 +2521,11 @@ fn command_bar(
     let mut place = None;
     let mut refresh = false;
     if busy {
-        let sr = Rect::from_center_size(Pos2::new(r.max.x - 22.0, r.center().y), Vec2::splat(20.0));
+        let sr = Rect::from_center_size(Pos2::new(r.max.x - 23.0, r.center().y), Vec2::splat(20.0));
         ui.put(sr, egui::Spinner::new().size(14.0).color(pal.text_muted));
     } else if let Some(parsed) = parse {
-        // The field becomes the action.
-        let btn_w = 78.0;
+        // The capsule becomes the action: one accent pill at the right.
+        let btn_w = 72.0;
         let br = Rect::from_center_size(Pos2::new(r.max.x - 12.0 - btn_w * 0.5, r.center().y), Vec2::new(btn_w, 30.0));
         let bresp = ui.interact(br, edit_id.with("open"), Sense::click());
         let hov = crate::motion::hover(ui.ctx(), bresp.id.with("hov"), bresp.hovered());
@@ -2350,13 +2533,7 @@ fn command_bar(
         let br = crate::motion::scale(br, crate::motion::press_scale(press));
         let p = ui.painter();
         p.rect_filled(br, CornerRadius::same(15), crate::motion::mix(pal.accent, pal.accent_hover, hov));
-        p.text(
-            br.center(),
-            egui::Align2::CENTER_CENTER,
-            rustudio_core::i18n::t("Open"),
-            crate::display::semibold(13.0),
-            pal.text_on_accent,
-        );
+        p.text(br.center(), egui::Align2::CENTER_CENTER, rustudio_core::i18n::t("Open"), crate::display::semibold(13.0), pal.text_on_accent);
         if bresp.hovered() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
         }
@@ -2365,16 +2542,41 @@ fn command_bar(
         }
     } else {
         let mut x = r.max.x - 10.0;
-        // The kbd chip, always: it teaches the shortcut.
-        let chip = "CTRL K";
-        let chip_font = egui::FontId::monospace(9.0);
-        let cw = ui.painter().layout_no_wrap(chip.to_string(), chip_font.clone(), pal.text_dim).size().x + 14.0;
-        let chip_r = Rect::from_min_max(Pos2::new(x - cw, r.center().y - 10.0), Pos2::new(x, r.center().y + 10.0));
+        // Refresh: a quiet ghost glyph.
+        let rr = Rect::from_center_size(Pos2::new(x - 13.0, r.center().y), Vec2::splat(26.0));
+        let rresp = ui.interact(rr, edit_id.with("refresh"), Sense::click());
+        let hov = crate::motion::hover(ui.ctx(), rresp.id.with("hov"), rresp.hovered());
         let p = ui.painter();
-        p.rect_filled(chip_r, CornerRadius::same(6), pal.pill_bg);
-        p.rect_stroke(chip_r, CornerRadius::same(6), Stroke::new(1.0, pal.border), egui::StrokeKind::Inside);
-        p.text(chip_r.center(), egui::Align2::CENTER_CENTER, chip, chip_font, pal.text_muted);
-        x = chip_r.min.x - 8.0;
+        p.rect_filled(rr, CornerRadius::same(8), crate::motion::mix(pal.pill_bg, pal.pill_hover, hov));
+        rustudio_engine::ti::paint(p, rr.shrink(6.0), "refresh", crate::motion::mix(pal.text_muted, pal.text, hov));
+        if rresp.hovered() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        if rresp.on_hover_text(rustudio_core::i18n::t("Refresh")).clicked() {
+            refresh = true;
+        }
+        x = rr.min.x - 8.0;
+        // Key caps: two real little keys, not a chip.
+        let cap_font = egui::FontId::monospace(9.5);
+        let ctrl_w = 34.0;
+        let k_w = 20.0;
+        let cap_h = 19.0;
+        let draw_cap = |p: &egui::Painter, right: f32, width: f32, label: &str| -> Rect {
+            let cap_r = Rect::from_min_max(
+                Pos2::new(right - width, r.center().y - cap_h * 0.5),
+                Pos2::new(right, r.center().y + cap_h * 0.5),
+            );
+            // A real key: wider top, short body, hairline rim, glyph.
+            p.rect_filled(cap_r, CornerRadius::same(5), pal.pill_bg);
+            p.rect_stroke(cap_r, CornerRadius::same(5), Stroke::new(1.0, pal.border_strong), egui::StrokeKind::Inside);
+            let top = Rect::from_min_max(cap_r.min, Pos2::new(cap_r.max.x, cap_r.min.y + 1.0));
+            p.rect_filled(top, CornerRadius { nw: 5, ne: 5, sw: 0, se: 0 }, Color32::from_white_alpha(18));
+            p.text(cap_r.center(), egui::Align2::CENTER_CENTER, label, cap_font.clone(), pal.text_muted);
+            cap_r
+        };
+        let k_r = draw_cap(&p, x, k_w, "K");
+        let ctrl_r = draw_cap(&p, k_r.min.x - 4.0, ctrl_w, "CTRL");
+        x = ctrl_r.min.x - 8.0;
         // Clear, when there is something to clear.
         if !value.is_empty() {
             let cr = Rect::from_center_size(Pos2::new(x - 9.0, r.center().y), Vec2::splat(18.0));
@@ -2391,20 +2593,6 @@ fn command_bar(
             if cresp.hovered() {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
             }
-            x = cr.min.x - 8.0;
-        }
-        // Refresh, dimmed while busy (handled above).
-        let rr = Rect::from_center_size(Pos2::new(x - 13.0, r.center().y), Vec2::splat(26.0));
-        let rresp = ui.interact(rr, edit_id.with("refresh"), Sense::click());
-        let hov = crate::motion::hover(ui.ctx(), rresp.id.with("hov"), rresp.hovered());
-        let p = ui.painter();
-        p.rect_filled(rr, CornerRadius::same(8), crate::motion::mix(pal.pill_bg, pal.pill_hover, hov));
-        rustudio_engine::ti::paint(p, rr.shrink(6.0), "refresh", crate::motion::mix(pal.text_muted, pal.text, hov));
-        if rresp.hovered() {
-            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-        }
-        if rresp.on_hover_text(rustudio_core::i18n::t("Refresh")).clicked() {
-            refresh = true;
         }
     }
     (resp, place, refresh)
@@ -2514,10 +2702,10 @@ fn paint_card(ui: &egui::Ui, r: Rect, hov: bool, title: &str, sub: &str, tag: Op
         cr = Rect::from_center_size(cr.center(), cr.size() * dscale);
     }
     if arrive < 0.999 {
-        cr = cr.translate(egui::vec2(0.0, 10.0 * (1.0 - arrive)));
+        cr = cr.translate(egui::vec2(0.0, 15.0 * (1.0 - arrive.min(1.0))));
     }
     let mut p = ui.painter().with_clip_rect(cr.expand(3.0));
-    let opacity = arrive * dalpha;
+    let opacity = (arrive * dalpha).min(1.0);
     if opacity < 0.999 {
         p.set_opacity(opacity);
     }
@@ -2532,15 +2720,35 @@ fn paint_card(ui: &egui::Ui, r: Rect, hov: bool, title: &str, sub: &str, tag: Op
         p.add(shadow.as_shape(cr, CornerRadius::same(16)));
     }
     thumb(&p, cr);
-    // The scrim: art fades to black at the foot, whatever the art is, so the
-    // text is always legible.
-    let scrim_top = cr.max.y - cr.height() * 0.54;
+    // The frosted name plate: a deep, soft-focus scrim over the foot of the
+    // art with a hairline light seam where the glass meets the image, so
+    // the type sits on blurred light, not on a hard band.
+    let scrim_top = cr.max.y - cr.height() * 0.52;
     crate::motion::gradient(
         &p,
         Rect::from_min_max(Pos2::new(cr.min.x, scrim_top), cr.max),
         Color32::from_black_alpha(0),
-        Color32::from_black_alpha(208),
+        Color32::from_black_alpha(216),
         false,
+    );
+    // A second, tighter plate right at the foot sells the blur: near-black,
+    // lifted off the bottom of the card by a hair.
+    let plate_h = 46.0 * m.scale * dscale;
+    p.rect_filled(
+        Rect::from_min_max(
+            Pos2::new(cr.min.x, cr.max.y - plate_h),
+            cr.max,
+        ),
+        CornerRadius { nw: 0, ne: 0, sw: 16, se: 16 },
+        Color32::from_black_alpha(64),
+    );
+    p.rect_filled(
+        Rect::from_min_max(
+            Pos2::new(cr.min.x + 10.0, cr.max.y - plate_h),
+            Pos2::new(cr.max.x - 10.0, cr.max.y - plate_h + 1.0),
+        ),
+        CornerRadius::ZERO,
+        Color32::from_white_alpha(26),
     );
     // A whisper of light along the top edge: the card sits in glass.
     p.rect_filled(
@@ -2561,11 +2769,21 @@ fn paint_card(ui: &egui::Ui, r: Rect, hov: bool, title: &str, sub: &str, tag: Op
         p.galley(egui::pos2(cr.min.x + 13.0, cr.max.y - 47.0 * m.scale), galley, Color32::WHITE);
     }
     let font = crate::display::semibold(m.body * dscale);
-    let title_elided = elide(&p, title, &font, (cr.width() - 26.0).max(20.0));
+    let title_elided = elide(&p, title, &font, (cr.width() - 52.0).max(20.0));
     p.text(Pos2::new(cr.min.x + 13.0, cr.max.y - 27.5 * m.scale), egui::Align2::LEFT_CENTER, title_elided, font, Color32::WHITE);
     let small = crate::display::regular((m.small - 0.5).max(9.0) * dscale);
-    let sub_elided = elide(&p, sub, &small, (cr.width() - 26.0).max(20.0));
+    let sub_elided = elide(&p, sub, &small, (cr.width() - 52.0).max(20.0));
     p.text(Pos2::new(cr.min.x + 13.0, cr.max.y - 10.5 * m.scale), egui::Align2::LEFT_CENTER, sub_elided, small, Color32::from_white_alpha(214));
+    // The "open" affordance: a small chevron riding the bottom-right, only
+    // while hovered — the card is a doorway, not just a button.
+    if t > 0.02 {
+        rustudio_engine::ti::paint(
+            &p,
+            Rect::from_center_size(Pos2::new(cr.max.x - 18.0, cr.max.y - 16.0 * m.scale), Vec2::splat(13.0 * m.scale)),
+            "chevron-down",
+            Color32::from_white_alpha((150.0 * t) as u8),
+        );
+    }
     p.rect_stroke(
         cr,
         CornerRadius::same(16),
@@ -2651,17 +2869,32 @@ fn paint_eye(p: &egui::Painter, c: Pos2, open: bool, col: Color32) {
 /// Roblox's icons), else its preview (the whole thumbnail: the 3D view the
 /// last time it was opened), else a tile with its initials in a colour
 /// from its name.
+/// UVs that make a square texture *cover* a landscape (or portrait) rect
+/// without stretching it: the excess axis is cropped evenly.
+fn cover_uv(r: Rect) -> egui::Rect {
+    let w = r.width().max(1.0);
+    let h = r.height().max(1.0);
+    if w >= h {
+        let vis = h / w;
+        let u = (1.0 - vis) * 0.5;
+        egui::Rect::from_min_max(Pos2::new(u, 0.0), Pos2::new(u + vis, 1.0))
+    } else {
+        let vis = w / h;
+        let v = (1.0 - vis) * 0.5;
+        egui::Rect::from_min_max(Pos2::new(0.0, v), Pos2::new(1.0, v + vis))
+    }
+}
+
 fn custom_thumb(p: &egui::Painter, r: Rect, tex: Option<egui::TextureId>, full: bool, name: &str) {
-    let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
     if let (Some(t), true) = (tex, full) {
-        p.add(egui::epaint::RectShape::filled(r, CornerRadius::same(16), Color32::WHITE).with_texture(t, uv));
+        p.add(egui::epaint::RectShape::filled(r, CornerRadius::same(16), Color32::WHITE).with_texture(t, cover_uv(r)));
         return;
     }
     p.rect_filled(r, CornerRadius::same(16), theme::current().panel_alt);
     let side = (r.height() * 0.44).min(r.width() - 34.0).max(46.0);
     let ir = Rect::from_center_size(Pos2::new(r.center().x, r.center().y - r.height() * 0.14), Vec2::splat(side));
     if let Some(t) = tex {
-        p.add(egui::epaint::RectShape::filled(ir, CornerRadius::same(12), Color32::WHITE).with_texture(t, uv));
+        p.add(egui::epaint::RectShape::filled(ir, CornerRadius::same(12), Color32::WHITE).with_texture(t, cover_uv(ir)));
         return;
     }
     let h = name.bytes().fold(7u32, |a, b| a.wrapping_mul(31).wrapping_add(b as u32));
@@ -2697,24 +2930,30 @@ fn group_id(key: &str) -> Option<u64> {
     key.strip_prefix("group:")?.parse().ok()
 }
 
-/// The experience's icon, centred on a soft panel; a letter tile until it
-/// loads. The icon sits above the scrim's text zone.
+/// The experience's art, full-bleed: the card IS the picture. A square
+/// thumbnail cover-crops to the card's shape (no stretching), over a soft
+/// glow; until it loads, a tinted letter tile fills the same frame. The
+/// darkened name plate is painted by `paint_card` on top.
 fn icon_thumb(p: &egui::Painter, r: Rect, icon: Option<egui::TextureId>, name: &str) {
     p.rect_filled(r, CornerRadius::same(16), theme::current().panel_alt);
-    crate::motion::radial_glow(p, Pos2::new(r.center().x, r.center().y - r.height() * 0.18), r.width() * 0.75, Color32::WHITE, 0.05);
-    let side = (r.height() * 0.50).min(r.width() - 34.0).max(46.0);
-    let ir = Rect::from_center_size(Pos2::new(r.center().x, r.center().y - r.height() * 0.14), Vec2::splat(side));
-    let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
+    crate::motion::radial_glow(p, Pos2::new(r.center().x, r.min.y + r.height() * 0.38), r.width() * 0.78, Color32::WHITE, 0.05);
+    let uv = cover_uv(r);
     match icon {
         Some(t) => {
-            p.add(egui::epaint::RectShape::filled(ir, CornerRadius::same(12), Color32::WHITE).with_texture(t, uv));
+            p.add(egui::epaint::RectShape::filled(r, CornerRadius::same(16), Color32::WHITE).with_texture(t, uv));
         }
         None => {
             let h = name.bytes().fold(7u32, |a, b| a.wrapping_mul(31).wrapping_add(b as u32));
             let c = Color32::from_rgb(60 + (h % 90) as u8, 70 + ((h >> 8) % 80) as u8, 110 + ((h >> 16) % 100) as u8);
-            p.rect_filled(ir, CornerRadius::same(12), c);
+            p.rect_filled(r, CornerRadius::same(16), c);
             let letter: String = name.chars().next().map(|c| c.to_uppercase().collect()).unwrap_or_default();
-            p.text(ir.center(), egui::Align2::CENTER_CENTER, letter, egui::FontId::proportional(34.0), Color32::WHITE);
+            p.text(
+                Pos2::new(r.center().x, r.center().y - r.height() * 0.10),
+                egui::Align2::CENTER_CENTER,
+                letter,
+                egui::FontId::proportional(46.0),
+                Color32::from_white_alpha(235),
+            );
         }
     }
 }
