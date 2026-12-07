@@ -343,7 +343,7 @@ impl Bootstrapper {
                         ui.add_space(6.0);
                         ui.label(
                             RichText::new(format!("v{}  ·  {}", env!("CARGO_PKG_VERSION"), t("Android Edition")))
-                                .font(FontId::monospace(10.0))
+                                .font(crate::display::regular(10.0))
                                 .color(pal.text_dim),
                         );
                         ui.add_space(16.0);
