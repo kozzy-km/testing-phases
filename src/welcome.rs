@@ -217,7 +217,10 @@ impl Welcome {
                 ctx.load_texture(format!("ruppy_{i}"), ci, egui::TextureOptions::LINEAR)
             })
             .collect();
-        let arr: [egui::TextureHandle; 6] = textures.try_into().expect("six illustrations");
+        let arr: [egui::TextureHandle; 6] = match textures.try_into() {
+            Ok(arr) => arr,
+            Err(_) => panic!("six illustrations"),
+        };
         self.ruppy = Some(arr.clone());
         arr
     }
