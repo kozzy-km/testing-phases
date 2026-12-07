@@ -56,7 +56,6 @@ pub mod brand_paths;
 pub mod window_fx;
 pub mod list_fx;
 pub mod start_fx;
-pub mod glass;
 pub mod ui_bounds;
 pub mod exit_fx;
 pub mod layout_fx;

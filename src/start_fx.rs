@@ -243,33 +243,39 @@ pub fn pill_to_paint() -> Option<Rect> {
     FX.with(|f| f.borrow().pill_draw)
 }
 
-/// Opacity and horizontal offset for the section body, after a section change.
-pub fn section(ctx: &Context, key: &str) -> (f32, f32) {
+/// Horizontal offset for the section body, after a section change.
+///
+/// The cross-fade is gone: on egui an opacity dip punches straight through
+/// to whatever is painted behind, which read on screen as the whole canvas
+/// washing out gray for a beat. A tab switch is now an instant content cut
+/// with a whisper of travel — the bottom bar's pill does the talking.
+/// The page's entrance clock is deliberately NOT reset here, so tapping a
+/// tab no longer replays the whole arrival.
+pub fn section(ctx: &Context, key: &str) -> f32 {
     if !crate::motion::enabled() {
         FX.with(|f| {
             let mut f = f.borrow_mut();
             f.section = key.to_string();
             f.section_at = None;
         });
-        return (1.0, 0.0);
+        return 0.0;
     }
     FX.with(|f| {
         let mut f = f.borrow_mut();
         if f.section != key {
             f.section = key.to_string();
             f.section_at = Some(Instant::now());
-            f.born = Some(Instant::now());
         }
         let Some(at) = f.section_at else {
-            return (1.0, 0.0);
+            return 0.0;
         };
-        let t = crate::motion::progress(at.elapsed().as_secs_f32(), 0.26);
+        let t = crate::motion::progress(at.elapsed().as_secs_f32(), 0.16);
         ctx.request_repaint();
         if t >= 1.0 {
             f.section_at = None;
-            return (1.0, 0.0);
+            return 0.0;
         }
-        (0.15 + 0.85 * t, 16.0 * (1.0 - t))
+        12.0 * (1.0 - t)
     })
 }
 
