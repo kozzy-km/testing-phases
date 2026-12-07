@@ -85,24 +85,29 @@
   background removed (the transparent white mark), so it floats over the boot
   glow instead of sitting on a black plate. Wide marks now scale up to fill
   the app icon instead of leaving it half empty.
-- **First-launch setup wizard** (`src/welcome.rs`): a large floating window over
-  the Start Page, shown once after the Bootstrapper finishes downloading assets.
-  Three steps with **Back** / **Next**, a **Skip** escape at any point, and
-  **Finish** on the last step:
-  1. **Theme** - Creator, Studio, Dark, Light (and Christmas in season), applied
-     live so the window itself previews the choice.
-  2. **Screen size** - the DPI / UI-scale quick adjustment: Auto, a 50-200%
-     slider and preset chips, previewed in the mock-up and committed on continue
-     so dragging never re-lays-out the window under the finger.
-  3. **Mouse and touchpad** - pointer on/off, sensitivity, scroll speed, tap to
-     click, double-tap drag, two-finger right click, natural scroll, auto-hide
-     and pointer opacity. Reuses the Settings labels, so it is fully translated.
-  Each step has an animated preview drawn entirely with painter arithmetic: a
-  miniature Studio with a sliding ribbon tab, a rotating selected part, Explorer
-  and Properties (scaling with the chosen DPI), and a touchpad whose finger
-  traces a figure-eight while the cursor answers at the chosen sensitivity, with
-  tap ripples and a two-finger scroll phase. No textures, no retained meshes.
-  Reopen it any time from **Settings > Interface > Setup wizard > Run setup again**.
+- **First-launch setup wizard** (`src/welcome.rs`): redesigned from scratch as a
+  phone-first introduction that owns the screen, shown once after the
+  Bootstrapper finishes downloading assets. Painted in the illustrations' own
+  palette — deep indigo ink, one periwinkle accent and Ruppy's light lavender
+  speech bubble — with every line of text set in Epilogue (text / medium /
+  semibold / bold / extrabold), large thumb-tall targets throughout (a
+  full-width primary bar, a quiet circle Back) and four steps with
+  **Back** / **Continue**, **Skip setup** at any point and a launch flourish on
+  the way out:
+  1. **Appearance** — Creator, Studio and Light as live miniature editor
+     previews, applied instantly; Dark and Christmas stay in Settings.
+  2. **Display** — interface size as a chunky segmented control (Compact /
+     Default / Large) with a giant Aa demo, or Automatic from screen density.
+  3. **Controls** — one big pointer toggle with sensitivity pills. The rest of
+     the pointer options live in Settings, where they always have.
+  4. **Account** — two full-width rows: sign in to Roblox, or keep it local.
+  Ruppy leads every step — springing in on turns, bobbing lazily, and speaking
+  through a docked light bubble whose words land one by one. An entrance ring
+  blooms on open, a 3-px periwinkle hairline tracks progress, and step changes
+  slide and fade directionally. Finish plays the launch flourish (Ruppy catches
+  the rocket, sparks fly, "Let's build!") before the Start Page opens. All new
+  strings are translated into the nine non-English UI languages. Reopen it any
+  time from **Settings > Interface > Setup wizard > Run setup again**.
 - **Full-screen Android boot screen.** The pre-launch update and asset download
   screen no longer floats a small card in the middle of the display: it owns the
   whole viewport, with the RForge crab mark springing in over a slow breathing
