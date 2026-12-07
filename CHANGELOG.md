@@ -40,6 +40,22 @@
   from the ink and one dying ring — replacing the old uniform dimmer fade.
   The boot meter was redesigned as a quiet slim line: recessed dark track,
   two-tone gradient fill, a single slow sheen, no glow plug or stripes.
+- **Redesigned the Start Page** (`src/start_page.rs`): the launch deck, not a
+  stack of bordered rows. The rail now carries a proper lockup (mark +
+  letterspaced "Studio for Android" tagline), one loud accent **New Experience**
+  action with a plus disc and Ctrl+N chip, the two file actions as one segmented
+  card with hairline, letterspaced section overlines, a soft sliding active
+  indicator with a bright leading bar, an account card with a presence dot and
+  chevron into the account sheet, and capsule filter pills. The canvas opens
+  with a greeting (accent overline "Welcome back" / "Welcome to RForge" over
+  the display line "What are we making today?") over a whisper of accent light
+  pooling at the top; the search field is taller with a new placeholder.
+  Templates head the page under a "Create" overline with a display heading;
+  template cards show their kind as a letterspaced tag over the title
+  ("Gameplay", "Blank", "Themed", "My Template"). Section counts live in
+  quiet chips, Recent Files use file-type glyphs in rounded tiles, cards are
+  12-px radius throughout, and the Open button / pills are capsules. All new
+  strings are translated into the nine non-English UI languages.
 - **New isotype.** The brand mark is now the rounded claw isotype the team
   provided, replacing the old one everywhere it appears: the Android launcher
   icon, the native window icon, the in-app mark (tinted to the theme, so the
