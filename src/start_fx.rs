@@ -386,8 +386,8 @@ mod tests {
         end();
         let r = Rect::from_min_size(Pos2::new(140.0, 320.0), egui::vec2(40.0, 40.0));
         assert_eq!(bar_pill(&c, Some(r)).unwrap().min.x, 140.0);
-        assert_eq!(section(&c, "home"), (1.0, 0.0));
-        assert_eq!(section(&c, "recent"), (1.0, 0.0));
+        assert_eq!(section(&c, "home"), 0.0);
+        assert_eq!(section(&c, "recent"), 0.0);
         assert_eq!(card(&c, 7), 1.0);
         end();
     }
