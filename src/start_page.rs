@@ -892,7 +892,7 @@ impl Editor {
         let refresh_w = 38.0;
         let title_w = if compact { avail } else { (avail * 0.44).clamp(170.0, 330.0) };
         let search_w = if compact { (avail - refresh_w - 8.0).max(120.0) } else { (avail - title_w - refresh_w - 16.0).max(140.0) };
-        let search_row = |ui: &mut egui::Ui, w: f32| {
+        let mut search_row = |ui: &mut egui::Ui, w: f32| {
             rounded_icon_input(
                 ui,
                 "start_search_input",
@@ -1128,7 +1128,7 @@ impl Editor {
                         Pos2::new(pill.min.x + 3.0, pill.center().y - 8.0),
                         Vec2::new(3.0, 16.0),
                     );
-                    p.rect_filled(bar, CornerRadius::same(1.5), theme::current().accent);
+                    p.rect_filled(bar, CornerRadius::same(2), theme::current().accent);
                 }
                 let mut groups_said = false;
                 for (key, label, icon_name, indent) in entries {
