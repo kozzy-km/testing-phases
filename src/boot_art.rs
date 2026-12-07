@@ -14,22 +14,6 @@ pub(crate) fn seeded(i: u32, salt: u32) -> f32 {
     (x & 0xffffff) as f32 / 0xffffff as f32
 }
 
-/// The blink: 0 eyes open, 1 lids closed. One gentle 360 ms close every ~4.7
-/// seconds; the sin^1.35 profile eases in and out so it reads as a lid, not
-/// a switch.
-fn blink_at(t: f32) -> f32 {
-    const PERIOD: f32 = 4.7;
-    const DUR: f32 = 0.36;
-    let bt = t.rem_euclid(PERIOD);
-    if bt >= DUR {
-        return 0.0;
-    }
-    let x = bt / DUR;
-    (x * std::f32::consts::PI).sin().powf(1.35)
-}
-
-/// The workshop at rest: a deep falling gradient, a vignette that closes the
-/// corners, and slow dust motes drifting up through the light.
 /// The boot screen's painted background (canvas falloff, warmth pooling low,
 /// vignette, rising dust motes). Shared with the first-launch wizard so the
 /// download screen and the onboarding that follows it read as one surface.

@@ -806,6 +806,20 @@ fn disc(cx: f32, cy: f32, rx: f32, ry: f32) -> Vec<Pos2> {
         .collect()
 }
 
+/// The blink: 0 eyes open, 1 lids closed. One gentle 360 ms close every ~4.7
+/// seconds; the sin^1.35 profile eases in and out so it reads as a lid, not
+/// a switch.
+fn blink_at(t: f32) -> f32 {
+    const PERIOD: f32 = 4.7;
+    const DUR: f32 = 0.36;
+    let bt = t.rem_euclid(PERIOD);
+    if bt >= DUR {
+        return 0.0;
+    }
+    let x = bt / DUR;
+    (x * std::f32::consts::PI).sin().powf(1.35)
+}
+
 /// Warm 4-point stars rising and fading around the hero: two crossed convex
 /// diamonds each, deterministic from the seed so they never pop.
 fn paint_sparkles(p: &egui::Painter, center: Pos2, mark_h: f32, elapsed: f32, alpha_mul: f32) {
