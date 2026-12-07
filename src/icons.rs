@@ -11,7 +11,7 @@
 //! dark and light themes. The native window icon uses the opaque plate version
 //! instead, because the OS wants a real square icon.
 
-use egui::{Color32, Painter, Rect, Sense, Vec2};
+use egui::{Color32, Painter, Pos2, Rect, Sense, Vec2};
 
 /// Opaque brand plate (crab on the Creator canvas), for the native window icon.
 const LOGO_PNG: &[u8] = include_bytes!("../assets/icons/rforge-256.png");
@@ -62,6 +62,60 @@ fn paint_mark(p: &Painter, r: Rect, key: &str, bytes: &[u8], tint: Color32) {
         Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
         tint,
     );
+}
+
+/// The two eye holes of the new isotype, measured from `rforge-crab.png`
+/// (the eyes are transparent islands in the mark), in normalized texture
+/// coordinates. Used to blink Ruppy: a lid painted in the ink colour slides
+/// over each hole, which reads as closing the eye.
+const EYE_RECTS: [(f32, f32, f32, f32); 2] = [
+    (0.3867, 0.5156, 0.4629, 0.6211),
+    (0.5352, 0.5156, 0.6133, 0.6211),
+];
+
+/// The isotype with a blink. `blink` runs 0 (eyes open) to 1 (fully closed);
+/// the caller drives the timing. The lids are painted in the same ink colour
+/// the mark is tinted to, so on full close the eyes vanish into the face and
+/// only the lid's soft edge draws. The mark's ink is otherwise identical to
+/// [`paint_logo_tinted`].
+pub fn paint_logo_blink(p: &Painter, r: Rect, tint: Color32, blink: f32) {
+    paint_logo_tinted(p, r, tint);
+    let blink = blink.clamp(0.0, 1.0);
+    if blink <= 0.01 {
+        return;
+    }
+    for (x0, y0, x1, y1) in EYE_RECTS {
+        let ex = r.min.x + x0 * r.width();
+        let ey = r.min.y + y0 * r.height();
+        let ew = (x1 - x0) * r.width();
+        let eh = (y1 - y0) * r.height();
+        // The lid starts above the hole (it must overlap the ink surrounding
+        // the eye, which is the same colour, so nothing dark peeks through)
+        // and slides down to a full cover.
+        let grow = ew * 0.28;
+        let lid_w = ew + grow * 2.0;
+        let lid_full_h = eh + grow * 2.0;
+        let lid_h = lid_full_h * blink;
+        let lid = Rect::from_min_size(
+            Pos2::new(ex - grow, ey - grow),
+            Vec2::new(lid_w, lid_h),
+        );
+        let radius = egui::CornerRadius::same((ew * 0.30) as u8);
+        p.rect_filled(lid, radius, tint);
+        // A soft "lash" edge on the lid's bottom rim once it is well on the
+        // way down, so the close reads as a lid and not a rect wipe.
+        if blink > 0.55 {
+            let rim = Rect::from_min_size(
+                Pos2::new(lid.min.x + lid.width() * 0.08, lid.max.y - lid.height().min(2.2)),
+                Vec2::new(lid.width() * 0.84, 2.2),
+            );
+            p.rect_filled(
+                rim,
+                egui::CornerRadius::same(1),
+                crate::motion::fade(Color32::BLACK, 0.35 * (blink - 0.55) / 0.45),
+            );
+        }
+    }
 }
 
 /// The crab isotype, tinted to the theme's text colour.

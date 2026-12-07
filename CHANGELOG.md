@@ -25,6 +25,16 @@
   while the editor's animated. It now follows the same preference.
 
 ### Added
+- **New boot screen: Ruppy's welcome.** The pre-launch loading screen was
+  redesigned around the new isotype: Ruppy springs in with a spring, breathes
+  and bobs lazily, casts a soft ground shadow, blinks every few seconds (the
+  lid slides over the isotype's real eye holes), and is orbited by warm rising
+  sparkles over a deep gradient with a vignette and slow dust motes. The copy
+  is friendly by design: no package counters, no MB totals, no downloader
+  internals — just one calm line per phase, a slimmer meter and a rotating
+  footer of real app tips (F to frame, Ctrl+S, Explorer search, autosave…).
+  Update prompts moved to softer full-width pill buttons. All new strings are
+  translated into the nine non-English UI languages.
 - **New isotype.** The brand mark is now the rounded claw isotype the team
   provided, replacing the old one everywhere it appears: the Android launcher
   icon, the native window icon, the in-app mark (tinted to the theme, so the

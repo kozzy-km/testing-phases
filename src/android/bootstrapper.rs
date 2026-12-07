@@ -2,9 +2,13 @@
 //!
 //! Runs before the Home/Start Page opens so the user sees:
 //! 1. GitHub release update check (and in-place APK download + installer launch).
-//! 2. First-launch Roblox Studio built-in content download with live package & MB progress
-//!    (fast-paths cleanly when already cached so offline launches work without internet).
-//! 3. Reflection API dump warmup, then smooth transition into Home/Editor.
+//! 2. First-launch Roblox Studio built-in content download, fast-pathed cleanly
+//!    when already cached so offline launches work without internet.
+//! 3. Reflection API dump warmup, then a cross-fade into Home/Editor.
+//!
+//! The screen is Ruppy's home: the isotype springs in with a blink every few
+//! seconds, drifting sparkles, a soft ground shadow, friendly one-liners
+//! instead of download internals, and real app tips at the bottom.
 
 use std::time::{Duration, Instant};
 
@@ -173,8 +177,8 @@ impl Bootstrapper {
         }
     }
 
-    /// Drives the bootstrapper state machine and renders the full-screen Roblox Studio-style
-    /// splash. Call before `start_page_ui` while `is_active()` is true.
+    /// Drives the bootstrapper state machine and renders the full-screen
+    /// Ruppy boot screen. Call before `start_page_ui` while `is_active()` is true.
     pub fn show(&mut self, ctx: &egui::Context, ui: &mut egui::Ui, updater: &mut Updater) {
         self.tick(updater);
         if self.phase == Phase::Done {
@@ -201,28 +205,27 @@ impl Bootstrapper {
                 let anim = crate::motion::enabled();
 
                 // Full-screen canvas: the boot screen owns the whole viewport
-                // instead of floating a card in the middle of it. A two-colour
-                // vertical falloff gives the flat panel some depth without
-                // looking like a stock gradient.
+                // instead of floating a card in the middle of it. A deep warm
+                // falloff gives the panel depth, a vignette closes the edges,
+                // and dust motes drift up through it — the screen reads as a
+                // lit workshop at rest, not a download manager.
                 let painter = ui.painter().clone();
-                let floor = crate::motion::mix(
-                    pal.canvas,
-                    Color32::BLACK,
-                    if pal.is_light { 0.05 } else { 0.22 },
-                );
-                crate::motion::gradient(&painter, screen, pal.canvas, floor, false);
+                paint_background(&painter, screen, &pal, elapsed, anim);
 
-                // Responsive hero. The mark scales with the viewport so it reads
-                // as a splash on a tablet and still fits a small phone.
-                let mark_h = (screen.height() * 0.17).clamp(72.0, 150.0);
-                let word_h = (mark_h * 0.28).clamp(20.0, 40.0);
-                let col_w = (screen.width() - 48.0).clamp(280.0, 560.0);
+                // Responsive hero. Ruppy scales with the viewport so it reads
+                // as a splash on a tablet and still fits a small phone. The
+                // block is centred against `block_h` so the wordmark, the
+                // status line, the meter and the version line always land in
+                // the same relationship on every screen size.
+                let mark_h = (screen.height() * 0.26).clamp(96.0, 158.0);
+                let word_h = (mark_h * 0.20).clamp(16.0, 30.0);
+                let col_w = (screen.width() - 56.0).clamp(240.0, 460.0);
                 let phase_h = match &self.phase {
-                    Phase::UpdatePrompt | Phase::UpdateFailed | Phase::AssetsOffline(_) => 170.0f32,
-                    _ => 130.0f32,
+                    Phase::UpdatePrompt | Phase::UpdateFailed | Phase::AssetsOffline(_) => 168.0f32,
+                    _ => 116.0f32,
                 };
-                let block_h = mark_h + 18.0 + word_h + 12.0 + 18.0 + 24.0 + phase_h;
-                let top_pad = ((screen.height() - block_h) * 0.5).max(16.0);
+                let block_h = mark_h + 14.0 + word_h + 22.0 + 30.0 + phase_h;
+                let top_pad = ((screen.height() - block_h - 52.0) * 0.46).max(14.0);
                 let hero = Pos2::new(screen.center().x, screen.min.y + top_pad + mark_h * 0.5);
 
                 let busy = matches!(
@@ -241,46 +244,79 @@ impl Bootstrapper {
                 crate::motion::radial_glow(
                     &painter,
                     hero,
-                    mark_h * (1.45 + breath * 0.10),
+                    mark_h * (1.55 + breath * 0.16),
                     pal.accent_hero,
-                    (0.085 + breath * 0.025) * boot_t,
+                    (0.10 + breath * 0.03) * boot_t,
                 );
 
                 let inner = Rect::from_min_size(
                     Pos2::new(screen.center().x - col_w * 0.5, screen.min.y + top_pad),
-                    Vec2::new(col_w, (screen.height() - top_pad * 2.0).max(120.0)),
+                    Vec2::new(col_w, (screen.height() - top_pad - 46.0).max(120.0)),
                 );
                 ui.scope_builder(egui::UiBuilder::new().max_rect(inner), |ui| {
                     ui.set_opacity(boot_t);
                     ui.vertical_centered(|ui| {
-                        // The mark springs up into place, then keeps a barely
-                        // perceptible pulse while the boot is still working.
+                        // Ruppy, alive. The entrance is a spring that overshoots
+                        // once; the idle keeps a slow bob and a breath on the X,
+                        // and the blink fires on a gentle period — drawn as a
+                        // lid sliding over the measured eye holes of the isotype,
+                        // so the face closes instead of wiping. A soft ground
+                        // shadow counter-pulses against the bob underneath.
                         let enter = crate::motion::spring(boot_t);
-                        let pulse = if busy && anim { 1.0 + (elapsed * 1.5).sin() * 0.012 } else { 1.0 };
-                        let side = mark_h * enter * pulse;
+                        let (bob_y, stretch, blink) = if anim {
+                            let t = elapsed;
+                            let bob_y = (t * 1.55).sin() * mark_h * 0.028;
+                            let stretch = 1.0 + (t * 1.55).sin() * 0.020;
+                            (bob_y, stretch, blink_at(t))
+                        } else {
+                            (0.0, 1.0, 0.0)
+                        };
+                        let side = mark_h * enter.max(0.05);
+                        let size = Vec2::new(side * (2.0 - stretch).clamp(0.9, 1.1), side * stretch);
                         let (mark_rect, _) =
                             ui.allocate_exact_size(Vec2::splat(mark_h), egui::Sense::hover());
-                        let mark_rect =
-                            Rect::from_center_size(mark_rect.center(), Vec2::splat(side.max(1.0)));
-                        crate::icons::paint_logo(ui.painter(), mark_rect);
+                        let mark_rect = Rect::from_center_size(
+                            mark_rect.center() + Vec2::new(0.0, bob_y),
+                            size,
+                        );
+                        let p = ui.painter();
+                        if anim {
+                            let bob = (elapsed * 1.55).sin();
+                            let squash = 1.0 - (bob + 1.0) * 0.5 * 0.16;
+                            let rx = mark_h * 0.44 * squash;
+                            let ry = mark_h * 0.052 * squash;
+                            let cy = mark_rect.max.y + mark_h * 0.135;
+                            // Two stacked discs fake a soft-edged shadow: a wide
+                            // faint one and a tighter, darker core.
+                            for (k, a) in [(1.5f32, 0.20f32), (1.0, 0.36)] {
+                                p.add(egui::Shape::convex_polygon(
+                                    disc(mark_rect.center().x, cy, rx * k, ry * k),
+                                    Color32::from_black_alpha((a * boot_t * 255.0) as u8),
+                                    Stroke::NONE,
+                                ));
+                            }
+                        }
+                        crate::icons::paint_logo_blink(p, mark_rect, pal.text, blink);
 
-                        // Indeterminate phases get a rotating arc around the mark;
-                        // once there is a real percentage the meter carries the
-                        // motion instead, so the ring steps aside.
+                        // Sparkles orbiting the hero: warm 4-point stars that
+                        // rise through their cycle and fade in and out.
+                        if anim {
+                            paint_sparkles(p, hero + Vec2::new(0.0, bob_y), mark_h, elapsed, boot_t);
+                        }
+
+                        // Indeterminate phases get a rotating comet arc around
+                        // the mark; once there is a real percentage the meter is
+                        // the motion instead, so the ring steps aside.
                         let indeterminate = matches!(
                             self.phase,
                             Phase::CheckingUpdates | Phase::CheckingAssets
                         );
                         if indeterminate && anim {
-                            // A comet arc: the tail fades out along its length,
-                            // so it reads as motion rather than a rotating
-                            // bracket. Segments are cheap and need no mesh.
-                            let p = ui.painter();
-                            let radius = mark_h * 0.80;
-                            let spin = elapsed * 2.0;
+                            let radius = mark_h * 0.74;
+                            let spin = elapsed * 2.1;
                             let steps = 22;
                             let span = std::f32::consts::TAU * 0.34;
-                            let width = (mark_h * 0.022).clamp(1.5, 3.0);
+                            let width = (mark_h * 0.020).clamp(1.2, 2.4);
                             for s in 0..steps {
                                 let f0 = s as f32 / steps as f32;
                                 let f1 = (s + 1) as f32 / steps as f32;
@@ -290,38 +326,33 @@ impl Bootstrapper {
                                 let a = 0.62 * f1 * f1 * boot_t;
                                 p.line_segment(
                                     [
-                                        hero + Vec2::new(a0.cos(), a0.sin()) * radius,
-                                        hero + Vec2::new(a1.cos(), a1.sin()) * radius,
+                                        hero + Vec2::new(0.0, bob_y) + Vec2::new(a0.cos(), a0.sin()) * radius,
+                                        hero + Vec2::new(0.0, bob_y) + Vec2::new(a1.cos(), a1.sin()) * radius,
                                     ],
                                     Stroke::new(width, crate::motion::fade(pal.accent_hero, a)),
                                 );
                             }
                         }
 
-                        ui.add_space(18.0);
+                        ui.add_space(14.0);
                         let (word_rect, _) = ui.allocate_exact_size(
                             Vec2::new(col_w, word_h),
                             egui::Sense::hover(),
                         );
                         crate::icons::paint_wordmark(ui.painter(), word_rect, pal.text);
-                        ui.add_space(12.0);
+                        ui.add_space(6.0);
                         ui.label(
-                            RichText::new(format!("v{}  |  {}", env!("CARGO_PKG_VERSION"), t("Android Edition")))
-                                .font(FontId::monospace(11.0))
-                                .color(pal.text_muted),
+                            RichText::new(format!("v{}  ·  {}", env!("CARGO_PKG_VERSION"), t("Android Edition")))
+                                .font(FontId::monospace(10.0))
+                                .color(pal.text_dim),
                         );
-                        ui.add_space(24.0);
+                        ui.add_space(16.0);
 
                         match self.phase.clone() {
                             Phase::CheckingUpdates => {
                                 self.meter(ui, None);
                                 ui.add_space(10.0);
-                                ui.label(RichText::new(t("Checking for updates…")).size(13.0).color(pal.text));
-                                ui.label(
-                                    RichText::new(t("Verifying latest release & offline cache"))
-                                        .size(11.5)
-                                        .color(pal.text_muted),
-                                );
+                                ui.label(RichText::new(t("Waking up…")).size(13.0).color(pal.text));
                             }
                             Phase::UpdatePrompt => {
                                 let fallback = t("new version");
@@ -334,7 +365,7 @@ impl Bootstrapper {
                                 );
                                 ui.add_space(4.0);
                                 ui.label(
-                                    RichText::new(t("Install the latest RForge release now before opening."))
+                                    RichText::new(t("A newer RForge is ready to install."))
                                         .size(12.0)
                                         .color(pal.text_muted),
                                 );
@@ -359,12 +390,10 @@ impl Bootstrapper {
                                 ui.add_space(10.0);
                                 let ver = snap.version.as_deref().unwrap_or("update");
                                 ui.label(
-                                    RichText::new(format!("{} {ver}…", t("Downloading RForge")))
+                                    RichText::new(format!("{} {ver}…", t("Getting the latest release")))
                                         .size(13.0)
                                         .color(pal.text),
                                 );
-                                let sub = format_bytes_progress(snap.bytes_done, snap.bytes_total);
-                                ui.label(RichText::new(sub).size(11.5).color(pal.text_muted));
                             }
                             Phase::UpdateInstalled => {
                                 self.meter(ui, Some(1.0));
@@ -420,14 +449,9 @@ impl Bootstrapper {
                                 self.meter(ui, None);
                                 ui.add_space(10.0);
                                 ui.label(
-                                    RichText::new(t("Checking Roblox Studio assets…"))
+                                    RichText::new(t("Setting things up…"))
                                         .size(13.0)
                                         .color(pal.text),
-                                );
-                                ui.label(
-                                    RichText::new(t("Preparing offline-ready Studio packages"))
-                                        .size(11.5)
-                                        .color(pal.text_muted),
                                 );
                             }
                             Phase::DownloadingAssets => {
@@ -444,52 +468,15 @@ impl Bootstrapper {
                                 };
                                 self.meter(ui, frac);
                                 ui.add_space(10.0);
-                                let stage_fallback = t("Downloading Roblox Studio assets…");
-                                let raw_stage = if asset_prog.stage.is_empty() {
-                                    stage_fallback.as_ref()
-                                } else {
-                                    asset_prog.stage.as_str()
-                                };
-                                let stage = raw_stage
-                                    .strip_prefix("Studio content: ")
-                                    .unwrap_or(raw_stage);
                                 ui.label(
-                                    RichText::new(truncate_str(stage, 64))
+                                    RichText::new(t("Setting up your creative space…"))
                                         .size(13.0)
                                         .color(pal.text),
                                 );
-                                let detail = if asset_prog.packages_total > 0 && asset_prog.bytes_done > 0 {
-                                    if asset_prog.bytes_total >= asset_prog.bytes_done && asset_prog.bytes_total > 0 {
-                                        format!(
-                                            "{} {}/{}  ·  {:.1} / {:.1} {}",
-                                            t("Package"),
-                                            asset_prog.packages_done.min(asset_prog.packages_total),
-                                            asset_prog.packages_total,
-                                            asset_prog.bytes_done as f64 / 1_048_576.0,
-                                            asset_prog.bytes_total as f64 / 1_048_576.0,
-                                            t("MB downloaded"),
-                                        )
-                                    } else {
-                                        format!(
-                                            "{} {}/{}  ·  {:.1} {} ({})",
-                                            t("Package"),
-                                            asset_prog.packages_done.min(asset_prog.packages_total),
-                                            asset_prog.packages_total,
-                                            asset_prog.bytes_done as f64 / 1_048_576.0,
-                                            t("MB downloaded"),
-                                            t("saved for offline use"),
-                                        )
-                                    }
-                                } else if asset_prog.bytes_done > 0 {
-                                    format_bytes_progress(asset_prog.bytes_done, asset_prog.bytes_total)
-                                } else {
-                                    t("First-time setup — works offline once downloaded").into_owned()
-                                };
-                                ui.label(RichText::new(detail).size(11.5).color(pal.text_muted));
                             }
                             Phase::AssetsOffline(err) => {
                                 ui.label(
-                                    RichText::new(t("First-Time Asset Setup Needed"))
+                                    RichText::new(t("One-time setup needs a connection"))
                                         .size(14.0)
                                         .strong()
                                         .color(pal.output_warn),
@@ -516,7 +503,7 @@ impl Bootstrapper {
                                 ui.add_space(10.0);
                                 ui.label(RichText::new(t("Opening RForge…")).size(13.0).color(pal.text));
                                 ui.label(
-                                    RichText::new(t("All checks complete — ready for offline & online use"))
+                                    RichText::new(t("Everything is ready"))
                                         .size(11.5)
                                         .color(pal.text_muted),
                                 );
@@ -525,7 +512,13 @@ impl Bootstrapper {
                         }
                     });
                 });
+
+                // The tip strip: a hairline and one friendly line at the very
+                // bottom. It rotates every few seconds with a soft fade. Real,
+                // checkable tips about the app — never marketing copy.
+                paint_tip_strip(&painter, screen, &pal, elapsed, anim, boot_t);
             });
+
         // Keep the real painted frame so the hand-off can fade it out over the
         // wizard. Only the Finalizing phase leads to Done, so capturing there is
         // enough and costs nothing during the rest of the load.
@@ -539,7 +532,7 @@ impl Bootstrapper {
     }
 
     /// Draws the boot progress meter, chasing the real fraction instead of
-    /// snapping to it. Package counters arrive in bursts, so a raw bar would
+    /// snapping to it. Download counters arrive in bursts, so a raw bar would
     /// visibly jump; an exponential chase turns those bursts into one smooth
     /// sweep. With Interface animations off it draws the exact value at once.
     fn meter(&mut self, ui: &mut egui::Ui, target: Option<f32>) {
@@ -660,14 +653,14 @@ fn paint_meter(ui: &mut egui::Ui, fraction: Option<f32>, time: f32) {
     let pal = crate::studio_ui::theme::current();
     let anim = crate::motion::enabled();
     let w = ui.available_width().max(200.0);
-    let bar_h = 14.0f32;
+    let bar_h = 12.0f32;
     let head_h = 20.0f32;
     let (block, _) = ui.allocate_exact_size(Vec2::new(w, head_h + bar_h), egui::Sense::hover());
     let rect = Rect::from_min_size(
         Pos2::new(block.min.x, block.min.y + head_h),
         Vec2::new(w, bar_h),
     );
-    let radius = CornerRadius::same(7);
+    let radius = CornerRadius::same(6);
     let p = ui.painter().clone();
 
     p.rect_filled(rect, radius, pal.slider_track);
@@ -751,8 +744,8 @@ fn paint_meter(ui: &mut egui::Ui, fraction: Option<f32>, time: f32) {
             Pos2::new(block.max.x, block.min.y),
             egui::Align2::RIGHT_TOP,
             format!("{:.0}%", (f * 100.0).clamp(0.0, 100.0)),
-            FontId::monospace(13.0),
-            pal.text,
+            FontId::monospace(12.0),
+            pal.text_dim,
         );
     }
 }
@@ -761,13 +754,13 @@ fn primary_button(ui: &mut egui::Ui, label: &str, width: f32) -> egui::Response 
     let pal = crate::studio_ui::theme::current();
     let btn = egui::Button::new(RichText::new(label).size(13.0).strong().color(pal.text_on_accent))
         .fill(pal.accent_hero)
-        .corner_radius(CornerRadius::same(2))
-        .min_size(Vec2::new(width, 34.0));
+        .corner_radius(CornerRadius::same(12))
+        .min_size(Vec2::new(width, 40.0));
     let resp = ui.add(btn);
     if resp.hovered() {
         ui.painter().rect_filled(
             resp.rect,
-            CornerRadius::same(2),
+            CornerRadius::same(12),
             Color32::from_rgba_unmultiplied(pal.accent_hover.r(), pal.accent_hover.g(), pal.accent_hover.b(), 30),
         );
     }
@@ -779,21 +772,9 @@ fn secondary_button(ui: &mut egui::Ui, label: &str, width: f32) -> egui::Respons
     let btn = egui::Button::new(RichText::new(label).size(13.0).color(pal.text))
         .fill(pal.pill_bg)
         .stroke(Stroke::new(1.0, pal.border))
-        .corner_radius(CornerRadius::same(2))
-        .min_size(Vec2::new(width, 34.0));
+        .corner_radius(CornerRadius::same(12))
+        .min_size(Vec2::new(width, 40.0));
     ui.add(btn)
-}
-
-fn format_bytes_progress(done: u64, total: u64) -> String {
-    let mb = |b: u64| b as f64 / 1_048_576.0;
-    if total > 0 {
-        let pct = ((done as f64 / total as f64) * 100.0).clamp(0.0, 100.0);
-        format!("{:.1} / {:.1} MB ({:.0}%)", mb(done), mb(total), pct)
-    } else if done > 0 {
-        format!("{:.1} {}", mb(done), t("MB downloaded"))
-    } else {
-        t("Connecting…").into_owned()
-    }
 }
 
 fn truncate_str(s: &str, max_chars: usize) -> String {
@@ -805,3 +786,167 @@ fn truncate_str(s: &str, max_chars: usize) -> String {
         head
     }
 }
+
+/// A 26-gon disc, for soft ellipses (the ground shadow under Ruppy).
+fn disc(cx: f32, cy: f32, rx: f32, ry: f32) -> Vec<Pos2> {
+    (0..26)
+        .map(|i| {
+            let a = i as f32 / 26.0 * std::f32::consts::TAU;
+            Pos2::new(cx + a.cos() * rx, cy + a.sin() * ry)
+        })
+        .collect()
+}
+
+/// Deterministic hash of a particle index, 0..1.
+fn seeded(i: u32, salt: u32) -> f32 {
+    let mut x = i.wrapping_mul(2654435761).wrapping_add(salt.wrapping_mul(40503));
+    x ^= x >> 16;
+    x = x.wrapping_mul(2246822519);
+    x ^= x >> 13;
+    (x & 0xffffff) as f32 / 0xffffff as f32
+}
+
+/// The blink: 0 eyes open, 1 lids closed. One gentle 360 ms close every ~4.7
+/// seconds; the sin^1.35 profile eases in and out so it reads as a lid, not
+/// a switch.
+fn blink_at(t: f32) -> f32 {
+    const PERIOD: f32 = 4.7;
+    const DUR: f32 = 0.36;
+    let bt = t.rem_euclid(PERIOD);
+    if bt >= DUR {
+        return 0.0;
+    }
+    let x = bt / DUR;
+    (x * std::f32::consts::PI).sin().powf(1.35)
+}
+
+/// The workshop at rest: a deep falling gradient, a vignette that closes the
+/// corners, and slow dust motes drifting up through the light.
+fn paint_background(p: &egui::Painter, screen: Rect, pal: &crate::studio_ui::theme::ThemePalette, elapsed: f32, anim: bool) {
+    let canvas = pal.canvas;
+    let floor = crate::motion::mix(canvas, Color32::BLACK, if pal.is_light { 0.04 } else { 0.40 });
+    let crown = crate::motion::mix(canvas, Color32::BLACK, if pal.is_light { 0.02 } else { 0.24 });
+    // Overall vertical falloff.
+    crate::motion::gradient(p, screen, crown, floor, false);
+    // Warmth pooling low, under the hero: the brand's cream key light.
+    let warm = crate::motion::mix(canvas, pal.accent_hero, if pal.is_light { 0.05 } else { 0.16 });
+    let glow_rect = Rect::from_min_size(
+        Pos2::new(screen.min.x, screen.min.y + screen.height() * 0.30),
+        Vec2::new(screen.width(), screen.height() * 0.70),
+    );
+    crate::motion::gradient(p, glow_rect, Color32::TRANSPARENT, warm, false);
+    // Vignette: dark corners, soft edges, painted as four alpha strips.
+    let edge = if pal.is_light { 40 } else { 96 };
+    let top = Rect::from_min_size(screen.min, Vec2::new(screen.width(), screen.height() * 0.16));
+    crate::motion::gradient(p, top, Color32::from_black_alpha(edge), Color32::TRANSPARENT, false);
+    let bottom = Rect::from_min_size(
+        Pos2::new(screen.min.x, screen.max.y - screen.height() * 0.18),
+        Vec2::new(screen.width(), screen.height() * 0.18),
+    );
+    crate::motion::gradient(p, bottom, Color32::TRANSPARENT, Color32::from_black_alpha(edge), false);
+    if !anim {
+        return;
+    }
+    // Dust motes: 22 slow specks rising through the glow.
+    for i in 0..22u32 {
+        let fx = seeded(i, 11);
+        let fy = seeded(i, 23);
+        let speed = 0.010 + seeded(i, 37) * 0.012;
+        let cycle = (fy + elapsed * speed).fract();
+        let y = screen.max.y - cycle * screen.height();
+        let sway = (elapsed * 0.5 + i as f32 * 1.7).sin() * 18.0;
+        let x = screen.min.x + fx * screen.width() + sway;
+        let size = 0.8 + seeded(i, 51) * 1.9;
+        let alpha = (cycle * std::f32::consts::PI).sin() * (0.05 + seeded(i, 67) * 0.07);
+        p.circle_filled(Pos2::new(x, y), size, Color32::from_rgba_unmultiplied(255, 244, 226, (alpha * 255.0) as u8));
+    }
+}
+
+/// Warm 4-point stars rising and fading around the hero: two crossed convex
+/// diamonds each, deterministic from the seed so they never pop.
+fn paint_sparkles(p: &egui::Painter, center: Pos2, mark_h: f32, elapsed: f32, alpha_mul: f32) {
+    const STAR: egui::Color32 = Color32::from_rgb(255, 238, 205);
+    for i in 0..12u32 {
+        let fx = seeded(i, 101);
+        let fy = seeded(i, 113);
+        let speed = 0.14 + seeded(i, 127) * 0.16;
+        let cycle = (fy + elapsed * speed).fract();
+        let y = center.y + (0.5 - cycle) * mark_h * 1.6;
+        let sway = (elapsed * 0.8 + i as f32 * 2.3).sin() * mark_h * 0.07;
+        let x = center.x + (fx - 0.5) * mark_h * 2.3 + sway;
+        let size = mark_h * (0.018 + seeded(i, 149) * 0.030) * (0.7 + 0.6 * (cycle * std::f32::consts::PI).sin());
+        let alpha = (cycle * std::f32::consts::PI).sin().powf(1.4) * 0.62 * alpha_mul;
+        if alpha <= 0.02 || size <= 0.5 {
+            continue;
+        }
+        let fill = crate::motion::fade(STAR, alpha);
+        let r = size;
+        let thin = size * 0.30;
+        // Vertical plate.
+        p.add(egui::Shape::convex_polygon(
+            vec![
+                Pos2::new(x, y - r),
+                Pos2::new(x + thin, y),
+                Pos2::new(x, y + r),
+                Pos2::new(x - thin, y),
+            ],
+            fill,
+            Stroke::NONE,
+        ));
+        // Horizontal plate.
+        p.add(egui::Shape::convex_polygon(
+            vec![
+                Pos2::new(x - r * 0.55, y),
+                Pos2::new(x, y - thin),
+                Pos2::new(x + r * 0.55, y),
+                Pos2::new(x, y + thin),
+            ],
+            fill,
+            Stroke::NONE,
+        ));
+    }
+}
+
+/// One hairline and one friendly line pinned to the very bottom of the
+/// screen. Neighbours fade through each other every few seconds. These are
+/// real, checkable tips about the app — never marketing.
+fn paint_tip_strip(p: &egui::Painter, screen: Rect, pal: &crate::studio_ui::theme::ThemePalette, elapsed: f32, anim: bool, alpha_mul: f32) {
+    const TIPS: [&str; 8] = [
+        "Tip: press F with a part selected to frame it.",
+        "Tip: Ctrl+S saves your place at any time.",
+        "Tip: Ctrl+Z undoes anything — even a delete.",
+        "Tip: search the Explorer to find anything fast.",
+        "Tip: press Play to try your place at any time.",
+        "Tip: replay the welcome tour from Settings whenever you want.",
+        "Tip: pick up where you left off from Recents.",
+        "Tip: autosave has your back — Ctrl+S is always there too.",
+    ];
+    let strip_h = 44.0f32;
+    let y0 = screen.max.y - strip_h;
+    p.rect_filled(
+        Rect::from_min_size(Pos2::new(screen.min.x + 20.0, y0), Vec2::new(screen.width() - 40.0, 1.0)),
+        egui::CornerRadius::same(0),
+        crate::motion::fade(pal.border, 0.85 * alpha_mul),
+    );
+    let (text, alpha) = if anim {
+        const PERIOD: f32 = 6.0;
+        let idx = (elapsed / PERIOD) as usize % TIPS.len();
+        let local = elapsed.rem_euclid(PERIOD);
+        let smooth = |edge0: f32, edge1: f32, x: f32| {
+            let t = ((x - edge0) / (edge1 - edge0)).clamp(0.0, 1.0);
+            t * t * (3.0 - 2.0 * t)
+        };
+        let a = smooth(0.0, 0.45, local) * (1.0 - smooth(PERIOD - 0.55, PERIOD, local));
+        (TIPS[idx], a)
+    } else {
+        (TIPS[0], 1.0)
+    };
+    p.text(
+        Pos2::new(screen.center().x, y0 + strip_h * 0.56),
+        egui::Align2::CENTER_CENTER,
+        t(text),
+        egui::FontId::proportional(11.5),
+        crate::motion::fade(pal.text_muted, (0.35 + 0.65 * alpha) * alpha_mul),
+    );
+}
+
