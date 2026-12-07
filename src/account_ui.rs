@@ -293,6 +293,10 @@ impl Editor {
         .gap(10.0)
         .frame(frame)
         .show(|ui| {
+            // Paint the frost over the frame's content area — the frame fill
+            // and margins stay untouched; the contents draw after this. This
+            // is what makes the plate read as cut glass instead of film.
+            crate::glass::frost(ctx, ui.painter(), ui.max_rect(), 12, 0.9 * fade_k);
             if let Some(t) = exit {
                 ui.multiply_opacity(1.0 - t);
                 ui.disable();

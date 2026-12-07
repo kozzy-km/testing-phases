@@ -127,6 +127,9 @@ pub struct StartPage {
     tpl_thumbs: HashMap<PathBuf, Option<egui::TextureHandle>>,
     /// The place card currently bloomed open, liquid-glass style.
     card_open: Option<CardExpansion>,
+    /// When the banner's X was tapped; the rise-and-fade out plays, then the
+    /// dismissal is persisted (keyed to the entry's `opened_at`).
+    note_exit: Option<std::time::Instant>,
 }
 
 fn is_stale_default_place_name(name: &str, place_id: u64) -> bool {
@@ -268,6 +271,7 @@ impl Default for StartPage {
             tpl_note: None,
             tpl_thumbs: HashMap::new(),
             card_open: None,
+            note_exit: None,
         }
     }
 }
@@ -797,6 +801,7 @@ impl Editor {
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(theme::current().start_canvas).inner_margin(egui::Margin::same(0)))
             .show(ui, |ui| self.start_body(ui, compact, &mut todo));
+        self.start_continue_note(&ctx, &mut todo);
 
         for d in todo {
             match d {
@@ -949,86 +954,181 @@ impl Editor {
         }
     }
 
-    /// The strip above the templates: the last place you touched, one tap
-    /// away — or, on a fresh install, the promise of a blank Baseplate. One
-    /// row, one action, nothing else.
-    fn start_continue_strip(&mut self, ui: &mut egui::Ui, todo: &mut Vec<Do>) {
+    /// The floating "pick up where you left off" banner: an Apple-style
+    /// frosted notification pinned to the top-right of the canvas, with the
+    /// place one tap away and an X to dismiss. Dismissal is remembered per
+    /// recent entry (`opened_at`), so a *newer* entry re-arms the banner;
+    /// the X plays a short rise-and-fade before it is gone.
+    fn start_continue_note(&mut self, ctx: &egui::Context, todo: &mut Vec<Do>) {
         if !self.start.search.trim().is_empty() {
             return;
         }
-        let pal = theme::current();
-        let m = crate::start_fx::metrics();
+        // Not over the bloomed place card.
+        if self.start.card_open.is_some() {
+            return;
+        }
         let latest = self.cloud.cache.recent().into_iter().max_by_key(|r| r.opened_at);
+        let at: u64 = latest.as_ref().map(|e| e.opened_at).unwrap_or(0);
+        if rustudio_core::rustudio_settings::continue_note_dismissed_at() == Some(at) {
+            return;
+        }
         let now = unix_now();
-        let h = 56.0 * m.scale;
-        let (r, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), h), Sense::click());
-        let hov = crate::motion::hover(ui.ctx(), resp.id.with("hov"), resp.hovered());
-        let p = ui.painter();
-        // A glass plate warmed faintly by the accent — the one elevated row
-        // on the canvas.
-        p.rect_filled(
-            r,
-            CornerRadius::same(14),
-            crate::motion::mix(pal.start_card, pal.accent_soft, 0.28 + 0.30 * hov),
-        );
-        p.rect_stroke(
-            r,
-            CornerRadius::same(14),
-            Stroke::new(1.0, crate::motion::mix(pal.border, pal.accent, 0.30 + 0.40 * hov)),
-            egui::StrokeKind::Inside,
-        );
-        // Icon tile.
-        let side = 34.0 * m.scale;
-        let tile = Rect::from_center_size(Pos2::new(r.min.x + 13.0 + side * 0.5, r.center().y), Vec2::splat(side));
-        p.rect_filled(tile, CornerRadius::same(9), crate::motion::fade(pal.accent, 0.20 + 0.10 * hov));
-        rustudio_engine::ti::paint(p, tile.shrink(side * 0.27), if latest.is_some() { "clock" } else { "sparkles" }, pal.accent);
-        // Copy: overline + one line.
-        let tx = tile.max.x + 12.0;
-        let over_font = crate::display::semibold(8.5 * m.scale);
-        let name_font = crate::display::semibold((12.5 + 1.0 * hov) * m.scale);
-        let right_w = 64.0;
-        let tw = (r.max.x - tx - right_w - 20.0).max(30.0);
-        match &latest {
-            Some(entry) => {
-                overline(ui, Pos2::new(tx, r.min.y + 12.0 * m.scale), &rustudio_core::i18n::t("Pick up where you left off").to_uppercase(), over_font.size, 1.9, pal.accent_hero);
-                let name = self.start.recent_display_name(&entry.origin).to_string();
-                let name = elide(p, &name, &name_font, tw);
-                p.text(Pos2::new(tx, r.min.y + 34.0 * m.scale), egui::Align2::LEFT_CENTER, name, name_font, pal.text);
-                // Right: how long ago, mono, then a nudging chevron.
-                let ago_txt = ago(now, entry.opened_at).to_uppercase();
-                let ago_w = p.layout_no_wrap(ago_txt.clone(), egui::FontId::monospace(9.5), pal.text_dim).size().x;
-                p.text(
-                    Pos2::new(r.max.x - 30.0 - ago_w - 10.0, r.center().y),
-                    egui::Align2::LEFT_CENTER,
-                    ago_txt,
-                    egui::FontId::monospace(9.5),
+        let pal = theme::current();
+        // Exit: a quick rise and fade; the dismissal persists once it lands.
+        let exit = self.start.note_exit.map(|e| (e.elapsed().as_secs_f32() / 0.18).clamp(0.0, 1.0));
+        if exit == Some(1.0) {
+            rustudio_core::rustudio_settings::set_continue_note_dismissed_at(at);
+            self.start.note_exit = None;
+            return;
+        }
+        if exit.is_some() {
+            ctx.request_repaint();
+        }
+        let rise = exit.unwrap_or(0.0).powi(2);
+        let pop = crate::start_fx::pop(ctx);
+        let enter = pop.clamp(0.0, 1.0);
+        let opacity = (enter * (1.0 - rise)).clamp(0.0, 1.0);
+        let screen = ctx.content_rect();
+        let note_w = if screen.width() < 480.0 { screen.width() - 24.0 } else { 348.0 };
+        let note_h = 64.0f32;
+        let top = screen.min.y + 62.0 - (1.0 - enter) * 34.0 - rise * 30.0;
+        let pos = if screen.width() < 480.0 {
+            Pos2::new(screen.center().x - note_w * 0.5, top)
+        } else {
+            Pos2::new(screen.max.x - 12.0 - note_w, top)
+        };
+        egui::Area::new(egui::Id::new("start_continue_note"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(pos)
+            .show(ctx, |ui| {
+                ui.set_width(note_w);
+                ui.set_min_size(Vec2::new(note_w, note_h));
+                ui.multiply_opacity(opacity);
+                let (r, resp) = ui.allocate_exact_size(Vec2::new(note_w, note_h), Sense::click());
+                let hov = crate::motion::hover(ui.ctx(), resp.id.with("hov"), resp.hovered());
+                let press = crate::motion::press(ui.ctx(), resp.id.with("press"), resp.is_pointer_button_down_on());
+                let p = ui.painter().clone();
+                // Floating far enough above the page to read as a banner.
+                p.add(egui::epaint::Shadow {
+                    offset: [0, 9],
+                    blur: 26,
+                    spread: 0,
+                    color: crate::motion::fade(Color32::BLACK, if pal.is_light { 0.35 } else { 0.55 }),
+                }.as_shape(r, CornerRadius::same(18)));
+                crate::glass::plate(ctx, &p, r, 18, 1.0);
+                if hov > 0.01 {
+                    // A breath of light when the banner is hovered.
+                    p.rect_filled(r, CornerRadius::same(18), Color32::from_white_alpha((12.0 * hov) as u8));
+                }
+                // Icon tile: accent, Apple-app style.
+                let side = 38.0f32;
+                let tile = Rect::from_center_size(
+                    Pos2::new(r.min.x + 11.0 + side * 0.5, r.center().y),
+                    Vec2::splat(side),
+                );
+                p.rect_filled(tile, CornerRadius::same(11), crate::motion::mix(pal.accent, pal.accent_hover, 0.35 * hov));
+                rustudio_engine::ti::paint(
+                    &p,
+                    tile.shrink(side * 0.28),
+                    if latest.is_some() { "clock" } else { "sparkles" },
+                    pal.text_on_accent,
+                );
+                // The copy column.
+                let tx = tile.max.x + 11.0;
+                let x_center = Pos2::new(r.max.x - 16.0, r.min.y + 14.0);
+                overline(
+                    ui,
+                    Pos2::new(tx, r.min.y + 9.5),
+                    &rustudio_core::i18n::t("RForge").to_uppercase(),
+                    8.5,
+                    1.8,
                     pal.text_muted,
                 );
-            }
-            None => {
-                overline(ui, Pos2::new(tx, r.min.y + 12.0 * m.scale), &rustudio_core::i18n::t("Start something new").to_uppercase(), over_font.size, 1.9, pal.accent_hero);
-                let line = rustudio_core::i18n::t("A blank Baseplate, one tap away");
-                let line = elide(p, &line, &name_font, tw);
-                p.text(Pos2::new(tx, r.min.y + 34.0 * m.scale), egui::Align2::LEFT_CENTER, line, name_font, pal.text);
-            }
-        }
-        // The chevron leans into the action on hover (a 4 px nudge).
-        let nudge = 4.0 * hov;
-        rustudio_engine::ti::paint(
-            p,
-            Rect::from_center_size(Pos2::new(r.max.x - 15.0, r.center().y), Vec2::splat(16.0)).translate(egui::vec2(nudge, 0.0)),
-            "chevron-right",
-            crate::motion::mix(pal.text_dim, pal.accent, hov),
-        );
-        if resp.hovered() {
-            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-        }
-        if resp.clicked() {
-            match &latest {
-                Some(entry) => todo.push(Do::Cloud(entry.origin.place_id, false)),
-                None => todo.push(Do::Template(self.start.default_template())),
-            }
-        }
+                match &latest {
+                    Some(entry) => {
+                        let ago_txt = ago(now, entry.opened_at).to_uppercase();
+                        let ago_font = egui::FontId::monospace(8.5);
+                        let ago_w = p.layout_no_wrap(ago_txt.clone(), ago_font.clone(), pal.text_dim).size().x;
+                        p.text(
+                            Pos2::new(r.max.x - 34.0 - ago_w, r.min.y + 13.5),
+                            egui::Align2::LEFT_CENTER,
+                            ago_txt,
+                            ago_font,
+                            pal.text_dim,
+                        );
+                        p.text(
+                            Pos2::new(tx, r.min.y + 30.0),
+                            egui::Align2::LEFT_CENTER,
+                            rustudio_core::i18n::t("Pick up where you left off"),
+                            crate::display::semibold(12.5),
+                            pal.text,
+                        );
+                        let name = self.start.recent_display_name(&entry.origin).to_string();
+                        let name = elide(&p, &name, &crate::display::regular(11.0), (r.max.x - tx - 12.0).max(40.0));
+                        p.text(
+                            Pos2::new(tx, r.min.y + 46.0),
+                            egui::Align2::LEFT_CENTER,
+                            name,
+                            crate::display::regular(11.0),
+                            pal.text_muted,
+                        );
+                    }
+                    None => {
+                        p.text(
+                            Pos2::new(tx, r.min.y + 30.0),
+                            egui::Align2::LEFT_CENTER,
+                            rustudio_core::i18n::t("Start something new"),
+                            crate::display::semibold(12.5),
+                            pal.text,
+                        );
+                        p.text(
+                            Pos2::new(tx, r.min.y + 46.0),
+                            egui::Align2::LEFT_CENTER,
+                            rustudio_core::i18n::t("A blank Baseplate, one tap away"),
+                            crate::display::regular(11.0),
+                            pal.text_muted,
+                        );
+                    }
+                }
+                // The X. Painted last, its click wins over the card's.
+                let xr = Rect::from_center_size(x_center, Vec2::splat(26.0));
+                let xresp = ui.interact(xr, egui::Id::new("start_continue_note_close"), Sense::click());
+                let xhov = crate::motion::hover(ui.ctx(), xresp.id.with("hov"), xresp.hovered());
+                p.rect_filled(
+                    Rect::from_center_size(x_center, Vec2::splat(21.0 + 2.0 * xhov)),
+                    CornerRadius::same(11),
+                    crate::motion::mix(pal.pill_bg, pal.pill_hover, xhov),
+                );
+                rustudio_engine::ti::paint(
+                    &p,
+                    Rect::from_center_size(x_center, Vec2::splat(11.0)),
+                    "x",
+                    crate::motion::mix(pal.text_muted, pal.text, xhov),
+                );
+                if xresp.hovered() {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                }
+                if resp.hovered() && !xresp.hovered() {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                }
+                if press > 0.01 {
+                    // A deeper shade while the banner is held down.
+                    p.rect_filled(r, CornerRadius::same(18), Color32::from_black_alpha((22.0 * press) as u8));
+                }
+                if xresp.clicked() {
+                    if crate::motion::enabled() {
+                        self.start.note_exit = Some(std::time::Instant::now());
+                        ui.ctx().request_repaint();
+                    } else {
+                        rustudio_core::rustudio_settings::set_continue_note_dismissed_at(at);
+                    }
+                } else if resp.clicked() {
+                    match &latest {
+                        Some(entry) => todo.push(Do::Cloud(entry.origin.place_id, false)),
+                        None => todo.push(Do::Template(self.start.default_template())),
+                    }
+                }
+            });
     }
 
     /// The bottom bar, one quiet surface: the lockup at the far left, the
@@ -1315,10 +1415,10 @@ impl Editor {
         // A section change cross-fades and slides the body in, so moving between
         // Home / Recent / My Experiences reads as one surface changing rather
         // than a hard cut.
+        // The section cross-fade multiplies opacity on the *contents* only.
+        // Fading the panel frame itself would punch the opaque canvas fill to
+        // a translucent one and the raw clear color behind it (gray) flashes.
         let (sec_opacity, sec_dx) = crate::start_fx::section(ui.ctx(), &self.start.active_nav.clone());
-        if sec_opacity < 0.999 {
-            ui.multiply_opacity(sec_opacity);
-        }
         // Navigation lives in the bottom bar next to the profile button, so
         // the canvas stays one clean surface. Opening a place by ID or URL
         // stays in the command bar, docked on the hero's bottom edge
@@ -1336,6 +1436,9 @@ impl Editor {
                     }),
             )
             .show(ui, |ui| {
+                if sec_opacity < 0.999 {
+                    ui.multiply_opacity(sec_opacity);
+                }
                 // A whisper of accent light pooling at the top of the canvas,
                 // so the header sits in a lit room instead of on flat paint.
                 let cr = ui.max_rect();
@@ -1373,16 +1476,6 @@ impl Editor {
                         if self.start.jump.as_deref() == Some("home") {
                             self.start.jump = None;
                             ui.scroll_to_rect(top_anchor, Some(egui::Align::TOP));
-                        }
-                        // Slot 2: the strip arrives right after the hero.
-                        let p = crate::start_fx::entrance(ui.ctx(), 2);
-                        if p < 0.999 {
-                            ui.scope(|ui| {
-                                ui.multiply_opacity(p);
-                                self.start_continue_strip(ui, todo);
-                            });
-                        } else {
-                            self.start_continue_strip(ui, todo);
                         }
                         self.start_home(ui, todo);
                     });
@@ -1451,6 +1544,11 @@ impl Editor {
         if scrim > 0.003 {
             ui.painter().rect_filled(canvas, 0.0, Color32::from_rgba_unmultiplied(5, 7, 12, (scrim * 255.0) as u8));
         }
+        // The veil is frost, not just darkness: the room behind the card
+        // reads as glass under a dim, not a void.
+        if scrim > 0.003 {
+            crate::glass::frost(ui.ctx(), ui.painter(), canvas, 0, 0.45 * (scrim / 0.68).clamp(0.0, 1.0));
+        }
         // Tapping the veil closes.
         let scrim_resp = ui.interact(canvas, egui::Id::new("place_expansion_scrim"), Sense::click());
         if !closing && scrim_resp.hovered() {
@@ -1487,6 +1585,8 @@ impl Editor {
         // Body: dark glass — a lifted slate over the veil.
         let body = crate::motion::mix(pal.start_card, pal.card, 0.30);
         p.rect_filled(rect, CornerRadius::same(corner), body);
+        crate::glass::frost(ui.ctx(), &p, rect, corner, 1.15);
+        crate::glass::base_shade(&p, rect, corner, 0.8);
         // ---- Hero art, top 53% ----------------------------------------
         let hero_h = rect.height() * 0.53;
         let hero = Rect::from_min_size(rect.min, Vec2::new(rect.width(), hero_h));
@@ -2475,6 +2575,7 @@ fn command_bar(
     }.as_shape(r, CornerRadius::same(radius as u8)));
     // Glass body: a diagonal, barely-there gradient.
     crate::motion::gradient(&p, r, crate::motion::mix(pal.input_bg, pal.card, 0.42), pal.input_bg, false);
+    crate::glass::frost(ui.ctx(), &p, r, radius as u8, 1.0);
     p.rect_stroke(
         r,
         CornerRadius::same(radius as u8),

@@ -1570,6 +1570,17 @@ pub fn set_welcome_done(done: bool) {
     set_bool("welcome_done", done);
 }
 
+/// When the Start Page's "pick up where you left off" banner was dismissed,
+/// keyed to the recent entry's `opened_at`, so a *newer* entry re-arms the
+/// banner (0 = the fresh-install variant). Bookkeeping, not a Settings row.
+pub fn continue_note_dismissed_at() -> Option<u64> {
+    saved("continue_note_dismissed_at").and_then(|v| v.as_u64())
+}
+
+pub fn set_continue_note_dismissed_at(at: u64) {
+    set("continue_note_dismissed_at", Some(Value::Number(at.into())));
+}
+
 static WELCOME_REPLAY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Settings asks for the setup wizard to run again on the next frame.

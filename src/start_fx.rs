@@ -93,6 +93,9 @@ struct Fx {
     /// The scroll viewport's rect, set by the body before the cards lay out.
     /// The edge fade and the depth scaling measure against it.
     edge_viewport: Option<Rect>,
+    /// When the floating "pick up where you left off" banner first drew,
+    /// for its spring drop-in. Reset by `end()`.
+    pop_at: Option<Instant>,
 }
 
 thread_local! {
@@ -172,6 +175,31 @@ pub fn entrance(ctx: &Context, slot: u32) -> f32 {
         ctx.request_repaint();
     }
     crate::motion::ease_out(t)
+}
+
+/// The banner's drop-in: its own clock (the shared `born` is spent on the
+/// page entrance), spring curve, a short lead. Replays when the page closes
+/// and reopens (`end()` resets it).
+pub fn pop(ctx: &Context) -> f32 {
+    if !crate::motion::enabled() {
+        return 1.0;
+    }
+    FX.with(|f| {
+        let mut f = f.borrow_mut();
+        if f.pop_at.is_none() {
+            f.pop_at = Some(Instant::now());
+        }
+        let Some(at) = f.pop_at else {
+            return 1.0;
+        };
+        let t = ((at.elapsed().as_secs_f32() - 0.28) / 0.34).clamp(0.0, 1.0);
+        if t < 1.0 {
+            ctx.request_repaint();
+        } else {
+            return 1.0;
+        }
+        crate::motion::spring(t)
+    })
 }
 
 /// The traveling accent pill behind the active bottom-bar tab.
