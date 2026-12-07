@@ -1,6 +1,6 @@
 //! RForge's display face: [Epilogue](https://fonts.google.com/specimen/Epilogue)
 //! (SIL OFL 1.1, `assets/fonts/Epilogue-OFL.txt`), registered by
-//! [`crate::ti::install`] as three families — the regular text weight, the
+//! [`rustudio_engine::ti::install`] as three families — the regular text weight, the
 //! semibold used for headings and card titles, and the extrabold display
 //! weight reserved for the one hero line and the success beat.
 //!

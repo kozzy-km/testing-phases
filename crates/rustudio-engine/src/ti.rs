@@ -13,6 +13,11 @@ use egui::{Align2, Color32, FontFamily, FontId, Painter, Rect};
 
 const OUTLINE: &[u8] = include_bytes!("../../../assets/tabler/tabler-icons.ttf");
 const FILLED: &[u8] = include_bytes!("../../../assets/tabler/tabler-icons-filled.ttf");
+/// Epilogue (SIL Open Font License 1.1, `assets/fonts/Epilogue-OFL.txt`):
+/// RForge's display face for the Start Page and the loading screen. The
+/// variable font is registered once per weight the UI uses, as separate
+/// families, because egui selects a family per call.
+const EPILOGUE: &[u8] = include_bytes!("../../../assets/fonts/Epilogue-Var.ttf");
 
 fn table(text: &'static str) -> HashMap<&'static str, char> {
     text.lines()
@@ -167,6 +172,23 @@ pub fn install(ctx: &egui::Context) {
             defs.font_data.insert(key.into(), std::sync::Arc::new(egui::FontData::from_owned(bytes)));
             defs.families.entry(family).or_default().insert(0, key.into());
         }
+    }
+    // Epilogue, one family per weight the interface uses (variable font).
+    // Registered even without Studio content: RForge always has its face.
+    for (key, weight) in [
+        ("epilogue", 460.0f32),
+        ("epilogue-semibold", 680.0f32),
+        ("epilogue-extrabold", 830.0f32),
+    ] {
+        let tweak = egui::FontTweak {
+            coords: egui::epaint::text::VariationCoords::new([(b"wght", weight)]),
+            ..Default::default()
+        };
+        defs.font_data.insert(
+            key.into(),
+            std::sync::Arc::new(egui::FontData::from_static(EPILOGUE).tweak(tweak)),
+        );
+        defs.families.insert(FontFamily::Name(key.into()), vec![key.into()]);
     }
     let mono = defs.families[&FontFamily::Monospace].clone();
     defs.families.entry(FontFamily::Name("mono-bold".into())).or_default().extend(mono);

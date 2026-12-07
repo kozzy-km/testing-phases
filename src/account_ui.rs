@@ -958,7 +958,7 @@ fn paint_signin_success(ctx: &egui::Context, account: &crate::account::Account) 
     let Some(at) = account.success_at else {
         return true;
     };
-    let t = at.elapsed().as_secs_f32();
+    let el = at.elapsed().as_secs_f32();
     let anim = crate::motion::enabled();
     let dur = if anim { 1.7_f32 } else { 0.85 };
     // A tap, Enter or Esc skips the beat (and opens the profile).
@@ -968,12 +968,12 @@ fn paint_signin_success(ctx: &egui::Context, account: &crate::account::Account) 
     if skip {
         return true;
     }
-    let finished = t >= dur;
+    let finished = el >= dur;
     let layer = egui::LayerId::new(egui::Order::Foreground, egui::Id::new("rforge_signin_success"));
     let p = ctx.layer_painter(layer);
     // The scrim breathes in, holds, and breathes out at the very end.
-    let fade_in = crate::motion::ease_out((t / 0.20).clamp(0.0, 1.0));
-    let fade_out = crate::motion::ease_out(((dur - t) / 0.32).clamp(0.0, 1.0));
+    let fade_in = crate::motion::ease_out((el / 0.20).clamp(0.0, 1.0));
+    let fade_out = crate::motion::ease_out(((dur - el) / 0.32).clamp(0.0, 1.0));
     let scrim = 0.55 * fade_in.min(fade_out);
     p.rect_filled(screen, 0.0, Color32::from_black_alpha((scrim * 255.0) as u8));
 
@@ -982,13 +982,13 @@ fn paint_signin_success(ctx: &egui::Context, account: &crate::account::Account) 
     let ring_r = unit * 0.103;
     let stroke_w = (unit * 0.0125).clamp(2.6, 4.2);
     // One soft bloom under everything, cresting mid-draw.
-    let bloom_t = crate::motion::ease_out(((t - 0.06) / 0.85).clamp(0.0, 1.0));
+    let bloom_t = crate::motion::ease_out(((el - 0.06) / 0.85).clamp(0.0, 1.0));
     let bloom = (bloom_t * std::f32::consts::PI).sin();
     crate::motion::radial_glow(&p, center, ring_r * 3.2, pal.accent_hero, 0.14 + 0.15 * bloom);
     // The track: a faint full circle the arc is drawn over.
     p.circle_stroke(center, ring_r, Stroke::new(stroke_w, crate::motion::fade(pal.accent_hero, 0.16)));
     // The arc: sweeps from the top, easing out.
-    let ring_t = if anim { crate::motion::progress((t - 0.09).max(0.0), 0.66) } else { 1.0 };
+    let ring_t = if anim { crate::motion::progress((el - 0.09).max(0.0), 0.66) } else { 1.0 };
     if ring_t > 0.0 {
         let segments = 44;
         let full = std::f32::consts::TAU;
@@ -1007,7 +1007,7 @@ fn paint_signin_success(ctx: &egui::Context, account: &crate::account::Account) 
         }
     }
     // The check: two strokes, drawn in order, round cap feel via overlap.
-    let check_t = if anim { crate::motion::progress((t - 0.52).max(0.0), 0.36) } else { 1.0 };
+    let check_t = if anim { crate::motion::progress((el - 0.52).max(0.0), 0.36) } else { 1.0 };
     if check_t > 0.0 {
         let a = Pos2::new(center.x - ring_r * 0.46, center.y + ring_r * 0.04);
         let b = Pos2::new(center.x - ring_r * 0.13, center.y + ring_r * 0.37);
@@ -1026,7 +1026,7 @@ fn paint_signin_success(ctx: &egui::Context, account: &crate::account::Account) 
         }
     }
     // The words rise in last.
-    let text_t = if anim { crate::motion::ease_out(((t - 0.60) / 0.34).clamp(0.0, 1.0)) } else { 1.0 };
+    let text_t = if anim { crate::motion::ease_out(((el - 0.60) / 0.34).clamp(0.0, 1.0)) } else { 1.0 };
     if text_t > 0.0 {
         let rise = (1.0 - text_t) * 10.0;
         let title_size = (unit * 0.060).clamp(17.0, 26.0);
