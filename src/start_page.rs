@@ -746,6 +746,10 @@ impl Editor {
                 if i.consume_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND, Key::O)) {
                     todo.push(Do::OpenFile(None));
                 }
+                if i.consume_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND, Key::K)) {
+                    // The command bar consumes this on the next paint.
+                    ctx.data_mut(|d| d.insert_temp(egui::Id::new("rforge_focus_command"), true));
+                }
             });
         }
 
@@ -884,104 +888,286 @@ impl Editor {
     /// left, the search field and the refresh action on the right. On a
     /// narrow screen the search drops to its own row instead of squeezing
     /// the copy.
+    /// The canvas header: a hero banner — time-aware greeting over a quiet
+    /// accent glow with Ruppy presiding from the right — with the command
+    /// bar docked on its bottom edge. One header, one instrument: the bar
+    /// filters everything on the page as you type, and turns into an "Open"
+    /// button when what you pasted parses as a place link or ID.
     fn start_search_header(&mut self, ui: &mut egui::Ui, todo: &mut Vec<Do>) {
+        use egui::text::{LayoutJob, TextFormat};
         let busy = self.start.busy() || self.cloud.busy();
+        let pal = theme::current();
+        let m = crate::start_fx::metrics();
         let avail = ui.available_width();
         let compact = avail < 560.0;
-        let refresh_w = 38.0;
-        let title_w = if compact { avail } else { (avail * 0.44).clamp(170.0, 330.0) };
-        let search_w = if compact { (avail - refresh_w - 8.0).max(120.0) } else { (avail - title_w - refresh_w - 16.0).max(140.0) };
-        let mut search_row = |ui: &mut egui::Ui, w: f32| {
-            rounded_icon_input(
-                ui,
-                "start_search_input",
-                &mut self.start.search,
-                "search",
-                "Search templates, experiences and files…",
-                w,
-                38.0,
-                true,
-            );
-            if busy {
-                ui.spinner();
-            }
-            square_icon_button(ui, "refresh", refresh_w, !busy)
-                .on_hover_text(rustudio_core::i18n::t("Refresh"))
-                .clicked()
+        let scale = m.scale.clamp(0.85, 1.15);
+        let hero_h = (if compact { 92.0 } else { 104.0 }) * scale;
+        let bar_h = 46.0;
+        let overlap = 21.0;
+        let total = hero_h + bar_h - overlap;
+
+        let (outer, _) = ui.allocate_exact_size(Vec2::new(avail, total), Sense::hover());
+        let hero_r = Rect::from_min_size(outer.min, Vec2::new(avail, hero_h));
+        let painter = ui.painter();
+        // A quiet vertical lift from canvas toward card tone.
+        crate::motion::gradient(
+            &painter,
+            hero_r,
+            crate::motion::mix(pal.start_canvas, pal.card, 0.5),
+            crate::motion::mix(pal.start_card, pal.card, 0.35),
+            false,
+        );
+        // Accent light pooling under the watermark, upper right.
+        crate::motion::radial_glow(
+            &painter,
+            Pos2::new(hero_r.max.x - hero_r.width() * 0.15, hero_r.min.y + hero_r.height() * 0.24),
+            hero_r.width() * 0.46,
+            pal.accent_hero,
+            0.17,
+        );
+        // Ruppy, quietly presiding — head-only, low alpha, on-brand.
+        let crab = hero_r.height() * 0.84;
+        crate::icons::paint_logo_tinted(
+            &painter,
+            Rect::from_center_size(Pos2::new(hero_r.max.x - crab * 0.66, hero_r.center().y + 2.0), Vec2::splat(crab)),
+            crate::motion::fade(pal.accent_hero, 0.17),
+        );
+        // The frame and a whisper of light along the top edge.
+        painter.rect_stroke(
+            hero_r,
+            CornerRadius::same(18),
+            Stroke::new(1.0, crate::motion::mix(pal.border, pal.accent, 0.25)),
+            egui::StrokeKind::Inside,
+        );
+        painter.rect_filled(
+            Rect::from_min_max(hero_r.min, Pos2::new(hero_r.max.x, hero_r.min.y + 1.5)),
+            CornerRadius { nw: 18, ne: 18, sw: 0, se: 0 },
+            Color32::from_white_alpha(if pal.is_light { 60 } else { 20 }),
+        );
+        // Time-aware greeting overline.
+        use chrono::Timelike;
+        let hour = chrono::Local::now().hour();
+        let greet = if hour < 12 {
+            "Good morning"
+        } else if hour < 19 {
+            "Good afternoon"
+        } else {
+            "Good evening"
         };
-        if compact {
-            hero_copy(ui, self.game.account.signed_in());
-            ui.add_space(10.0);
-            let mut refresh = false;
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 8.0;
-                refresh = search_row(ui, search_w);
-            });
-            if refresh {
-                todo.push(Do::Refresh);
-            }
-            return;
+        let pad_l = 20.0 * scale;
+        let overline_y = hero_r.min.y + 15.0 * scale;
+        overline(ui, Pos2::new(hero_r.min.x + pad_l, overline_y), &rustudio_core::i18n::t(greet).to_uppercase(), 9.5 * scale, 2.3, pal.accent_hero);
+        // The display line.
+        ui.painter().text(
+            Pos2::new(hero_r.min.x + pad_l, overline_y + 26.0 * scale + 2.0),
+            egui::Align2::LEFT_CENTER,
+            rustudio_core::i18n::t("What are we making today?"),
+            egui::FontId::proportional((if compact { 19.0 } else { 21.0 }) * scale),
+            pal.text,
+        );
+        // A quiet date in mono at the top right of the hero.
+        if !compact {
+            let date = chrono::Local::now().format("%a · %b %d").to_string().to_uppercase();
+            let mut djob = LayoutJob::default();
+            djob.append(
+                &date,
+                0.0,
+                TextFormat {
+                    font_id: egui::FontId::monospace(9.0),
+                    color: pal.text_dim,
+                    extra_letter_spacing: 1.6,
+                    ..Default::default()
+                },
+            );
+            let dg = ui.fonts_mut(|f| f.layout_job(djob));
+            let dw = dg.size().x;
+            ui.painter().galley(Pos2::new(hero_r.max.x - 16.0 - dw, hero_r.min.y + 14.0), dg, Color32::WHITE);
         }
-        let mut refresh = false;
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 12.0;
-            ui.vertical(|ui| {
-                ui.set_max_width(title_w);
-                hero_copy(ui, self.game.account.signed_in());
-            });
-            ui.spacing_mut().item_spacing.x = 8.0;
-            refresh = search_row(ui, search_w);
-        });
+        // The command bar, docked on the hero's bottom edge.
+        let bar_r = Rect::from_min_max(
+            Pos2::new(outer.min.x + 14.0, outer.max.y - bar_h),
+            Pos2::new(outer.max.x - 14.0, outer.max.y),
+        );
+        let (resp, place, refresh) = command_bar(ui, "start_command_input", &mut self.start.search, busy, bar_r);
+        if let Some(place_id) = place {
+            todo.push(Do::Cloud(place_id, false));
+        } else {
+            let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            if enter {
+                if let Ok(p) = parse_place_ref(&self.start.search) {
+                    todo.push(Do::Cloud(p.place_id, false));
+                }
+            }
+        }
         if refresh {
             todo.push(Do::Refresh);
         }
     }
 
-    /// The foot of the rail: who is signed in, and Settings beside it. Both used
-    /// to be pills in the top-right corner, far from everything they act on.
+    /// The strip above the templates: the last place you touched, one tap
+    /// away — or, on a fresh install, the promise of a blank Baseplate. One
+    /// row, one action, nothing else.
+    fn start_continue_strip(&mut self, ui: &mut egui::Ui, todo: &mut Vec<Do>) {
+        if !self.start.search.trim().is_empty() {
+            return;
+        }
+        let pal = theme::current();
+        let m = crate::start_fx::metrics();
+        let latest = self.cloud.cache.recent().into_iter().max_by_key(|r| r.opened_at);
+        let now = unix_now();
+        let h = 56.0 * m.scale;
+        let (r, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), h), Sense::click());
+        let hov = crate::motion::hover(ui.ctx(), resp.id.with("hov"), resp.hovered());
+        let p = ui.painter();
+        // A glass plate warmed faintly by the accent — the one elevated row
+        // on the canvas.
+        p.rect_filled(
+            r,
+            CornerRadius::same(14),
+            crate::motion::mix(pal.start_card, pal.accent_soft, 0.28 + 0.30 * hov),
+        );
+        p.rect_stroke(
+            r,
+            CornerRadius::same(14),
+            Stroke::new(1.0, crate::motion::mix(pal.border, pal.accent, 0.30 + 0.40 * hov)),
+            egui::StrokeKind::Inside,
+        );
+        // Icon tile.
+        let side = 34.0 * m.scale;
+        let tile = Rect::from_center_size(Pos2::new(r.min.x + 13.0 + side * 0.5, r.center().y), Vec2::splat(side));
+        p.rect_filled(tile, CornerRadius::same(9), crate::motion::fade(pal.accent, 0.20 + 0.10 * hov));
+        rustudio_engine::ti::paint(p, tile.shrink(side * 0.27), if latest.is_some() { "clock" } else { "sparkles" }, pal.accent);
+        // Copy: overline + one line.
+        let tx = tile.max.x + 12.0;
+        let over_font = egui::FontId::proportional(8.5 * m.scale);
+        let name_font = egui::FontId::proportional((12.5 + 1.0 * hov) * m.scale);
+        let right_w = 64.0;
+        let tw = (r.max.x - tx - right_w - 20.0).max(30.0);
+        match &latest {
+            Some(entry) => {
+                overline(ui, Pos2::new(tx, r.min.y + 12.0 * m.scale), &rustudio_core::i18n::t("Pick up where you left off").to_uppercase(), over_font.size, 1.9, pal.accent_hero);
+                let name = self.start.recent_display_name(&entry.origin).to_string();
+                let name = elide(p, &name, &name_font, tw);
+                p.text(Pos2::new(tx, r.min.y + 34.0 * m.scale), egui::Align2::LEFT_CENTER, name, name_font, pal.text);
+                // Right: how long ago, mono, then a nudging chevron.
+                let ago_txt = ago(now, entry.opened_at).to_uppercase();
+                let ago_w = p.layout_no_wrap(ago_txt.clone(), egui::FontId::monospace(9.5), pal.text_dim).size().x;
+                p.text(
+                    Pos2::new(r.max.x - 30.0 - ago_w - 10.0, r.center().y),
+                    egui::Align2::LEFT_CENTER,
+                    ago_txt,
+                    egui::FontId::monospace(9.5),
+                    pal.text_muted,
+                );
+            }
+            None => {
+                overline(ui, Pos2::new(tx, r.min.y + 12.0 * m.scale), &rustudio_core::i18n::t("Start something new").to_uppercase(), over_font.size, 1.9, pal.accent_hero);
+                let line = rustudio_core::i18n::t("A blank Baseplate, one tap away");
+                let line = elide(p, &line, &name_font, tw);
+                p.text(Pos2::new(tx, r.min.y + 34.0 * m.scale), egui::Align2::LEFT_CENTER, line, name_font, pal.text);
+            }
+        }
+        // The chevron leans into the action on hover (a 4 px nudge).
+        let nudge = 4.0 * hov;
+        rustudio_engine::ti::paint(
+            p,
+            Rect::from_center_size(Pos2::new(r.max.x - 15.0, r.center().y), Vec2::splat(16.0)).translate(egui::vec2(nudge, 0.0)),
+            "chevron-right",
+            crate::motion::mix(pal.text_dim, pal.accent, hov),
+        );
+        if resp.hovered() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        if resp.clicked() {
+            match &latest {
+                Some(entry) => todo.push(Do::Cloud(entry.origin.place_id, false)),
+                None => todo.push(Do::Template(self.start.default_template())),
+            }
+        }
+    }
+
+    /// The foot of the rail: who is signed in. A rich card, not a button —
+    /// the front door to the account sheet gets a face, a handle and a
+    /// presence dot on an accent-warmed plate. One tap opens the profile.
     fn start_account_footer(&mut self, ui: &mut egui::Ui, todo: &mut Vec<Do>) {
         let m = crate::start_fx::metrics();
         let pal = theme::current();
-        let h = 46.0 * m.scale;
+        // The ACCOUNT overline echoes JUMP TO / GROUPS: a quiet system label.
+        ui.horizontal(|ui| {
+            ui.add_space(8.0);
+            ui.add(egui::Label::new(
+                RichText::new(rustudio_core::i18n::t("ACCOUNT").to_uppercase())
+                    .size(9.0)
+                    .strong()
+                    .extra_letter_spacing(1.6)
+                    .color(theme::current().text_dim),
+            ));
+        });
+        ui.add_space(6.0);
+        let h = 58.0 * m.scale;
         let w = ui.available_width();
-        let gear = 32.0 * m.scale;
-        let card_w = (w - gear - 6.0).max(60.0);
+        let gear = 34.0 * m.scale;
+        let card_w = (w - gear - 8.0).max(60.0);
         let row = ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 6.0;
+            ui.spacing_mut().item_spacing.x = 8.0;
             let (r, resp) = ui.allocate_exact_size(Vec2::new(card_w, h), Sense::click());
             let hov = crate::motion::hover(ui.ctx(), resp.id.with("hov"), resp.hovered());
-            let p = ui.painter().clone();
-            p.rect_filled(
-                r,
-                CornerRadius::same(12),
-                crate::motion::mix(pal.start_card, pal.start_card_hover, hov),
-            );
-            p.rect_stroke(
-                r,
-                CornerRadius::same(12),
-                Stroke::new(1.0, crate::motion::mix(pal.border, pal.border_strong, hov)),
-                egui::StrokeKind::Inside,
-            );
-            let side = 30.0 * m.scale;
-            let head = Rect::from_center_size(Pos2::new(r.min.x + 10.0 + side * 0.5, r.center().y), Vec2::splat(side));
             let signed = self.game.account.signed_in();
             let profile = self.game.account.profile().cloned();
+            let p = ui.painter().clone();
+            // Elevation, then the plate: signed in, the card carries a faint
+            // accent wash and a warmed border; signed out it stays quiet.
+            p.add(egui::epaint::Shadow {
+                offset: [0, 3],
+                blur: 12,
+                spread: 0,
+                color: crate::motion::fade(pal.overlay_scrim, 0.35 + 0.25 * hov),
+            }.as_shape(r, CornerRadius::same(14)));
+            if signed {
+                crate::motion::gradient(
+                    &p,
+                    r,
+                    crate::motion::mix(pal.start_card, pal.accent_soft, 0.42 + 0.20 * hov),
+                    crate::motion::mix(pal.start_card, pal.start_card_hover, hov * 0.5),
+                    false,
+                );
+            } else {
+                p.rect_filled(r, CornerRadius::same(14), crate::motion::mix(pal.start_card, pal.start_card_hover, hov));
+            }
+            p.rect_stroke(
+                r,
+                CornerRadius::same(14),
+                Stroke::new(1.0 + 0.5 * hov, if signed {
+                    crate::motion::mix(pal.border, pal.accent, 0.30 + 0.40 * hov)
+                } else {
+                    crate::motion::mix(pal.border, pal.border_strong, hov)
+                }),
+                egui::StrokeKind::Inside,
+            );
+            // Avatar: the face, ringed in accent when signed in; a muted user
+            // plate otherwise.
+            let side = 40.0 * m.scale;
+            let head = Rect::from_center_size(Pos2::new(r.min.x + 11.0 + side * 0.5, r.center().y), Vec2::splat(side));
             match (&profile, signed) {
-                (Some(pr), true) => self.game.account.paint_head(ui, head, pr.id, &pr.name),
+                (Some(pr), true) => {
+                    self.game.account.paint_head(ui, head, pr.id, &pr.name);
+                    p.circle_stroke(head.center(), side * 0.5 + 1.5, Stroke::new(1.5, crate::motion::fade(pal.accent, 0.75)));
+                }
                 _ => {
                     p.circle_filled(head.center(), side * 0.5, pal.pill_bg);
-                    rustudio_engine::ti::paint(&p, head.shrink(side * 0.24), "user", pal.text_muted);
+                    p.circle_stroke(head.center(), side * 0.5, Stroke::new(1.0, pal.border));
+                    rustudio_engine::ti::paint(&p, head.shrink(side * 0.26), "user", pal.text_muted);
                 }
             }
             if signed {
-                // Presence dot, tied to the card's own edge.
+                // Presence dot, seated on the card's own edge.
                 let dot = Pos2::new(head.max.x - 2.0, head.max.y - 2.0);
-                p.circle_filled(dot, 5.0 * m.scale, pal.success);
-                p.circle_stroke(dot, 5.0 * m.scale, Stroke::new(1.5, crate::motion::mix(pal.start_card, pal.start_card_hover, hov)));
+                p.circle_filled(dot, 4.5 * m.scale, pal.success);
+                p.circle_stroke(dot, 4.5 * m.scale, Stroke::new(2.0, pal.start_card));
             }
             let tx = head.max.x + 10.0;
-            let tw = (r.max.x - tx - 26.0).max(20.0);
-            let name_font = egui::FontId::proportional(12.5 * m.scale);
+            let tw = (r.max.x - tx - 22.0).max(20.0);
+            let name_font = egui::FontId::proportional(13.0 * m.scale);
             let sub_font = egui::FontId::proportional(m.small);
             let (name, sub) = match (&profile, signed) {
                 (Some(pr), true) => (
@@ -994,26 +1180,26 @@ impl Editor {
                 ),
             };
             p.text(
-                Pos2::new(tx, r.center().y - 8.0 * m.scale),
+                Pos2::new(tx, r.center().y - 8.5 * m.scale),
                 egui::Align2::LEFT_CENTER,
                 elide(&p, &name, &name_font, tw),
                 name_font,
                 pal.text,
             );
             p.text(
-                Pos2::new(tx, r.center().y + 8.0 * m.scale),
+                Pos2::new(tx, r.center().y + 8.5 * m.scale),
                 egui::Align2::LEFT_CENTER,
                 elide(&p, &sub, &sub_font, tw),
                 sub_font,
-                pal.text_dim,
+                if signed { pal.text_muted } else { pal.accent },
             );
-            // A chevron at the card's right edge suggests the account sheet
-            // instead of leaving the card looking inert.
+            // The chevron leans right on hover — the tap opens the profile.
+            let nudge = 3.0 * hov;
             rustudio_engine::ti::paint(
                 &p,
-                Rect::from_center_size(Pos2::new(r.max.x - 13.0, r.center().y), Vec2::splat(14.0)),
+                Rect::from_center_size(Pos2::new(r.max.x - 13.0, r.center().y), Vec2::splat(15.0)).translate(egui::vec2(nudge, 0.0)),
                 "chevron-right",
-                pal.text_dim,
+                crate::motion::mix(pal.text_dim, pal.accent, hov),
             );
             if resp.hovered() {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -1022,7 +1208,7 @@ impl Editor {
             if resp.clicked() {
                 todo.push(Do::Account);
             }
-            // Anchors the account dialog to this button rather than the corner
+            // Anchors the account sheet to this card rather than the corner
             // of the screen (src/account_ui.rs).
             self.ui_rects.insert("account", r);
             if square_icon_button(ui, "settings", gear, true)
@@ -1032,8 +1218,6 @@ impl Editor {
                 todo.push(Do::Settings);
             }
         });
-        // The rule is placed from the row's own rect: in a bottom-up layout the
-        // cursor's top is the top of the whole rail, not of this row.
         let r = row.response.rect;
         ui.painter().hline(r.x_range(), r.min.y - 9.0, Stroke::new(1.0, pal.divider));
     }
@@ -1082,8 +1266,8 @@ impl Editor {
             ("home".into(), "Home".into(), Some("home"), false),
             ("recent".into(), "Recent".into(), Some("clock"), false),
             ("files".into(), "Recent Files".into(), Some("file-code"), false),
-            ("mine".into(), "My Experiences".into(), Some("stack-2"), false),
-            ("shared".into(), "Shared with Me".into(), Some("users"), false),
+            ("mine".into(), "Mine".into(), Some("stack-2"), false),
+            ("shared".into(), "Shared".into(), Some("users"), false),
         ];
         if let Some(Ok(groups)) = &self.start.groups {
             for g in groups {
@@ -1242,24 +1426,10 @@ impl Editor {
         if sec_opacity < 0.999 {
             ui.multiply_opacity(sec_opacity);
         }
-        // Sticky bottom bar: Open by place ID or URL.
-        egui::Panel::bottom("start_url")
-            .show_separator_line(false)
-            .frame(
-                egui::Frame::new()
-                    .fill(theme::current().start_sidebar)
-                    .inner_margin(egui::Margin::symmetric(if compact { 16 } else { 24 }, 10)),
-            )
-            .show(ui, |ui| {
-                let r = ui.max_rect();
-                let pad_x = if compact { 16.0 } else { 24.0 };
-                ui.painter().line_segment(
-                    [Pos2::new(r.min.x - pad_x, r.min.y - 10.0), Pos2::new(r.max.x + pad_x, r.min.y - 10.0)],
-                    Stroke::new(1.0, theme::current().border),
-                );
-                self.start_url_row(ui, compact, todo);
-            });
-
+        // No sticky bottom bar: opening a place by ID or URL lives in the
+        // command bar, docked on the hero's bottom edge (start_search_header),
+        // so the whole header reads as one designed unit instead of a toolbar
+        // glued to the window.
         let pad_x = if compact { 16 } else { 24 };
         egui::CentralPanel::default()
             .frame(
@@ -1305,51 +1475,10 @@ impl Editor {
                             self.start.jump = None;
                             ui.scroll_to_rect(top_anchor, Some(egui::Align::TOP));
                         }
+                        self.start_continue_strip(ui, todo);
                         self.start_home(ui, todo);
                     });
             });
-    }
-
-    fn start_url_row(&mut self, ui: &mut egui::Ui, compact: bool, todo: &mut Vec<Do>) {
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 10.0;
-            // The version lives here now, at the far right of the bottom bar,
-            // out of the way but always findable. Its width is reserved before
-            // the input is sized so the row never overflows.
-            let ver_w = 62.0;
-            if ui.available_width() >= 430.0 {
-                let prompt = if compact { rustudio_core::i18n::t("Place ID / URL:") } else { rustudio_core::i18n::t("Open by place ID or URL:") };
-                ui.label(RichText::new(prompt).size(13.5).color(theme::current().text));
-            }
-            let input_w = (ui.available_width() - 68.0 - ver_w - 30.0).clamp(96.0, 340.0);
-            let r = rounded_icon_input(
-                ui,
-                "start_url_input",
-                &mut self.start.url,
-                "link",
-                "roblox.com/games/... or a place ID",
-                input_w,
-                34.0,
-                false,
-            );
-            let enabled = !self.start.url.trim().is_empty();
-            let open_clicked = accent_pill_button(ui, "Open", enabled, 68.0, 34.0).clicked();
-            let enter = enabled && r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-            if open_clicked || enter {
-                match parse_place_ref(&self.start.url) {
-                    Ok(p) => todo.push(Do::Cloud(p.place_id, false)),
-                    Err(e) => self.start.url_error = Some(e),
-                }
-            }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.label(
-                    RichText::new(format!("v{}", env!("CARGO_PKG_VERSION")))
-                        .size(11.5)
-                        .color(theme::current().text_dim),
-                )
-                .on_hover_text(format!("RForge {}", env!("CARGO_PKG_VERSION")));
-            });
-        });
     }
 
     /// A foldable section header (click to fold). Returns whether it's open.
@@ -1582,7 +1711,7 @@ impl Editor {
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 1.0;
                 ui.add(egui::Label::new(
-                    RichText::new(rustudio_core::i18n::t("Create").to_uppercase())
+                    RichText::new(rustudio_core::i18n::t("Start something new").to_uppercase())
                         .size(9.0)
                         .strong()
                         .extra_letter_spacing(1.8)
@@ -2117,24 +2246,173 @@ fn ago(now: u64, then: u64) -> String {
 /// The greeting copy: a tiny accent overline with one display line under
 /// it. A free function (not a method) so the search closure can keep its
 /// mutable borrow of the field.
-fn hero_copy(ui: &mut egui::Ui, signed_in: bool) {
-    let pal = theme::current();
-    let greeting = if signed_in { "Welcome back" } else { "Welcome to RForge" };
-    ui.add(egui::Label::new(
-        RichText::new(rustudio_core::i18n::t(greeting).to_uppercase())
-            .size(9.0)
-            .strong()
-            .extra_letter_spacing(1.8)
-            .color(pal.accent_hero),
-    ));
-    ui.add_space(2.0);
-    // Wraps to a second line on narrow canvases rather than ellipsizing —
-    // the greeting should always read in full.
-    ui.label(RichText::new(rustudio_core::i18n::t("What are we making today?")).size(20.0).strong().color(pal.text));
-}
-
 /// Lays `n` cards out in rows that fill the width.
 /// Cards per row at the current width.
+/// A letterspaced whisper of a label — the RForge overline style.
+fn overline(ui: &egui::Ui, top_left: Pos2, text: &str, size: f32, spacing: f32, color: Color32) {
+    let mut job = egui::text::LayoutJob::default();
+    job.append(
+        text,
+        0.0,
+        egui::TextFormat {
+            font_id: egui::FontId::proportional(size),
+            color,
+            extra_letter_spacing: spacing,
+            ..Default::default()
+        },
+    );
+    let galley = ui.fonts_mut(|f| f.layout_job(job));
+    ui.painter().galley(top_left, galley, Color32::WHITE);
+}
+
+/// The command bar: one field that filters the page as you type, and
+/// becomes an accent "Open" pill when its contents parse as a place link
+/// or ID. Docked on the hero's bottom edge; painted at `r`, which the
+/// caller has sized and positioned. Returns the field's response, the
+/// place to open if any, and whether refresh was asked.
+fn command_bar(
+    ui: &mut egui::Ui,
+    id_salt: &str,
+    value: &mut String,
+    busy: bool,
+    r: Rect,
+) -> (egui::Response, Option<u64>, bool) {
+    let pal = theme::current();
+    let edit_id = ui.id().with(id_salt);
+    let focused = ui.memory(|m| m.has_focus(edit_id));
+    let ft = crate::motion::hover(ui.ctx(), edit_id.with("focus"), focused);
+    let parse = parse_place_ref(value.as_str()).ok();
+    let p = ui.painter().clone();
+    // Focus glow, then a floating plate.
+    if ft > 0.01 {
+        crate::motion::radial_glow(&p, r.center(), r.width() * 0.52, pal.accent_hero, 0.10 * ft);
+    }
+    p.add(egui::epaint::Shadow {
+        offset: [0, 5],
+        blur: 16,
+        spread: 0,
+        color: crate::motion::fade(pal.overlay_scrim, 0.55),
+    }.as_shape(r, CornerRadius::same(16)));
+    crate::motion::gradient(&p, r, crate::motion::mix(pal.input_bg, pal.card, 0.55), pal.input_bg, false);
+    p.rect_stroke(
+        r,
+        CornerRadius::same(16),
+        Stroke::new(1.0 + 0.75 * ft, crate::motion::mix(pal.border, pal.accent, 0.35 + 0.65 * ft)),
+        egui::StrokeKind::Inside,
+    );
+    // A whisper of top light inside the plate.
+    p.rect_filled(
+        Rect::from_min_max(r.min, Pos2::new(r.max.x, r.min.y + 1.5)),
+        CornerRadius { nw: 16, ne: 16, sw: 0, se: 0 },
+        Color32::from_white_alpha(if pal.is_light { 70 } else { 26 }),
+    );
+    // Leading disc: search, or a globe once the input parses as a place.
+    let disc_r = Rect::from_center_size(Pos2::new(r.min.x + 12.0 + 13.0, r.center().y), Vec2::splat(26.0));
+    p.circle_filled(disc_r.center(), 13.0, crate::motion::fade(pal.accent, 0.16 + 0.14 * ft));
+    rustudio_engine::ti::paint(&p, disc_r.shrink(7.0), if parse.is_some() { "world" } else { "search" }, pal.accent);
+    // Reserve the trailing slot: the widest arrangement is x + kbd + refresh.
+    let right_pad = if busy {
+        42.0
+    } else if parse.is_some() {
+        104.0
+    } else {
+        116.0
+    };
+    let text_rect = Rect::from_min_max(
+        Pos2::new(r.min.x + 12.0 + 26.0 + 10.0, r.min.y + 4.0),
+        Pos2::new((r.max.x - right_pad).max(r.min.x + 54.0), r.max.y - 4.0),
+    );
+    let resp = ui.put(
+        text_rect,
+        egui::TextEdit::singleline(value)
+            .id(edit_id)
+            .frame(egui::Frame::NONE)
+            .font(egui::FontId::proportional(14.0))
+            .text_color(pal.text)
+            .hint_text(RichText::new(rustudio_core::i18n::t("Search or paste a place ID / URL…")).color(pal.text_dim))
+            .vertical_align(egui::Align::Center),
+    );
+    // Ctrl+K, set by the page, focuses the bar this frame.
+    let want = ui.ctx().data_mut(|d| d.remove_temp::<bool>(egui::Id::new("rforge_focus_command"))).unwrap_or(false);
+    if want {
+        resp.request_focus();
+    }
+    // Trailing slot.
+    let mut place = None;
+    let mut refresh = false;
+    if busy {
+        let sr = Rect::from_center_size(Pos2::new(r.max.x - 22.0, r.center().y), Vec2::splat(20.0));
+        ui.put(sr, egui::Spinner::new().size(14.0).color(pal.text_muted));
+    } else if let Some(parsed) = parse {
+        // The field becomes the action.
+        let btn_w = 78.0;
+        let br = Rect::from_center_size(Pos2::new(r.max.x - 12.0 - btn_w * 0.5, r.center().y), Vec2::new(btn_w, 30.0));
+        let bresp = ui.interact(br, edit_id.with("open"), Sense::click());
+        let hov = crate::motion::hover(ui.ctx(), bresp.id.with("hov"), bresp.hovered());
+        let press = crate::motion::press(ui.ctx(), bresp.id.with("press"), bresp.is_pointer_button_down_on());
+        let br = crate::motion::scale(br, crate::motion::press_scale(press));
+        let p = ui.painter();
+        p.rect_filled(br, CornerRadius::same(15), crate::motion::mix(pal.accent, pal.accent_hover, hov));
+        p.text(
+            br.center(),
+            egui::Align2::CENTER_CENTER,
+            rustudio_core::i18n::t("Open"),
+            egui::FontId::proportional(13.0),
+            pal.text_on_accent,
+        );
+        if bresp.hovered() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        if bresp.clicked() {
+            place = Some(parsed.place_id);
+        }
+    } else {
+        let mut x = r.max.x - 10.0;
+        // The kbd chip, always: it teaches the shortcut.
+        let chip = "CTRL K";
+        let chip_font = egui::FontId::monospace(9.0);
+        let cw = ui.painter().layout_no_wrap(chip.to_string(), chip_font.clone(), pal.text_dim).size().x + 14.0;
+        let chip_r = Rect::from_min_max(Pos2::new(x - cw, r.center().y - 10.0), Pos2::new(x, r.center().y + 10.0));
+        let p = ui.painter();
+        p.rect_filled(chip_r, CornerRadius::same(6), pal.pill_bg);
+        p.rect_stroke(chip_r, CornerRadius::same(6), Stroke::new(1.0, pal.border), egui::StrokeKind::Inside);
+        p.text(chip_r.center(), egui::Align2::CENTER_CENTER, chip, chip_font, pal.text_muted);
+        x = chip_r.min.x - 8.0;
+        // Clear, when there is something to clear.
+        if !value.is_empty() {
+            let cr = Rect::from_center_size(Pos2::new(x - 9.0, r.center().y), Vec2::splat(18.0));
+            let cresp = ui.interact(cr, edit_id.with("clear"), Sense::click());
+            rustudio_engine::ti::paint(
+                ui.painter(),
+                cr.shrink(3.0),
+                "x",
+                if cresp.hovered() { pal.text } else { pal.text_muted },
+            );
+            if cresp.clicked() {
+                value.clear();
+            }
+            if cresp.hovered() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            }
+            x = cr.min.x - 8.0;
+        }
+        // Refresh, dimmed while busy (handled above).
+        let rr = Rect::from_center_size(Pos2::new(x - 13.0, r.center().y), Vec2::splat(26.0));
+        let rresp = ui.interact(rr, edit_id.with("refresh"), Sense::click());
+        let hov = crate::motion::hover(ui.ctx(), rresp.id.with("hov"), rresp.hovered());
+        let p = ui.painter();
+        p.rect_filled(rr, CornerRadius::same(8), crate::motion::mix(pal.pill_bg, pal.pill_hover, hov));
+        rustudio_engine::ti::paint(p, rr.shrink(6.0), "refresh", crate::motion::mix(pal.text_muted, pal.text, hov));
+        if rresp.hovered() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        if rresp.on_hover_text(rustudio_core::i18n::t("Refresh")).clicked() {
+            refresh = true;
+        }
+    }
+    (resp, place, refresh)
+}
+
 /// A compact, icon-only square button. The Start Page's chrome uses these so a
 /// control costs the same width whatever the language does to its label.
 fn square_icon_button(ui: &mut egui::Ui, icon: &str, side: f32, enabled: bool) -> egui::Response {
@@ -2168,6 +2446,8 @@ fn primary_action_button(ui: &mut egui::Ui, w: f32, h: f32, icon: &str, label: &
     let pal = theme::current();
     let (r, resp) = ui.allocate_exact_size(Vec2::new(w, h), Sense::click());
     let hov = crate::motion::hover(ui.ctx(), resp.id.with("hov"), resp.hovered());
+    let press = crate::motion::press(ui.ctx(), resp.id.with("press"), resp.is_pointer_button_down_on());
+    let r = crate::motion::scale(r, crate::motion::press_scale(press));
     let p = ui.painter();
     let fill = crate::motion::mix(pal.accent, pal.accent_hover, hov);
     p.rect_filled(r, CornerRadius::same(11), fill);
@@ -2212,6 +2492,8 @@ fn open_group(ui: &mut egui::Ui, w: f32, todo: &mut Vec<Do>) {
         let rr = Rect::from_min_size(Pos2::new(r.min.x, r.min.y + i as f32 * (h + gap)), Vec2::new(w, h));
         let row = ui.interact(rr, ui.id().with(("start_open_group_row", i)), Sense::click());
         let hov = crate::motion::hover(ui.ctx(), row.id.with("hov"), row.hovered());
+        let press = crate::motion::press(ui.ctx(), row.id.with("press"), row.is_pointer_button_down_on());
+        let rr = crate::motion::scale(rr, 1.0 - 0.02 * press);
         if hov > 0.01 {
             let radius = if i == 0 {
                 CornerRadius { nw: 11, ne: 11, sw: 0, se: 0 }
@@ -2245,38 +2527,6 @@ fn open_group(ui: &mut egui::Ui, w: f32, todo: &mut Vec<Do>) {
     );
 }
 
-fn accent_pill_button(ui: &mut egui::Ui, label: &str, enabled: bool, min_w: f32, h: f32) -> egui::Response {
-    let label_cow = rustudio_core::i18n::t(label);
-    let label = label_cow.as_ref();
-    let font = egui::FontId::proportional(13.5);
-    let text_w = ui.painter().layout_no_wrap(label.to_string(), font.clone(), theme::current().text_on_accent).size().x;
-    let w = (text_w + 28.0).max(min_w);
-    let sense = if enabled { Sense::click() } else { Sense::hover() };
-    let (r, resp) = ui.allocate_exact_size(Vec2::new(w, h), sense);
-    let hov = enabled && resp.hovered();
-    let radius = ((h * 0.5) as u8).max(1);
-    let p = ui.painter();
-    let fill = if !enabled {
-        theme::current().pill_bg
-    } else if hov {
-        theme::current().accent_hover
-    } else {
-        theme::current().accent
-    };
-    p.rect_filled(r, CornerRadius::same(radius), fill);
-    p.text(
-        r.center(),
-        egui::Align2::CENTER_CENTER,
-        label,
-        font,
-        if enabled { theme::current().text_on_accent } else { theme::current().text_dim },
-    );
-    if hov {
-        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-    }
-    resp
-}
-
 fn filter_pill(ui: &mut egui::Ui, label: &str, active: bool) -> egui::Response {
     let label_cow = rustudio_core::i18n::t(label);
     let label = label_cow.as_ref();
@@ -2300,61 +2550,6 @@ fn filter_pill(ui: &mut egui::Ui, label: &str, active: bool) -> egui::Response {
     );
     if resp.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-    }
-    resp
-}
-
-fn rounded_icon_input(
-    ui: &mut egui::Ui,
-    id_salt: &str,
-    value: &mut String,
-    icon: &str,
-    hint: &str,
-    width: f32,
-    height: f32,
-    clearable: bool,
-) -> egui::Response {
-    let (r, _) = ui.allocate_exact_size(Vec2::new(width, height), Sense::hover());
-    let edit_id = ui.id().with(id_salt);
-    let focused = ui.memory(|m| m.has_focus(edit_id));
-    let p = ui.painter();
-    p.rect_filled(r, CornerRadius::same(11), theme::current().input_bg);
-    p.rect_stroke(
-        r,
-        CornerRadius::same(11),
-        Stroke::new(1.0, if focused { theme::current().accent } else { theme::current().border }),
-        egui::StrokeKind::Inside,
-    );
-    let ir = Rect::from_center_size(Pos2::new(r.min.x + 17.0, r.center().y), Vec2::splat(15.0));
-    rustudio_engine::ti::paint(p, ir, icon, theme::current().text_muted);
-
-    let right_pad = if clearable && !value.is_empty() { 28.0 } else { 10.0 };
-    let text_rect = Rect::from_min_max(
-        Pos2::new(r.min.x + 30.0, r.min.y + 4.0),
-        Pos2::new((r.max.x - right_pad).max(r.min.x + 40.0), r.max.y - 4.0),
-    );
-    let resp = ui.put(
-        text_rect,
-        egui::TextEdit::singleline(value)
-            .id(edit_id)
-            .frame(egui::Frame::NONE)
-            .font(egui::FontId::proportional(13.0))
-            .text_color(theme::current().text)
-            .hint_text(RichText::new(rustudio_core::i18n::t(hint)).color(theme::current().text_dim))
-            .vertical_align(egui::Align::Center),
-    );
-    if clearable && !value.is_empty() {
-        let xr = Rect::from_center_size(Pos2::new(r.max.x - 14.0, r.center().y), Vec2::splat(18.0));
-        let xresp = ui.interact(xr, edit_id.with("clear"), Sense::click());
-        rustudio_engine::ti::paint(
-            ui.painter(),
-            xr.shrink(3.0),
-            "x",
-            if xresp.hovered() { theme::current().text } else { theme::current().text_muted },
-        );
-        if xresp.clicked() {
-            value.clear();
-        }
     }
     resp
 }
