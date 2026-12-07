@@ -28,8 +28,8 @@ pub struct Metrics {
     pub scale: f32,
     /// A narrow landscape screen: tighter chrome, fewer columns.
     pub compact: bool,
-    pub nav_w: f32,
-    pub top_h: f32,
+    /// Height of the bottom navigation / profile bar.
+    pub bar_h: f32,
     pub pad: f32,
     pub gap: f32,
     pub card_w: f32,
@@ -37,7 +37,6 @@ pub struct Metrics {
     pub title: f32,
     pub body: f32,
     pub small: f32,
-    pub nav_row: f32,
 }
 
 impl Metrics {
@@ -49,10 +48,9 @@ impl Metrics {
         // below it everything shrinks together, above it grows, gently.
         let scale = (h / 460.0).clamp(0.78, 1.28);
         let compact = w < 900.0;
-        let nav_w = (if compact { 178.0 } else { 216.0 }) * scale;
         let pad = (if compact { 14.0 } else { 22.0 }) * scale;
         let gap = 12.0 * scale;
-        let avail = (w - nav_w - pad * 2.0).max(160.0);
+        let avail = (w - pad * 2.0).max(160.0);
         // Aim for cards around 210 points wide, but never fewer than two
         // columns: a single column of templates wastes a landscape screen.
         let want = (avail / (210.0 * scale)).floor() as usize;
@@ -61,8 +59,7 @@ impl Metrics {
         Metrics {
             scale,
             compact,
-            nav_w,
-            top_h: 48.0 * scale,
+            bar_h: 56.0 * scale,
             pad,
             gap,
             card_w,
@@ -70,7 +67,6 @@ impl Metrics {
             title: 23.0 * scale,
             body: 13.5 * scale,
             small: 11.0 * scale,
-            nav_row: 34.0 * scale,
         }
     }
 }
@@ -78,20 +74,25 @@ impl Metrics {
 #[derive(Default)]
 struct Fx {
     metrics: Option<Metrics>,
-    /// The navigation pill's current top, smoothed toward the active row.
-    pill_y: Option<f32>,
-    pill_h: f32,
-    /// The rect computed last frame, painted before the rows so it sits behind
-    /// their labels. Layout is stable frame to frame, so one frame of lag is
-    /// invisible and keeps the paint order correct without a second layer.
+    /// The bottom bar's traveling accent pill, horizontal this time: its
+    /// current left edge, smoothed toward the active tab.
+    pill_x: Option<f32>,
+    pill_w: f32,
+    /// The rect computed last frame, painted before the tabs so it sits
+    /// behind their glyphs. Layout is stable frame to frame, so one frame of
+    /// lag is invisible and keeps the paint order correct without a second
+    /// layer.
     pill_draw: Option<Rect>,
     /// When the section last changed, and which one it is.
     section: String,
     section_at: Option<Instant>,
-    /// When this page first drew, for the card cascade.
+    /// When this page first drew, for the entrance and the card cascade.
     born: Option<Instant>,
     /// Cards drawn so far this frame, so each gets the next slot in the cascade.
     card_n: usize,
+    /// The scroll viewport's rect, set by the body before the cards lay out.
+    /// The edge fade and the depth scaling measure against it.
+    edge_viewport: Option<Rect>,
 }
 
 thread_local! {
@@ -125,42 +126,88 @@ pub fn end() {
     });
 }
 
-/// The sliding highlight behind the active navigation row.
+/// The height of the scroll viewport cards measure against, or a sensible
+/// default if unset. Stored in logical points; call before painting cards.
+pub fn set_edge_viewport(r: Rect) {
+    FX.with(|f| f.borrow_mut().edge_viewport = Some(r));
+}
+
+fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
+    let t = ((x - e0) / (e1 - e0)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// Depth scaling for a card whose vertical centre sits at `y` (global
+/// points): the middle of the viewport reads as "closest" and the edges
+/// recede — main cards a touch larger than life, far cards a touch smaller
+/// and fainter. Returns `(scale, alpha)`; both are 1 near the middle.
+pub fn edge_depth(y: f32) -> (f32, f32) {
+    let view = FX.with(|f| f.borrow().edge_viewport);
+    let Some(v) = view else {
+        return (1.0, 1.0);
+    };
+    let half = (v.height() * 0.5).max(1.0);
+    let d = ((y - v.center().y).abs() / half).clamp(0.0, 1.0);
+    let t = smoothstep(0.52, 1.0, d);
+    (1.055 - 0.175 * t, 1.0 - 0.42 * t)
+}
+
+/// Slot-staggered entrance progress for a major element of the page, driven
+/// by the same clock as the card cascade: 0 at its delay, 1 when settled.
+/// `slot` spaces the elements out (0 = first in, higher = later).
+pub fn entrance(ctx: &Context, slot: u32) -> f32 {
+    if !crate::motion::enabled() {
+        return 1.0;
+    }
+    let born = FX.with(|f| f.borrow().born);
+    let Some(born) = born else {
+        return 1.0;
+    };
+    let delay = 0.04 + slot as f32 * 0.075;
+    let t = ((born.elapsed().as_secs_f32() - delay) / 0.40).clamp(0.0, 1.0);
+    if t < 1.0 {
+        ctx.request_repaint();
+    }
+    crate::motion::ease_out(t)
+}
+
+/// The traveling accent pill behind the active bottom-bar tab.
 ///
-/// `target` is the active row's rect this frame. The pill travels to it instead
-/// of teleporting, which is what makes switching sections read as one continuous
-/// surface rather than two separate highlights.
-pub fn nav_pill(ctx: &Context, target: Option<Rect>) -> Option<Rect> {
+/// `target` is the active tab's rect this frame. The pill travels to it
+/// horizontally instead of teleporting, which is what makes switching
+/// sections read as one continuous surface rather than two separate
+/// highlights.
+pub fn bar_pill(ctx: &Context, target: Option<Rect>) -> Option<Rect> {
     let anim = crate::motion::enabled();
     let dt = ctx.input(|i| i.stable_dt).clamp(0.0, 0.05);
     FX.with(|f| {
         let mut f = f.borrow_mut();
         let Some(t) = target else {
-            // No active row visible (scrolled away): keep the pill where it was
-            // so it does not jump when the row comes back.
+            // No active tab on screen (e.g. mid-transition): keep the pill
+            // where it was so it does not jump when the tab comes back.
             return None;
         };
-        f.pill_h = t.height();
-        let y = match (f.pill_y, anim) {
-            (Some(y), true) => {
+        f.pill_w = t.width();
+        let x = match (f.pill_x, anim) {
+            (Some(x), true) => {
                 // Exponential approach, frame-rate independent.
                 let k = 1.0 - (-dt / 0.055).exp();
-                let next = y + (t.min.y - y) * k;
-                if (next - t.min.y).abs() < 0.4 { t.min.y } else { next }
+                let next = x + (t.min.x - x) * k;
+                if (next - t.min.x).abs() < 0.4 { t.min.x } else { next }
             }
-            _ => t.min.y,
+            _ => t.min.x,
         };
-        if (y - t.min.y).abs() > 0.05 {
+        if (x - t.min.x).abs() > 0.05 {
             ctx.request_repaint();
         }
-        f.pill_y = Some(y);
-        let r = Rect::from_min_size(Pos2::new(t.min.x, y), egui::vec2(t.width(), f.pill_h));
+        f.pill_x = Some(x);
+        let r = Rect::from_min_size(Pos2::new(x, t.min.y), egui::vec2(f.pill_w, t.height()));
         f.pill_draw = Some(r);
         Some(r)
     })
 }
 
-/// The pill rect to paint this frame, behind the navigation labels.
+/// The pill rect to paint this frame, behind the tabs.
 pub fn pill_to_paint() -> Option<Rect> {
     FX.with(|f| f.borrow().pill_draw)
 }
@@ -237,10 +284,8 @@ mod tests {
         let tablet = Metrics::of(view(1280.0, 800.0));
         assert!(phone.scale < tablet.scale);
         assert!(phone.scale >= 0.78, "must stay readable");
-        assert!(phone.nav_w < tablet.nav_w);
-        assert!(phone.top_h < tablet.top_h);
-        // Chrome must not eat the screen on the smallest case.
-        assert!(phone.nav_w + phone.pad * 2.0 < 740.0 * 0.5);
+        assert!(phone.bar_h < tablet.bar_h);
+        assert!(phone.bar_h + phone.pad * 2.0 < 740.0 * 0.5);
     }
 
     #[test]
@@ -249,7 +294,7 @@ mod tests {
             let m = Metrics::of(view(w, h));
             assert!(m.columns >= 2, "one column wastes a landscape screen");
             let used = m.card_w * m.columns as f32 + m.gap * (m.columns as f32 - 1.0);
-            let avail = w - m.nav_w - m.pad * 2.0;
+            let avail = w - m.pad * 2.0;
             assert!(used <= avail + 1.0, "{w}x{h}: {used} > {avail}");
             assert!(m.card_w >= 120.0);
         }
@@ -269,7 +314,7 @@ mod tests {
         let small = Metrics::of(view(740.0, 360.0));
         let big = Metrics::of(view(1600.0, 1000.0));
         assert!(small.title < big.title);
-        assert!(small.nav_row < big.nav_row);
+        assert!(small.bar_h < big.bar_h);
     }
 
     #[test]
@@ -277,12 +322,12 @@ mod tests {
         let _pin = crate::motion::test_support::pin(true);
         let c = Context::default();
         end();
-        let first = Rect::from_min_size(Pos2::new(0.0, 100.0), egui::vec2(180.0, 34.0));
-        let second = Rect::from_min_size(Pos2::new(0.0, 200.0), egui::vec2(180.0, 34.0));
-        let a = nav_pill(&c, Some(first)).unwrap();
-        assert_eq!(a.min.y, 100.0, "the first frame seeds the pill");
-        let b = nav_pill(&c, Some(second)).unwrap();
-        assert!(b.min.y > 100.0 && b.min.y < 200.0, "must be between, got {}", b.min.y);
+        let first = Rect::from_min_size(Pos2::new(100.0, 320.0), egui::vec2(40.0, 40.0));
+        let second = Rect::from_min_size(Pos2::new(300.0, 320.0), egui::vec2(40.0, 40.0));
+        let a = bar_pill(&c, Some(first)).unwrap();
+        assert_eq!(a.min.x, 100.0, "the first frame seeds the pill");
+        let b = bar_pill(&c, Some(second)).unwrap();
+        assert!(b.min.x > 100.0 && b.min.x < 300.0, "must be between, got {}", b.min.x);
         end();
     }
 
@@ -291,11 +336,23 @@ mod tests {
         let _pin = crate::motion::test_support::pin(false);
         let c = Context::default();
         end();
-        let r = Rect::from_min_size(Pos2::new(0.0, 140.0), egui::vec2(180.0, 34.0));
-        assert_eq!(nav_pill(&c, Some(r)).unwrap().min.y, 140.0);
+        let r = Rect::from_min_size(Pos2::new(140.0, 320.0), egui::vec2(40.0, 40.0));
+        assert_eq!(bar_pill(&c, Some(r)).unwrap().min.x, 140.0);
         assert_eq!(section(&c, "home"), (1.0, 0.0));
         assert_eq!(section(&c, "recent"), (1.0, 0.0));
         assert_eq!(card(&c, 7), 1.0);
+        end();
+    }
+
+    #[test]
+    fn edge_depth_pulls_the_extremes_back() {
+        end();
+        set_edge_viewport(Rect::from_min_size(Pos2::ZERO, egui::vec2(800.0, 400.0)));
+        let (mid_s, mid_a) = edge_depth(200.0);
+        assert!((mid_s - 1.055).abs() < 0.001 && (mid_a - 1.0).abs() < 0.001);
+        let (far_s, far_a) = edge_depth(0.0);
+        assert!(far_s < mid_s && far_s > 0.80, "far cards shrink, got {far_s}");
+        assert!(far_a < mid_a);
         end();
     }
 }

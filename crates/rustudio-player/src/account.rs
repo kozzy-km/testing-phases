@@ -68,6 +68,12 @@ pub struct Account {
     adding_pending: bool,
     /// A Quick Sign-in in progress (Sign in with your browser).
     pub quick: Option<QuickView>,
+    /// Set when an interactive sign-in (browser, pasted cookie, switch,
+    /// retry) completes — the UI plays the "Welcome back" success beat
+    /// instead of dropping the popover open unannounced. Session restores
+    /// at launch never arm this, so restarts stay quiet.
+    pub success_at: Option<std::time::Instant>,
+    success_pending: bool,
 }
 
 /// What the Quick Sign-in job shares with the panel: the code to show, a
@@ -116,6 +122,8 @@ impl Account {
             heads_asked: HashSet::new(),
             adding_pending: false,
             quick: None,
+            success_at: None,
+            success_pending: false,
         }
     }
 
@@ -133,6 +141,13 @@ impl Account {
         copy.avatar_requested = self.avatar_requested;
         copy.user = self.user;
         copy
+    }
+
+    /// Arms the "Welcome back" success beat. Only interactive sign-ins
+    /// call this — the launch-time session check goes through
+    /// `check_session` and stays quiet.
+    fn arm_success(&mut self) {
+        self.success_pending = true;
     }
 
     /// The loaded avatar, if any.
@@ -283,6 +298,11 @@ impl Account {
                     if std::mem::take(&mut self.adding_pending) && self.add_error.is_none() {
                         self.adding = false;
                     }
+                    if std::mem::take(&mut self.success_pending) {
+                        // An interactive sign-in just completed: the UI
+                        // plays the success beat before the profile opens.
+                        self.success_at = Some(std::time::Instant::now());
+                    }
                     self.profile = Some(profile);
                     self.state = SessionState::SignedIn(who);
                     self.source = Some(source);
@@ -291,6 +311,7 @@ impl Account {
                 Msg::Failed(e) => {
                     logs.push((Level::Error, format!("Roblox: {e}")));
                     self.add_error = Some(e);
+                    self.success_pending = false;
                 }
                 Msg::SignedOut(why) => {
                     logs.push((Level::Info, format!("Roblox: {why}")));
@@ -298,6 +319,7 @@ impl Account {
                         self.changed = true;
                     }
                     self.adding_pending = false;
+                    self.success_pending = false;
                     self.state = SessionState::SignedOut(why);
                     self.source = None;
                     self.profile = None;
@@ -475,6 +497,7 @@ impl Account {
             .unwrap_or_else(|| format!("user {id}"));
         self.state = SessionState::Checking(Some(name.clone()));
         self.add_error = None;
+        self.arm_success();
         self.connect(&format!("Switching to {name}"), true, move |cfg| {
             Client::switch_to(cfg, id)
         });
@@ -489,6 +512,7 @@ impl Account {
         self.add_error = None;
         self.adding_pending = true;
         self.state = SessionState::Checking(None);
+        self.arm_success();
         self.connect("Signing in", true, move |cfg| {
             let c = Client::sign_in_with(cfg, &raw)?;
             Ok(c)
@@ -507,6 +531,7 @@ impl Account {
     pub fn sign_in(&mut self) {
         self.config().signed_out = false;
         let _ = self.config().save();
+        self.arm_success();
         self.check_session();
     }
 
@@ -535,6 +560,7 @@ impl Account {
         self.add_error = None;
         self.adding = true;
         self.adding_pending = true;
+        self.arm_success();
         let mut view = QuickView::default();
         let (code, note, stop) = (view.code.clone(), view.note.clone(), view.stop.clone());
         *note.lock().unwrap() = match &resume {
@@ -615,6 +641,7 @@ impl Account {
     /// Signs the active account out and forgets it on this computer; other
     /// saved accounts stay for switching.
     pub fn sign_out(&mut self) {
+        self.success_pending = false;
         let id = self.user;
         if let Some(id) = id {
             self.config().accounts.retain(|a| a.id != id);

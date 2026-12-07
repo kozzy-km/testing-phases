@@ -7,7 +7,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::{Mutex, OnceLock};
 
-use egui::{CornerRadius, Pos2, Rect, RichText, Stroke, Vec2};
+use egui::{Color32, CornerRadius, Pos2, Rect, RichText, Stroke, Vec2};
 use rustudio_account::{CookieSource, SavedAccount};
 use crate::studio_ui::theme;
 use rustudio_core::i18n::t;
@@ -96,6 +96,29 @@ use crate::app::Editor;
 use crate::account::client_snapshot;
 pub use crate::account::SessionState;
 
+/// When the popover was opened, for its bubble entrance and row stagger.
+/// Reset whenever the popover is found closed, so each open replays it.
+thread_local! {
+    static POPOVER_AT: std::cell::Cell<Option<std::time::Instant>> = const { std::cell::Cell::new(None) };
+}
+
+fn popover_elapsed(ctx: &egui::Context) -> Option<f32> {
+    POPOVER_AT.with(|c| {
+        if c.get().is_none() {
+            c.set(Some(std::time::Instant::now()));
+        }
+        c.get().map(|t| t.elapsed().as_secs_f32())
+    })
+}
+
+/// Per-block entrance for the popover's contents: a small stagger from the
+/// moment the popover opened. Returns `(opacity, dy)`.
+fn block_enter(elapsed: f32, index: usize) -> (f32, f32) {
+    let delay = 0.055 + index as f32 * 0.042;
+    let t = crate::motion::progress((elapsed - delay).max(0.0), 0.30);
+    (t, (1.0 - t) * 9.0)
+}
+
 #[path = "account_destination.rs"]
 mod destination;
 pub(crate) use destination::Picker;
@@ -115,22 +138,44 @@ impl Editor {
                 let _ = poll_circular_headshot(ctx, id);
             }
         }
-        if self.game.account.open {
+        if !self.game.account.open {
+            POPOVER_AT.with(|c| c.set(None));
+            // Any mid-flight bubble transform belongs to the closed popup now.
+            ctx.set_transform_layer(
+                egui::LayerId::new(egui::Order::Foreground, egui::Id::new("account_popover")),
+                egui::emath::TSTransform::IDENTITY,
+            );
+        }
+        // An interactive sign-in just completed: the success beat owns the
+        // screen — the profile stays closed until it lands, and then opens
+        // with its own stagger.
+        if self.game.account.success_at.is_some() {
+            let finished = paint_signin_success(ctx, &self.game.account);
+            if finished {
+                self.game.account.success_at = None;
+                self.game.account.open = true;
+                POPOVER_AT.with(|c| c.set(None));
+            }
+        } else if self.game.account.open {
             self.account_popover(ctx);
         }
         self.roblox_destination_window(ctx);
     }
 
-    /// The account dropdown under the top-right account button.
+    /// The profile menu: a floating glass panel anchored to the account
+    /// button — opening upward from the bottom bar, downward from the
+    /// editor's top-right avatar — springing out of it (a bubble entrance),
+    /// holding every account affordance — sign in, add account, sign out,
+    /// ID, and Settings.
     fn account_popover(&mut self, ctx: &egui::Context) {
         const W: f32 = 316.0;
         let button = self.ui_rects.get("account").copied();
         let screen = crate::ui_bounds::window_rect(ctx);
-        // Anchor to the button itself and let egui pick the side that fits: the
-        // Start Page's account button is at the *bottom* of the rail, so a
-        // hard-coded "below the button" position pushed the dialog off screen.
-        // With no button on screen (the first-launch setup), it opens in the
-        // top-right corner instead.
+        // Anchor to the button itself and right-align to it: the Start
+        // Page's account button sits at the *bottom* of the bar, so the
+        // menu opens upward from it; the editor's avatar is at the top, so
+        // it opens downward. With no button on screen (the first-launch
+        // setup), it opens in the top-right corner instead.
         let anchor = button.unwrap_or_else(|| {
             let right = screen.max.x - 8.0;
             let left = (right - W).max(screen.min.x + 8.0);
@@ -139,27 +184,74 @@ impl Editor {
                 egui::pos2(right, screen.min.y + 8.0),
             )
         });
+        // The bubble: the whole layer scales out of the button's near
+        // corner (its top edge when anchored at the bottom bar, its bottom
+        // edge under the ribbon). The layer transform also keeps
+        // hit-testing honest while it is mid-spring.
+        let opens_up = anchor.center().y > screen.center().y;
+        let pivot = egui::pos2(anchor.max.x, if opens_up { anchor.min.y } else { anchor.max.y });
+        let layer = egui::LayerId::new(egui::Order::Foreground, egui::Id::new("account_popover"));
+        let elapsed = popover_elapsed(ctx);
+        if let Some(elapsed) = elapsed {
+            let t = (elapsed / 0.34).clamp(0.0, 1.0);
+            if t < 1.0 {
+                if crate::motion::enabled() {
+                    let s = 0.58 + 0.42 * crate::motion::spring(t);
+                    let ts = egui::emath::TSTransform::from_translation(pivot.to_vec2())
+                        * egui::emath::TSTransform::from_scaling(s)
+                        * egui::emath::TSTransform::from_translation(-pivot.to_vec2());
+                    ctx.set_transform_layer(layer, ts);
+                } else {
+                    ctx.set_transform_layer(layer, egui::emath::TSTransform::IDENTITY);
+                }
+                ctx.request_repaint();
+            } else {
+                ctx.set_transform_layer(layer, egui::emath::TSTransform::IDENTITY);
+            }
+        }
         let pal = theme::current();
+        // Mini liquid glass: a faintly translucent slate plate over the
+        // canvas with a bright top rim — depth without a blur pass.
+        let glass = Color32::from_rgba_unmultiplied(pal.popup_bg.r(), pal.popup_bg.g(), pal.popup_bg.b(), 243);
         let frame = egui::Frame::new()
-            .fill(pal.popup_bg)
-            .stroke(egui::Stroke::new(1.0, pal.border))
-            .corner_radius(14.0)
+            .fill(glass)
+            .stroke(egui::Stroke::new(1.0, crate::motion::mix(pal.border, pal.accent, 0.18)))
+            .corner_radius(16.0)
             .shadow(egui::epaint::Shadow {
-                offset: [0, 6],
-                blur: 18,
-                spread: 0,
-                color: egui::Color32::from_black_alpha(if pal.is_light { 45 } else { 110 }),
+                offset: [0, 10],
+                blur: 26,
+                spread: 2,
+                color: egui::Color32::from_black_alpha(if pal.is_light { 55 } else { 130 }),
             });
+        let align = if opens_up { egui::RectAlign::TOP_END } else { egui::RectAlign::BOTTOM_END };
+        let alternatives: &[egui::RectAlign] = if opens_up {
+            &[egui::RectAlign::TOP_START, egui::RectAlign::BOTTOM_END, egui::RectAlign::BOTTOM_START]
+        } else {
+            &[egui::RectAlign::BOTTOM_START, egui::RectAlign::TOP_END, egui::RectAlign::TOP_START]
+        };
+        let max_h = (screen.height() * 0.94 - 12.0).max(160.0);
         let shown = egui::Popup::new(
-            egui::Id::new("account_popover"), ctx.clone(), anchor, egui::LayerId::background(),
+            egui::Id::new("account_popover"), ctx.clone(), anchor, layer,
         )
         .kind(egui::PopupKind::Menu)
-        .gap(6.0)
+        .align(align)
+        .align_alternatives(alternatives)
+        .gap(10.0)
         .frame(frame)
         .show(|ui| {
             ui.set_width(W);
-            ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
-            self.account_contents(ui);
+            // The popover never outgrows the screen: on a landscape phone
+            // the cookie form scrolls inside instead of running off the top.
+            egui::ScrollArea::vertical()
+                .id_salt("account_popover_scroll")
+                .auto_shrink([true, true])
+                .max_height(max_h)
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
+                    self.account_contents(ui);
+                })
+                .inner;
         })
         .expect("account popup is open");
         // Click outside (not on the button, which toggles) or Esc closes it.
@@ -191,6 +283,7 @@ impl Editor {
             SignOut,
             Retry,
             BrowserSignIn,
+            Settings,
         }
         let pal = theme::current();
         let mut todo: Option<Do> = None;
@@ -201,11 +294,44 @@ impl Editor {
         let active = a.active_id();
         let me = active.and_then(|id| accounts.iter().find(|x| x.id == id).cloned());
         let time = ui.ctx().input(|i| i.time);
+        // How far along the popover's entrance is (bubble + row stagger).
+        let elapsed = popover_elapsed(ui.ctx()).unwrap_or(1.0);
+
+        // ---- The glass skin ------------------------------------------
+        // Three quiet touches on the panel itself: an accent glow pooled
+        // top-left, a bright hairline along the top rim, and a soft
+        // diagonal sheen. Painted first, so content sits on the glass.
+        let glass_r = ui.max_rect();
+        crate::motion::radial_glow(
+            ui.painter(),
+            Pos2::new(glass_r.min.x + glass_r.width() * 0.16, glass_r.min.y + glass_r.height() * 0.10),
+            glass_r.width() * 0.52,
+            pal.accent_hero,
+            0.13,
+        );
+        let rim = Rect::from_min_size(
+            Pos2::new(glass_r.min.x + 14.0, glass_r.min.y + 1.0),
+            Vec2::new(glass_r.width() - 28.0, 1.5),
+        );
+        ui.painter().rect_filled(rim, CornerRadius::same(1), crate::motion::fade(Color32::WHITE, if pal.is_light { 0.5 } else { 0.28 }));
+        // The diagonal sheen: a rotated slab, very quiet.
+        let sheen = vec![
+            Pos2::new(glass_r.max.x - glass_r.width() * 0.34, glass_r.min.y),
+            Pos2::new(glass_r.max.x - glass_r.width() * 0.10, glass_r.min.y),
+            Pos2::new(glass_r.max.x - glass_r.width() * 0.44, glass_r.max.y),
+            Pos2::new(glass_r.max.x - glass_r.width() * 0.68, glass_r.max.y),
+        ];
+        ui.painter().add(egui::Shape::convex_polygon(sheen, Color32::from_white_alpha(if pal.is_light { 14 } else { 9 }), egui::Stroke::NONE));
 
         // ---- The identity plate ---------------------------------------
         // One card the whole sheet is anchored to: the face (or Ruppy), the
         // handle, and a status chip, on an accent-warmed gradient with a
         // glow pooling behind it.
+        // Block 0: the identity plate.
+        let (enter0, dy0) = block_enter(elapsed, 0);
+        ui.scope(|ui| {
+        ui.multiply_opacity(enter0);
+        ui.add_space(dy0);
         pad(ui, 8.0, 8.0, |ui| {
             let w = ui.available_width();
             let h = 74.0;
@@ -256,7 +382,7 @@ impl Editor {
                     t("Sign in to open your places").into_owned(),
                 ),
             };
-            let name_font = egui::FontId::proportional(15.5);
+            let name_font = crate::display::semibold(15.5);
             p.text(
                 Pos2::new(tx, cy - 15.0),
                 egui::Align2::LEFT_CENTER,
@@ -264,7 +390,7 @@ impl Editor {
                 name_font,
                 pal.text,
             );
-            let sub_font = egui::FontId::proportional(11.5);
+            let sub_font = crate::display::regular(11.5);
             p.text(
                 Pos2::new(tx, cy + 1.0),
                 egui::Align2::LEFT_CENTER,
@@ -283,6 +409,7 @@ impl Editor {
             };
             paint_chip(&p, Pos2::new(tx, cy + 9.0), &chip_label, chip_color, &pal);
         });
+        });
         if let SessionState::SignedOut(why) = &a.state {
             if why != "signed out" && !why.starts_with("signed out (") {
                 pad(ui, 14.0, 8.0, |ui| {
@@ -294,7 +421,12 @@ impl Editor {
         divider(ui);
 
         // ---- Signed in: two quick actions on the account ----------------
+        // Block 1: quick actions / the account body.
+        let (enter1, dy1) = block_enter(elapsed, 1);
         if signed {
+            ui.scope(|ui| {
+            ui.multiply_opacity(enter1);
+            ui.add_space(dy1);
             pad(ui, 10.0, 8.0, |ui| {
                 let w = (ui.available_width() - 8.0) * 0.5;
                 ui.horizontal(|ui| {
@@ -319,12 +451,16 @@ impl Editor {
                     }
                 });
             });
+            });
             divider(ui);
         }
 
         if a.adding || (!signed && !checking && accounts.is_empty()) {
             // Add account: the browser flow first, the cookie as the quiet
             // fallback underneath.
+            ui.scope(|ui| {
+            ui.multiply_opacity(enter1);
+            ui.add_space(dy1);
             pad(ui, 14.0, 12.0, |ui| {
                 ui.horizontal(|ui| {
                     ui.add_space(2.0);
@@ -488,7 +624,11 @@ impl Editor {
                     a.add_account();
                 }
             });
+            });
         } else {
+            ui.scope(|ui| {
+            ui.multiply_opacity(enter1);
+            ui.add_space(dy1);
             // Other accounts on this device: one tap switches.
             let others: Vec<&SavedAccount> =
                 accounts.iter().filter(|x| Some(x.id) != active || !(signed || checking)).collect();
@@ -504,8 +644,8 @@ impl Editor {
                     let head = egui::Rect::from_min_size(egui::pos2(r.min.x + 14.0, r.center().y - 15.0), egui::vec2(30.0, 30.0));
                     a.paint_head(ui, head, x.id, &x.name);
                     let tx = head.max.x + 10.0;
-                    ui.painter().text(egui::pos2(tx, r.center().y - 7.5), egui::Align2::LEFT_CENTER, disp(x), egui::FontId::proportional(13.0), pal.text);
-                    ui.painter().text(egui::pos2(tx, r.center().y + 8.5), egui::Align2::LEFT_CENTER, format!("@{}", x.name), egui::FontId::proportional(11.5), pal.text_muted);
+                    ui.painter().text(egui::pos2(tx, r.center().y - 7.5), egui::Align2::LEFT_CENTER, disp(x), crate::display::semibold(13.0), pal.text);
+                    ui.painter().text(egui::pos2(tx, r.center().y + 8.5), egui::Align2::LEFT_CENTER, format!("@{}", x.name), crate::display::regular(11.5), pal.text_muted);
                     let xr = egui::Rect::from_center_size(egui::pos2(r.max.x - 24.0, r.center().y), egui::vec2(22.0, 22.0));
                     let mut on_x = false;
                     if a.confirm_remove == Some(x.id) {
@@ -546,22 +686,42 @@ impl Editor {
                 a.confirm_remove = None;
             }
             ui.add_space(4.0);
-            divider(ui);
-            ui.add_space(4.0);
+            });
+        }
+
+        // Block 2: the Settings row — RForge's own door, always here,
+        // whichever branch the account state took.
+        let (enter2, dy2) = block_enter(elapsed, 2);
+        let mut settings_clicked = false;
+        ui.scope(|ui| {
+            ui.multiply_opacity(enter2);
+            ui.add_space(dy2);
+            settings_clicked = pop_row(ui, "settings", "Settings", true).clicked();
+        });
+        if settings_clicked {
+            todo = Some(Do::Settings);
+        }
+        // The footer action row: sign out when in, re-check when out.
+        if !a.adding {
             if signed {
                 if pop_row(ui, "logout", "Sign out", !a.busy()).clicked() {
                     todo = Some(Do::SignOut);
                 }
-            } else if pop_row(ui, "refresh", "Check the session again", !a.busy()).clicked() {
-                todo = Some(Do::Retry);
+            } else if !checking {
+                if pop_row(ui, "refresh", "Check the session again", !a.busy()).clicked() {
+                    todo = Some(Do::Retry);
+                }
             }
-            ui.add_space(6.0);
         }
 
-        // Footer: the account's facts as quiet chips, and the build's own
+        // Block 3: the account's facts as quiet chips, and the build's own
         // version whispered at the very bottom.
+        let (enter3, dy3) = block_enter(elapsed, 3);
         if signed {
             divider(ui);
+            ui.scope(|ui| {
+            ui.multiply_opacity(enter3);
+            ui.add_space(dy3);
             pad(ui, 14.0, 8.0, |ui| {
                 let avatar = match a.avatar() {
                     Some(l) => if l.r15 { t("R15 avatar") } else { t("R6 avatar") },
@@ -582,12 +742,17 @@ impl Editor {
                     fact_chip(ui, &avatar);
                 });
             });
+            });
         }
+        ui.scope(|ui| {
+        ui.multiply_opacity(enter3);
+        ui.add_space(dy3);
         pad(ui, 14.0, 2.0, |ui| {
             ui.vertical_centered(|ui| {
                 ui.label(RichText::new(format!("RForge v{}", env!("CARGO_PKG_VERSION"))).size(9.0).color(pal.text_dim));
             });
             ui.add_space(2.0);
+        });
         });
 
         match todo {
@@ -602,6 +767,11 @@ impl Editor {
             Some(Do::SignOut) => a.sign_out(),
             Some(Do::Retry) => a.sign_in(),
             Some(Do::BrowserSignIn) => a.browser_sign_in(),
+            Some(Do::Settings) => {
+                // The same surface as the old rail's gear: rustudio settings.
+                self.game.account.open = false;
+                self.ui.studio_settings.open_at("rustudio", false);
+            }
             None => {}
         }
     }
@@ -658,7 +828,7 @@ fn fit_text(ui: &egui::Ui, s: &str, font: &egui::FontId, max: f32) -> String {
 /// A small rounded status chip with a coloured dot, painted absolutely —
 /// used inside the identity plate, which owns its own pixels.
 fn paint_chip(p: &egui::Painter, top_left: egui::Pos2, label: &str, color: egui::Color32, pal: &theme::ThemePalette) {
-    let font = egui::FontId::proportional(10.5);
+    let font = crate::display::semibold(10.5);
     let text_w = p.layout_no_wrap(label.to_string(), font.clone(), pal.text).size().x;
     let w = text_w + 22.0;
     let h = 17.0;
@@ -687,7 +857,7 @@ fn capsule_action(ui: &mut egui::Ui, icon: &str, label: &str, w: f32) -> egui::R
         egui::Stroke::new(1.0, crate::motion::mix(pal.border, pal.border_strong, hov)),
         egui::StrokeKind::Inside,
     );
-    let font = egui::FontId::proportional(12.0);
+    let font = crate::display::semibold(12.0);
     let lw = ui.painter().layout_no_wrap(label.to_string(), font.clone(), pal.text).size().x;
     let total = 14.0 + 6.0 + lw;
     let ix = r.center().x - total * 0.5;
@@ -760,7 +930,7 @@ fn pop_row(ui: &mut egui::Ui, icon: &str, label: &str, enabled: bool) -> egui::R
     let c = if enabled { pal.text } else { pal.text_dim };
     let ir = egui::Rect::from_center_size(egui::pos2(r.min.x + 30.0, r.center().y), egui::vec2(17.0, 17.0));
     rustudio_engine::ti::paint(ui.painter(), ir, icon, if enabled { pal.text_muted } else { pal.divider });
-    ui.painter().text(egui::pos2(r.min.x + 52.0, r.center().y), egui::Align2::LEFT_CENTER, label, egui::FontId::proportional(13.0), c);
+    ui.painter().text(egui::pos2(r.min.x + 52.0, r.center().y), egui::Align2::LEFT_CENTER, label, crate::display::regular(13.0), c);
     resp.on_hover_cursor(if enabled { egui::CursorIcon::PointingHand } else { egui::CursorIcon::Default })
 }
 
@@ -768,7 +938,7 @@ fn pop_row(ui: &mut egui::Ui, icon: &str, label: &str, enabled: bool) -> egui::R
 /// A quiet, clickable fact chip for the account footer.
 fn fact_chip(ui: &mut egui::Ui, label: &str) -> egui::Response {
     let pal = theme::current();
-    let font = egui::FontId::proportional(11.0);
+    let font = crate::display::regular(11.0);
     let tw = ui.painter().layout_no_wrap(label.to_string(), font.clone(), pal.text).size().x;
     let (r, resp) = ui.allocate_exact_size(egui::vec2(tw + 18.0, 22.0), egui::Sense::click());
     let hov = crate::motion::hover(ui.ctx(), resp.id.with("hov"), resp.hovered());
@@ -776,4 +946,116 @@ fn fact_chip(ui: &mut egui::Ui, label: &str) -> egui::Response {
     p.rect_filled(r, egui::CornerRadius::same(11), crate::motion::mix(pal.pill_bg, pal.pill_hover, hov));
     p.text(r.center(), egui::Align2::CENTER_CENTER, label, font, pal.text_muted);
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// The success beat after an interactive sign-in (browser code, pasted
+/// cookie, switch, retry): a scrim draws down, a ring strokes itself in,
+/// a check lands inside it, an accent blooms once underneath — then
+/// "Welcome back" rises in Epilogue and the beat hands over to the
+/// profile popover, which opens with its own stagger. Any tap ends it
+/// early. Returns `true` when the overlay is finished and the popover
+/// should open.
+fn paint_signin_success(ctx: &egui::Context, account: &crate::account::Account) -> bool {
+    let pal = theme::current();
+    let screen = crate::ui_bounds::window_rect(ctx);
+    let Some(at) = account.success_at else {
+        return true;
+    };
+    let el = at.elapsed().as_secs_f32();
+    let anim = crate::motion::enabled();
+    let dur = if anim { 1.7_f32 } else { 0.85 };
+    // A tap, Enter or Esc skips the beat (and opens the profile).
+    let skip = ctx.input(|i| {
+        i.pointer.any_pressed() || i.key_pressed(egui::Key::Enter) || i.key_pressed(egui::Key::Escape)
+    });
+    if skip {
+        return true;
+    }
+    let finished = el >= dur;
+    let layer = egui::LayerId::new(egui::Order::Foreground, egui::Id::new("rforge_signin_success"));
+    let p = ctx.layer_painter(layer);
+    // The scrim breathes in, holds, and breathes out at the very end.
+    let fade_in = crate::motion::ease_out((el / 0.20).clamp(0.0, 1.0));
+    let fade_out = crate::motion::ease_out(((dur - el) / 0.32).clamp(0.0, 1.0));
+    let scrim = 0.55 * fade_in.min(fade_out);
+    p.rect_filled(screen, 0.0, Color32::from_black_alpha((scrim * 255.0) as u8));
+
+    let unit = screen.height().min(screen.width());
+    let center = Pos2::new(screen.center().x, screen.center().y - unit * 0.045);
+    let ring_r = unit * 0.103;
+    let stroke_w = (unit * 0.0125).clamp(2.6, 4.2);
+    // One soft bloom under everything, cresting mid-draw.
+    let bloom_t = crate::motion::ease_out(((el - 0.06) / 0.85).clamp(0.0, 1.0));
+    let bloom = (bloom_t * std::f32::consts::PI).sin();
+    crate::motion::radial_glow(&p, center, ring_r * 3.2, pal.accent_hero, 0.14 + 0.15 * bloom);
+    // The track: a faint full circle the arc is drawn over.
+    p.circle_stroke(center, ring_r, Stroke::new(stroke_w, crate::motion::fade(pal.accent_hero, 0.16)));
+    // The arc: sweeps from the top, easing out.
+    let ring_t = if anim { crate::motion::progress((el - 0.09).max(0.0), 0.66) } else { 1.0 };
+    if ring_t > 0.0 {
+        let segments = 44;
+        let full = std::f32::consts::TAU;
+        let sweep = full * ring_t;
+        let start = -std::f32::consts::FRAC_PI_2;
+        for s in 0..segments {
+            let a0 = start + sweep * (s as f32 / segments as f32);
+            let a1 = start + sweep * ((s + 1) as f32 / segments as f32);
+            p.line_segment(
+                [
+                    Pos2::new(center.x + a0.cos() * ring_r, center.y + a0.sin() * ring_r),
+                    Pos2::new(center.x + a1.cos() * ring_r, center.y + a1.sin() * ring_r),
+                ],
+                Stroke::new(stroke_w, pal.accent_hero),
+            );
+        }
+    }
+    // The check: two strokes, drawn in order, round cap feel via overlap.
+    let check_t = if anim { crate::motion::progress((el - 0.52).max(0.0), 0.36) } else { 1.0 };
+    if check_t > 0.0 {
+        let a = Pos2::new(center.x - ring_r * 0.46, center.y + ring_r * 0.04);
+        let b = Pos2::new(center.x - ring_r * 0.13, center.y + ring_r * 0.37);
+        let c = Pos2::new(center.x + ring_r * 0.52, center.y - ring_r * 0.36);
+        let check_w = (unit * 0.021).clamp(3.4, 6.0);
+        let check_col = pal.text;
+        let seg1 = (check_t / 0.42).clamp(0.0, 1.0);
+        let seg2 = ((check_t - 0.40) / 0.60).clamp(0.0, 1.0);
+        if seg1 > 0.0 {
+            let end = a + (b - a) * crate::motion::ease_out(seg1);
+            p.line_segment([a, end], Stroke::new(check_w, check_col));
+        }
+        if seg2 > 0.0 {
+            let end = b + (c - b) * crate::motion::ease_out(seg2);
+            p.line_segment([b, end], Stroke::new(check_w, check_col));
+        }
+    }
+    // The words rise in last.
+    let text_t = if anim { crate::motion::ease_out(((el - 0.60) / 0.34).clamp(0.0, 1.0)) } else { 1.0 };
+    if text_t > 0.0 {
+        let rise = (1.0 - text_t) * 10.0;
+        let title_size = (unit * 0.060).clamp(17.0, 26.0);
+        let title_y = center.y + ring_r + 26.0 + rise;
+        p.text(
+            Pos2::new(center.x, title_y),
+            egui::Align2::CENTER_CENTER,
+            t("Welcome back"),
+            crate::display::extrabold(title_size),
+            crate::motion::fade(pal.text, text_t),
+        );
+        let sub_y = title_y + title_size * 0.78 + 12.0;
+        let sub = match account.names() {
+            Some((handle, _)) => format!("@{} · {}", handle, t("Signed in")),
+            None => t("Signed in").into_owned(),
+        };
+        p.text(
+            Pos2::new(center.x, sub_y),
+            egui::Align2::CENTER_CENTER,
+            sub,
+            crate::display::regular(12.5),
+            crate::motion::fade(pal.text_muted, text_t),
+        );
+    }
+    if !finished {
+        ctx.request_repaint();
+    }
+    finished
 }
