@@ -286,8 +286,7 @@ enum Do {
 
 const MIN_CARD_W: f32 = 162.0;
 const MAX_CARD_W: f32 = 220.0;
-const THUMB_H: f32 = 118.0;
-const CARD_H: f32 = THUMB_H + 54.0;
+const CARD_H: f32 = 168.0;
 const GAP: f32 = 14.0;
 
 // Start Page palette (deep slate chrome + elevated cards + vibrant blue accent).
@@ -1715,12 +1714,12 @@ impl Editor {
         let carrying = egui::DragAndDrop::has_any_payload(ui.ctx());
         let hov = ui.rect_contains_pointer(r) && !dragging && !carrying;
         let title = if renaming { "" } else { e.name() };
-        paint_card(ui, r, hov, title, &sub, true, |p, tr| match e {
+        paint_card(ui, r, hov, title, "", Some(&sub), |p, tr| match e {
             Entry::Roblox(t) => icon_thumb(p, tr, thumb, &t.name),
             Entry::Custom(c) => custom_thumb(p, tr, thumb, c.thumb.is_none() && c.preview.is_some(), &c.name),
         });
         let p = ui.painter().with_clip_rect(r.expand(GAP));
-        let tr = Rect::from_min_size(r.min, Vec2::new(card_w, THUMB_H * crate::start_fx::metrics().scale));
+        let tr = r;
         if dragging {
             // The card's slot while it's carried, and the card at the pointer.
             p.rect_filled(r, CornerRadius::same(10), theme::current().start_canvas);
@@ -2414,18 +2413,20 @@ fn grid(ui: &mut egui::Ui, n: usize, mut each: impl FnMut(&mut egui::Ui, usize, 
 fn card(ui: &mut egui::Ui, card_w: f32, title: &str, sub: &str, thumb: impl FnOnce(&egui::Painter, Rect)) -> egui::Response {
     let m = crate::start_fx::metrics();
     let (r, resp) = ui.allocate_exact_size(Vec2::new(card_w, CARD_H * m.scale), Sense::click());
-    paint_card(ui, r, resp.hovered(), title, sub, false, thumb);
+    paint_card(ui, r, resp.hovered(), title, sub, None, thumb);
     resp
 }
 
-fn paint_card(ui: &egui::Ui, r: Rect, hov: bool, title: &str, sub: &str, overline: bool, thumb: impl FnOnce(&egui::Painter, Rect)) {
+/// A poster card: the art owns the whole card and a bottom scrim carries a
+/// tag, a strong title and one dim line — one visual language for templates,
+/// recent places and experiences.
+fn paint_card(ui: &egui::Ui, r: Rect, hov: bool, title: &str, sub: &str, tag: Option<&str>, thumb: impl FnOnce(&egui::Painter, Rect)) {
     let pal = theme::current();
-    // Hover: the card lifts a couple of pixels, its surface and border warm up,
-    // and a soft shadow grows underneath. The hit rect stays `r`, so the lift
-    // never moves the target out from under the pointer.
+    // Hover: the card lifts, its surface warms and a soft shadow grows. The
+    // hit rect stays `r`, so the lift never moves the target under the pointer.
     let t = crate::motion::hover(ui.ctx(), egui::Id::new(("rforge_card_mv", title)), hov);
-    // Arrival: the card rises into place and fades up, a few milliseconds after
-    // the one before it, so a grid cascades instead of popping in all at once.
+    // Arrival: the card rises into place and fades up, staggered behind the
+    // one before it, so a grid cascades instead of popping in.
     let arrive = crate::start_fx::card(ui.ctx(), crate::start_fx::next_card());
     let mut cr = crate::motion::lift(r, t, 2.5);
     if arrive < 0.999 {
@@ -2435,46 +2436,57 @@ fn paint_card(ui: &egui::Ui, r: Rect, hov: bool, title: &str, sub: &str, overlin
     if arrive < 0.999 {
         p.set_opacity(arrive);
     }
-    let card_w = cr.width();
     let m = crate::start_fx::metrics();
-    let thumb_h = THUMB_H * m.scale;
     if t > 0.0 {
         let shadow = egui::epaint::Shadow {
-            offset: [0, (2.0 + 4.0 * t) as i8],
-            blur: (6.0 + 12.0 * t) as u8,
+            offset: [0, (2.0 + 5.0 * t) as i8],
+            blur: (8.0 + 12.0 * t) as u8,
             spread: 0,
             color: crate::motion::fade(pal.overlay_scrim, t),
         };
-        p.add(shadow.as_shape(cr, CornerRadius::same(12)));
+        p.add(shadow.as_shape(cr, CornerRadius::same(16)));
     }
-    p.rect_filled(cr, CornerRadius::same(12), crate::motion::mix(pal.start_card, pal.start_card_hover, t));
-    let tr = Rect::from_min_size(cr.min, Vec2::new(card_w, thumb_h));
-    thumb(&p.with_clip_rect(tr), tr);
+    thumb(&p, cr);
+    // The scrim: art fades to black at the foot, whatever the art is, so the
+    // text is always legible.
+    let scrim_top = cr.max.y - cr.height() * 0.54;
+    crate::motion::gradient(
+        &p,
+        Rect::from_min_max(Pos2::new(cr.min.x, scrim_top), cr.max),
+        Color32::from_black_alpha(0),
+        Color32::from_black_alpha(208),
+        false,
+    );
+    // A whisper of light along the top edge: the card sits in glass.
+    p.rect_filled(
+        Rect::from_min_max(cr.min, Pos2::new(cr.max.x, cr.min.y + 1.5)),
+        CornerRadius { nw: 16, ne: 16, sw: 0, se: 0 },
+        Color32::from_white_alpha(22),
+    );
+    // Tag, as a letterspaced whisper of a label.
+    if let Some(tag) = tag {
+        let tag_font = egui::FontId::proportional(8.5 * m.scale);
+        let mut job = egui::text::LayoutJob::default();
+        job.append(
+            tag,
+            0.0,
+            egui::TextFormat { font_id: tag_font, color: Color32::from_white_alpha(190), extra_letter_spacing: 1.5, ..Default::default() },
+        );
+        let galley = ui.fonts_mut(|f| f.layout_job(job));
+        p.galley(egui::pos2(cr.min.x + 13.0, cr.max.y - 47.0 * m.scale), galley, Color32::WHITE);
+    }
+    let font = egui::FontId::proportional(m.body);
+    let title_elided = elide(&p, title, &font, (cr.width() - 26.0).max(20.0));
+    p.text(Pos2::new(cr.min.x + 13.0, cr.max.y - 27.5 * m.scale), egui::Align2::LEFT_CENTER, title_elided, font, Color32::WHITE);
+    let small = egui::FontId::proportional((m.small - 0.5).max(9.5));
+    let sub_elided = elide(&p, sub, &small, (cr.width() - 26.0).max(20.0));
+    p.text(Pos2::new(cr.min.x + 13.0, cr.max.y - 10.5 * m.scale), egui::Align2::LEFT_CENTER, sub_elided, small, Color32::from_white_alpha(214));
     p.rect_stroke(
         cr,
-        CornerRadius::same(12),
-        Stroke::new(1.0 + 0.5 * t, crate::motion::mix(pal.border, pal.accent, t)),
+        CornerRadius::same(16),
+        Stroke::new(1.0 + 0.75 * t, crate::motion::mix(pal.border, pal.accent, t)),
         egui::StrokeKind::Inside,
     );
-    let font = egui::FontId::proportional(m.body);
-    let title = elide(&p, title, &font, (card_w - 22.0).max(20.0));
-    if overline {
-        // Overline: small, letterspaced, dim — the kind reads as a tag, not
-        // a sentence; the title carries the weight.
-        let overline_font = egui::FontId::proportional(9.5 * m.scale);
-        let tag = elide(&p, sub, &overline_font, (card_w - 22.0).max(20.0));
-        let mut job = egui::text::LayoutJob::default();
-        job.append(&tag, 0.0, egui::TextFormat { font_id: overline_font, color: pal.text_dim, extra_letter_spacing: 1.3, ..Default::default() });
-        let galley = ui.fonts_mut(|f| f.layout_job(job));
-        let gh = galley.size().y;
-        p.galley(egui::pos2(cr.min.x + 12.0, tr.max.y + 14.5 * m.scale - gh * 0.5), galley, pal.text_dim);
-        p.text(Pos2::new(cr.min.x + 12.0, tr.max.y + 34.0 * m.scale), egui::Align2::LEFT_CENTER, title, font, pal.text);
-    } else {
-        p.text(Pos2::new(cr.min.x + 12.0, tr.max.y + 18.0 * m.scale), egui::Align2::LEFT_CENTER, title, font, pal.text);
-        let small = egui::FontId::proportional(m.small);
-        let sub = elide(&p, sub, &small, (card_w - 22.0).max(20.0));
-        p.text(Pos2::new(cr.min.x + 12.0, tr.max.y + 37.0 * m.scale), egui::Align2::LEFT_CENTER, sub, small, pal.text_muted);
-    }
     if hov {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
@@ -2489,21 +2501,20 @@ fn add_card(ui: &mut egui::Ui, card_w: f32) -> egui::Response {
     let (r, resp) = ui.allocate_exact_size(Vec2::new(card_w, CARD_H * m.scale), Sense::click());
     let p = ui.painter().with_clip_rect(r.expand(2.0));
     let hov = resp.hovered();
-    p.rect_filled(r, CornerRadius::same(10), if hov { theme::current().start_card_hover } else { theme::current().start_card.gamma_multiply(0.7) });
+    p.rect_filled(r, CornerRadius::same(16), if hov { theme::current().start_card_hover } else { theme::current().start_card.gamma_multiply(0.7) });
     if hov {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
     dashed_rect(&p, r.shrink(1.0), if hov { theme::current().accent } else { theme::current().border });
-    let c = Pos2::new(r.center().x, r.min.y + THUMB_H * m.scale / 2.0 + 4.0);
-    p.circle_filled(c, 22.0, if hov { theme::current().accent } else { theme::current().pill_bg });
+    let c = Pos2::new(r.center().x, r.center().y - 16.0);
+    p.circle_filled(c, 21.0, if hov { theme::current().accent } else { theme::current().pill_bg });
     let col = if hov { theme::current().text_on_accent } else { theme::current().text };
-    p.line_segment([c - Vec2::new(8.0, 0.0), c + Vec2::new(8.0, 0.0)], Stroke::new(2.0, col));
-    p.line_segment([c - Vec2::new(0.0, 8.0), c + Vec2::new(0.0, 8.0)], Stroke::new(2.0, col));
-    let tr = Rect::from_min_size(r.min, Vec2::new(card_w, THUMB_H * m.scale));
-    p.text(Pos2::new(r.min.x + 12.0, tr.max.y + 18.0 * m.scale), egui::Align2::LEFT_CENTER, "Add template", egui::FontId::proportional(m.body), theme::current().text);
+    p.line_segment([c - Vec2::new(7.5, 0.0), c + Vec2::new(7.5, 0.0)], Stroke::new(2.0, col));
+    p.line_segment([c - Vec2::new(0.0, 7.5), c + Vec2::new(0.0, 7.5)], Stroke::new(2.0, col));
+    p.text(Pos2::new(r.center().x, c.y + 34.0), egui::Align2::CENTER_CENTER, "Add template", egui::FontId::proportional(m.body), theme::current().text);
     p.text(
-        Pos2::new(r.min.x + 12.0, tr.max.y + 37.0),
-        egui::Align2::LEFT_CENTER,
+        Pos2::new(r.center().x, c.y + 53.0),
+        egui::Align2::CENTER_CENTER,
         "From a place file…",
         egui::FontId::proportional(11.5),
         theme::current().text_muted,
@@ -2558,30 +2569,30 @@ fn paint_eye(p: &egui::Painter, c: Pos2, open: bool, col: Color32) {
 fn custom_thumb(p: &egui::Painter, r: Rect, tex: Option<egui::TextureId>, full: bool, name: &str) {
     let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
     if let (Some(t), true) = (tex, full) {
-        p.add(egui::epaint::RectShape::filled(r, CornerRadius { nw: 12, ne: 12, sw: 0, se: 0 }, Color32::WHITE).with_texture(t, uv));
+        p.add(egui::epaint::RectShape::filled(r, CornerRadius::same(16), Color32::WHITE).with_texture(t, uv));
         return;
     }
-    p.rect_filled(r, CornerRadius { nw: 12, ne: 12, sw: 0, se: 0 }, theme::current().panel_alt);
-    let side = (r.height() - 18.0).min(r.width() - 20.0).max(40.0);
-    let ir = Rect::from_center_size(r.center(), Vec2::splat(side));
+    p.rect_filled(r, CornerRadius::same(16), theme::current().panel_alt);
+    let side = (r.height() * 0.44).min(r.width() - 34.0).max(46.0);
+    let ir = Rect::from_center_size(Pos2::new(r.center().x, r.center().y - r.height() * 0.14), Vec2::splat(side));
     if let Some(t) = tex {
-        p.add(egui::epaint::RectShape::filled(ir, CornerRadius::same(8), Color32::WHITE).with_texture(t, uv));
+        p.add(egui::epaint::RectShape::filled(ir, CornerRadius::same(12), Color32::WHITE).with_texture(t, uv));
         return;
     }
     let h = name.bytes().fold(7u32, |a, b| a.wrapping_mul(31).wrapping_add(b as u32));
     let hue = (h % 360) as f32 / 360.0;
     let base: Color32 = egui::ecolor::Hsva::new(hue, 0.55, 0.62, 1.0).into();
-    p.rect_filled(ir, CornerRadius::same(8), base);
+    p.rect_filled(ir, CornerRadius::same(12), base);
     // A lighter top half reads as a soft gradient.
     let top = Rect::from_min_max(ir.min, Pos2::new(ir.max.x, ir.center().y));
-    p.rect_filled(top, CornerRadius { nw: 8, ne: 8, sw: 0, se: 0 }, Color32::from_white_alpha(22));
+    p.rect_filled(top, CornerRadius { nw: 12, ne: 12, sw: 0, se: 0 }, Color32::from_white_alpha(22));
     let initials: String = name
         .split_whitespace()
         .filter_map(|w| w.chars().next())
         .take(2)
         .flat_map(|c| c.to_uppercase())
         .collect();
-    p.text(ir.center(), egui::Align2::CENTER_CENTER, initials, egui::FontId::proportional(32.0), Color32::WHITE);
+    p.text(ir.center(), egui::Align2::CENTER_CENTER, initials, egui::FontId::proportional(30.0), Color32::WHITE);
 }
 
 fn elide(p: &egui::Painter, s: &str, font: &egui::FontId, max: f32) -> String {
@@ -2601,12 +2612,13 @@ fn group_id(key: &str) -> Option<u64> {
     key.strip_prefix("group:")?.parse().ok()
 }
 
-/// The experience's icon, centred on a blurred-looking fill; a letter tile
-/// until it loads.
+/// The experience's icon, centred on a soft panel; a letter tile until it
+/// loads. The icon sits above the scrim's text zone.
 fn icon_thumb(p: &egui::Painter, r: Rect, icon: Option<egui::TextureId>, name: &str) {
-    p.rect_filled(r, CornerRadius { nw: 12, ne: 12, sw: 0, se: 0 }, theme::current().panel_alt);
-    let side = (r.height() - 18.0).min(r.width() - 20.0).max(40.0);
-    let ir = Rect::from_center_size(r.center(), Vec2::splat(side));
+    p.rect_filled(r, CornerRadius::same(16), theme::current().panel_alt);
+    crate::motion::radial_glow(p, Pos2::new(r.center().x, r.center().y - r.height() * 0.18), r.width() * 0.75, Color32::WHITE, 0.05);
+    let side = (r.height() * 0.50).min(r.width() - 34.0).max(46.0);
+    let ir = Rect::from_center_size(Pos2::new(r.center().x, r.center().y - r.height() * 0.14), Vec2::splat(side));
     let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
     match icon {
         Some(t) => {
