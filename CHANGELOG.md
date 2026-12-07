@@ -40,6 +40,26 @@
   from the ink and one dying ring — replacing the old uniform dimmer fade.
   The boot meter was redesigned as a quiet slim line: recessed dark track,
   two-tone gradient fill, a single slow sheen, no glow plug or stripes.
+- **Redesigned the Start Page, again — radical this time** (`src/start_page.rs`):
+  one header instrument instead of a search row. A time-aware greeting (Good
+  morning / afternoon / evening) under a letterspaced accent overline, over a
+  quiet accent glow with Ruppy presiding head-only at low alpha, and a mono
+  date tucked in the corner. The search field is now a **command bar** docked
+  on the hero's bottom edge: it filters the page as you type, and when what
+  you paste parses as a place link or ID it turns into an accent **Open**
+  pill (Enter works too, and complains only when the input was trying to be
+  a place). Ctrl+K focuses it; a mono CTRL K chip teaches the shortcut.
+  Above the templates sits **Pick up where you left off**: the last place you
+  touched, one tap away (or, on a fresh install, "A blank Baseplate, one tap
+  away"). The account footer in the rail is a real profile card — face ringed
+  in accent, @handle, presence dot — and the account popover is now a
+  **profile sheet**: an identity plate (Ruppy blinks on the sign-in side),
+  Copy ID and Roblox profile quick actions, SWITCH ACCOUNT rows, a dashed
+  receipt for the sign-in code, and a whispered version line at the bottom.
+  Opening a place by ID no longer lives in a sticky bottom toolbar. Cards are
+  full-bleed posters (art owns the card, scrim carries a letterspaced tag,
+  title and one dim line). All new strings are translated into the nine
+  non-English UI languages.
 - **Redesigned the Start Page** (`src/start_page.rs`): the launch deck, not a
   stack of bordered rows. The rail now carries a proper lockup (mark +
   letterspaced "Studio for Android" tagline), one loud accent **New Experience**
@@ -151,7 +171,7 @@
 ## Unreleased — RForge
 
 The project is now **RForge** — a remodeled fork of
-[GoyDevv/Rustudio-Android](https://github.com/GoyDevv/Rustudio-Android), focused
+Rustudio-Android, focused
 on a cleaner, fully multilingual Studio that feels good on a small screen.
 
 ### Added
@@ -177,7 +197,7 @@ on a cleaner, fully multilingual Studio that feels good on a small screen.
   titles). The package ID (`com.rustudioreforge.androidapp`), crate names,
   config folder and `RUSTUDIO_*` environment variables are unchanged so
   in-place updates and side-by-side installs keep working.
-- All repository links now point at <https://github.com/kozzy-km/RForge>; the
+- All repository links now point at <https://github.com/kozzy-km/testing-phases>; the
   in-app updater and post-update changelog read RForge's own releases.
 - README and docs rewritten in English with an original RForge description and
   goal, crediting the upstream fork.

@@ -18,12 +18,12 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 /// GitHub's latest release: never a draft or a pre-release, so a stable
 /// build is only ever offered stable releases.
 ///
-/// RForge points at its OWN repository, not upstream GoyDevv/Rustudio-Android:
+/// RForge points at this repository, not at its upstream ancestor:
 /// the Android installer applies the first `.apk` asset by package ID, so the
 /// feed must serve APKs built with `com.rustudioreforge.androidapp`. Pulling
 /// upstream's APK would install the original app beside RForge instead of
 /// updating it (the two are separate packages and coexist by design).
-const FEED: &str = "https://api.github.com/repos/kozzy-km/RForge/releases/latest";
+const FEED: &str = "https://api.github.com/repos/kozzy-km/testing-phases/releases/latest";
 const SNOOZE: Duration = Duration::from_secs(12 * 3600);
 
 #[derive(Clone)]
@@ -915,7 +915,7 @@ fn check() -> Result<Option<Release>, String> {
     let sums = assets.iter().find(|(n, _, _)| n == "SHA256SUMS").map(|(_, u, _)| u.clone());
     Ok(Some(Release {
         version: tag.trim_start_matches('v').to_string(),
-        page: feed["html_url"].as_str().unwrap_or("https://github.com/kozzy-km/RForge/releases").to_string(),
+        page: feed["html_url"].as_str().unwrap_or("https://github.com/kozzy-km/testing-phases/releases").to_string(),
         asset,
         asset_size,
         notes,

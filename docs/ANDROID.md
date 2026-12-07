@@ -1,6 +1,6 @@
 # RForge on Android
 
-> **RForge fork.** This is `kozzy-km/RForge`, a fork of
+> **RForge fork.** This is `kozzy-km/testing-phases`, a fork of
 > `GoyDevv/Rustudio-Android`. It installs **side by side** with the original
 > thanks to its own package ID, `com.rustudioreforge.androidapp` (the original
 > is `com.logosforgestudios.rustudio`), its own launcher label ("RForge"), its own SAF authority (`com.rustudioreforge.androidapp.documents`)
@@ -67,7 +67,7 @@ openssl req -x509 -newkey rsa:2048 -nodes -sha256 -days 10950 \
 # The workflow reads one PEM that holds both the certificate and the key.
 cat rforge-cert.pem rforge-key.pem > rforge-signing.pem
 
-gh secret set ANDROID_SIGNING_PEM --repo kozzy-km/RForge < rforge-signing.pem
+gh secret set ANDROID_SIGNING_PEM --repo kozzy-km/testing-phases < rforge-signing.pem
 
 # Keep rforge-signing.pem somewhere safe (a password manager), then delete it
 # from disk. GitHub secrets cannot be read back, by anyone.

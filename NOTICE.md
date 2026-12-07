@@ -1,6 +1,6 @@
 # NOTICE — RForge
 
-This repository (**RForge**, `kozzy-km/RForge`) is a fork of
+This repository (**RForge**, `kozzy-km/testing-phases`) is a fork of
 **Rustudio-Android** by GoyDevv (`GoyDevv/Rustudio-Android`), which is itself the
 Android port of the desktop **rustudio** project by rippelz
 (`rustudio-org/rustudio`).
