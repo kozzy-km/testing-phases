@@ -62,43 +62,43 @@ const WIDE: f32 = 860.0;
 // ------------------------------------------------------------- palette
 //
 // One family, sampled from the illustrations (body #EBE7FA, sparkles
-// #B9B5EC, rocket ink #2A2B52). `Color32` struct literals so these stay
-// compile-time constants.
+// #B9B5EC, rocket ink #2A2B52). `from_rgb` / `from_rgba_unmultiplied_const`
+// keep these compile-time constants.
 
 /// Deep indigo ink: the top of the backdrop gradient.
-const INK_TOP: egui::Color32 = egui::Color32 { r: 0x1b, g: 0x19, b: 0x36, a: 0xff };
+const INK_TOP: egui::Color32 = egui::Color32::from_rgb(0x1b, 0x19, 0x36);
 /// Mid ink: the overall mass of the backdrop.
-const INK_MID: egui::Color32 = egui::Color32 { r: 0x14, g: 0x13, b: 0x2c, a: 0xff };
+const INK_MID: egui::Color32 = egui::Color32::from_rgb(0x14, 0x13, 0x2c);
 /// Deep ink: the bottom of the backdrop.
-const INK_BOT: egui::Color32 = egui::Color32 { r: 0x0e, g: 0x0d, b: 0x21, a: 0xff };
+const INK_BOT: egui::Color32 = egui::Color32::from_rgb(0x0e, 0x0d, 0x21);
 /// Raised surface (cards, tiles).
-const CARD: egui::Color32 = egui::Color32 { r: 0x21, g: 0x1f, b: 0x3c, a: 0xff };
+const CARD: egui::Color32 = egui::Color32::from_rgb(0x21, 0x1f, 0x3c);
 /// Raised surface, hovered or selected.
-const CARD_HI: egui::Color32 = egui::Color32 { r: 0x2a, g: 0x28, b: 0x48, a: 0xff };
+const CARD_HI: egui::Color32 = egui::Color32::from_rgb(0x2a, 0x28, 0x48);
 /// Hairline rim on cards and tiles (periwinkle, faint).
-const LINE: egui::Color32 = egui::Color32 { r: 0xb4, g: 0xb0, b: 0xe8, a: 0x26 };
+const LINE: egui::Color32 = egui::Color32::from_rgba_unmultiplied_const(0xb4, 0xb0, 0xe8, 0x26);
 /// The speech bubble: a light lavender plate, like Ruppy himself.
-const BUBBLE_TOP: egui::Color32 = egui::Color32 { r: 0xf2, g: 0xee, b: 0xfc, a: 0xff };
+const BUBBLE_TOP: egui::Color32 = egui::Color32::from_rgb(0xf2, 0xee, 0xfc);
 /// The bubble's lower edge.
-const BUBBLE_BOT: egui::Color32 = egui::Color32 { r: 0xdd, g: 0xd9, b: 0xf1, a: 0xff };
+const BUBBLE_BOT: egui::Color32 = egui::Color32::from_rgb(0xdd, 0xd9, 0xf1);
 /// Ink for copy on the light bubble.
-const BUBBLE_INK: egui::Color32 = egui::Color32 { r: 0x26, g: 0x25, b: 0x44, a: 0xff };
+const BUBBLE_INK: egui::Color32 = egui::Color32::from_rgb(0x26, 0x25, 0x44);
 /// Primary text (lavender-tinted near-white).
-const TEXT: egui::Color32 = egui::Color32 { r: 0xf4, g: 0xf2, b: 0xfb, a: 0xff };
+const TEXT: egui::Color32 = egui::Color32::from_rgb(0xf4, 0xf2, 0xfb);
 /// Secondary text (lavender, never neutral gray).
-const MUTED: egui::Color32 = egui::Color32 { r: 0xa9, g: 0xa6, b: 0xce, a: 0xff };
+const MUTED: egui::Color32 = egui::Color32::from_rgb(0xa9, 0xa6, 0xce);
 /// Quiet text and captions.
-const FAINT: egui::Color32 = egui::Color32 { r: 0x7a, g: 0x77, b: 0xa6, a: 0xff };
+const FAINT: egui::Color32 = egui::Color32::from_rgb(0x7a, 0x77, 0xa6);
 /// Ruppy's periwinkle — the one interactive hue in the room.
-const ACCENT: egui::Color32 = egui::Color32 { r: 0xb9, g: 0xb5, b: 0xec, a: 0xff };
+const ACCENT: egui::Color32 = egui::Color32::from_rgb(0xb9, 0xb5, 0xec);
 /// Highlight periwinkle (sparkles, glints).
-const ACCENT_HI: egui::Color32 = egui::Color32 { r: 0xd9, g: 0xd6, b: 0xff, a: 0xff };
+const ACCENT_HI: egui::Color32 = egui::Color32::from_rgb(0xd9, 0xd6, 0xff);
 /// Deep periwinkle (pressed states, gradient ends).
-const ACCENT_DEEP: egui::Color32 = egui::Color32 { r: 0x8f, g: 0x8b, b: 0xd8, a: 0xff };
+const ACCENT_DEEP: egui::Color32 = egui::Color32::from_rgb(0x8f, 0x8b, 0xd8);
 /// Ink on top of an accent fill.
-const ON_ACCENT: egui::Color32 = egui::Color32 { r: 0x1b, g: 0x1a, b: 0x36, a: 0xff };
+const ON_ACCENT: egui::Color32 = egui::Color32::from_rgb(0x1b, 0x1a, 0x36);
 /// Soft contact shadow.
-const SHADOW: egui::Color32 = egui::Color32 { r: 0x05, g: 0x05, b: 0x12, a: 0x8c };
+const SHADOW: egui::Color32 = egui::Color32::from_rgba_unmultiplied_const(0x05, 0x05, 0x12, 0x8c);
 
 /// What the wizard needs to know about the Roblox session. Passed in rather
 /// than read here so the wizard stays independent of the account module.
