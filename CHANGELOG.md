@@ -171,7 +171,7 @@
 ## Unreleased — RForge
 
 The project is now **RForge** — a remodeled fork of
-[GoyDevv/Rustudio-Android](https://github.com/GoyDevv/Rustudio-Android), focused
+Rustudio-Android, focused
 on a cleaner, fully multilingual Studio that feels good on a small screen.
 
 ### Added
@@ -197,7 +197,7 @@ on a cleaner, fully multilingual Studio that feels good on a small screen.
   titles). The package ID (`com.rustudioreforge.androidapp`), crate names,
   config folder and `RUSTUDIO_*` environment variables are unchanged so
   in-place updates and side-by-side installs keep working.
-- All repository links now point at <https://github.com/kozzy-km/RForge>; the
+- All repository links now point at <https://github.com/kozzy-km/testing-phases>; the
   in-app updater and post-update changelog read RForge's own releases.
 - README and docs rewritten in English with an original RForge description and
   goal, crediting the upstream fork.

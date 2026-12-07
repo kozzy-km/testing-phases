@@ -8,7 +8,7 @@
 </h1>
 
 <p align="center">
-  <a href="https://github.com/kozzy-km/RForge/releases"><img src="https://img.shields.io/badge/download-APK-00A2FF" alt="Download the APK"></a>
+  <a href="https://github.com/kozzy-km/testing-phases/releases"><img src="https://img.shields.io/badge/download-APK-00A2FF" alt="Download the APK"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0--or--later-blue" alt="License: GPL-3.0-or-later"></a>
   <a href="https://discord.gg/8EX6cpgsRx"><img src="https://img.shields.io/badge/Discord-community-5865F2?logo=discord&logoColor=white" alt="Join the Discord"></a>
 </p>
@@ -18,7 +18,7 @@ script it in real Luau and hit Play, all on the phone or tablet in your hand. No
 streaming, no remote desktop, no PC sitting in the middle.
 
 It started as a fork of
-[**Rustudio-Android**](https://github.com/GoyDevv/Rustudio-Android), the port that
+**Rustudio-Android**, the port that
 got Studio running on Android in the first place. That work is the reason this
 exists, and it deserves the credit. RForge takes it and reshapes it into something
 nicer to live in on a small screen: a cleaner look, your language, and files you
@@ -90,7 +90,7 @@ Upstream already did the hard part. RForge is about the everyday stuff.
 
 Every push builds one signed APK for **arm64-v8a** — the ABI every 64-bit Android
 phone and tablet uses — in [CI](.github/workflows/android-apk.yml). Tagged `v*`
-builds publish it to the [Releases page](https://github.com/kozzy-km/RForge/releases),
+builds publish it to the [Releases page](https://github.com/kozzy-km/testing-phases/releases),
 which is also what the in-app updater reads.
 
 1. Download `rforge-v<version>-arm64-release.apk` from Releases.
@@ -138,7 +138,7 @@ Ideas and bug reports are welcome on the
 
 RForge stands on other people's work:
 
-- [**Rustudio-Android**](https://github.com/GoyDevv/Rustudio-Android) by GoyDevv.
+- **Rustudio-Android** by GoyDevv.
   The Android port this project forks and builds on. Thank you.
 - [**rustudio**](https://github.com/rustudio-org/rustudio/) by
   [rippelz](https://github.com/rippelz/). The desktop original, now heading to iOS

@@ -9,7 +9,7 @@ body:
         Thank you for helping improve **rustudio for Android**!
         
         
-        Please review [CONTRIBUTING.md](https://github.com/GoyDevv/Rustudio-Android/blob/main/CONTRIBUTING.md) to understand our mobile architecture and design philosophy.
+        Please review [CONTRIBUTING.md](https://github.com/kozzy-km/testing-phases/blob/main/CONTRIBUTING.md) to understand our mobile architecture and design philosophy.
   - type: textarea
     id: problem
     attributes:

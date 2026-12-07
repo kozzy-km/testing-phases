@@ -740,19 +740,18 @@ jobs:
           name: raw-apk-arm64
           path: dist
 
-      - name: Fetch optional Discord Social SDK (private repo)
-        env:
-          DISCORD_SDK_TOKEN: ${{ secrets.DISCORD_SDK_TOKEN }}
+      # The Discord Social SDK is proprietary and is not fetched from anywhere
+      # at build time: to ship it, vendor it locally (gitignored) under
+      # crates/rustudio-android/discord_sdk/ before building. Without it the
+      # release APK is built without Discord Social SDK support, exactly the
+      # same as always for forks and outside CI.
+      - name: Check for a vendored Discord Social SDK
         run: |
           set -euo pipefail
-          if [ -n "${DISCORD_SDK_TOKEN:-}" ]; then
-            git -c http.userAgent="rustudio-ci" clone --depth 1 "https://x-access-token:${DISCORD_SDK_TOKEN}@github.com/GoyDevv/rustudio-discord-sdk.git" /tmp/discord-sdk
-            mkdir -p crates/rustudio-android/discord_sdk
-            cp -r /tmp/discord-sdk/arm64-v8a /tmp/discord-sdk/x86_64 /tmp/discord-sdk/*.jar crates/rustudio-android/discord_sdk/
-            rm -rf /tmp/discord-sdk
-            echo "Discord Social SDK fetched from private repo"
+          if [ -f crates/rustudio-android/discord_sdk/discord_partner_sdk.jar ]; then
+            echo "discord_sdk/ is vendored locally; it will be compiled in"
           else
-            echo "DISCORD_SDK_TOKEN not set; building release APK without Discord Social SDK"
+            echo "No vendored Discord Social SDK; building release APK without it"
           fi
 
       - name: Compile fresh classes.dex (with Discord Social SDK + AndroidX Custom Tabs JARs)
