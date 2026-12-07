@@ -357,10 +357,10 @@ impl Welcome {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 10.0;
             crate::icons::monogram(ui, 30.0);
-            ui.vertical(|ui| {
+                ui.vertical(|ui| {
                 ui.set_max_width(text_w);
                 ui.spacing_mut().item_spacing.y = 0.0;
-                ui.label(RichText::new(t("Set up RForge")).size(16.0).strong().color(pal.text));
+                ui.label(RichText::new(t("Set up RForge")).font(crate::display::semibold(16.5)).color(pal.text));
                 ui.add(
                     egui::Label::new(
                         RichText::new(t("Four quick choices. You can change all of them later."))
@@ -739,12 +739,12 @@ fn step_hint(page: usize) -> String {
 // --------------------------------------------------------------------- text
 
 fn step_title(ui: &mut egui::Ui, text: &str, pal: &ThemePalette) {
-    ui.label(RichText::new(text).size(23.0).strong().color(pal.text));
+    ui.label(RichText::new(text).font(crate::display::extrabold(23.0)).color(pal.text));
 }
 
 fn step_sub(ui: &mut egui::Ui, text: &str, pal: &ThemePalette) {
     ui.add(
-        egui::Label::new(RichText::new(text).size(13.0).color(pal.text_muted))
+        egui::Label::new(RichText::new(text).font(crate::display::regular(13.0)).color(pal.text_muted))
             .wrap(),
     );
 }
@@ -1123,7 +1123,7 @@ fn hero_button(ui: &mut egui::Ui, label: &str, width: f32, pal: &ThemePalette) -
         rr.center(),
         egui::Align2::CENTER_CENTER,
         label,
-        FontId::proportional(13.5),
+        crate::display::semibold(13.5),
         pal.text_on_accent,
     );
     resp.clicked()

@@ -37,6 +37,7 @@ pub mod motion;
 mod qrcodegen;
 pub mod update;
 pub mod account_ui;
+pub mod display;
 pub mod char_builder;
 pub mod ribbon_quick;
 #[cfg(target_os = "macos")]

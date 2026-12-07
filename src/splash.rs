@@ -227,6 +227,14 @@ impl Splash {
                     let x = line.min.x + travel * crate::motion::pingpong(elapsed, 0.62);
                     let seg = Rect::from_min_size(Pos2::new(x, line.min.y), Vec2::new(seg_w, 2.0));
                     p.rect_filled(seg, 1.0, crate::motion::fade(pal.accent_hero, a));
+                    // The build, whispered in the display face under the line.
+                    p.text(
+                        Pos2::new(fit.center().x, line.max.y + 22.0),
+                        egui::Align2::CENTER_CENTER,
+                        format!("RForge v{}", env!("CARGO_PKG_VERSION")),
+                        crate::display::regular(10.5),
+                        crate::motion::fade(pal.text_dim, a * 0.75),
+                    );
                 }
             });
         ctx.move_to_top(area.response.layer_id);

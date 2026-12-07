@@ -352,15 +352,14 @@ impl Bootstrapper {
                             Phase::CheckingUpdates => {
                                 self.meter(ui, None);
                                 ui.add_space(10.0);
-                                ui.label(RichText::new(t("Waking up…")).size(13.0).color(pal.text));
+                                ui.label(RichText::new(t("Waking up…")).font(crate::display::semibold(13.5)).color(pal.text));
                             }
                             Phase::UpdatePrompt => {
                                 let fallback = t("new version");
                                 let ver = snap.version.as_deref().unwrap_or(fallback.as_ref());
                                 ui.label(
                                     RichText::new(format!("{}: {ver}", t("Update available")))
-                                        .size(14.5)
-                                        .strong()
+                                        .font(crate::display::semibold(15.0))
                                         .color(pal.text),
                                 );
                                 ui.add_space(4.0);
@@ -391,7 +390,7 @@ impl Bootstrapper {
                                 let ver = snap.version.as_deref().unwrap_or("update");
                                 ui.label(
                                     RichText::new(format!("{} {ver}…", t("Getting the latest release")))
-                                        .size(13.0)
+                                        .font(crate::display::semibold(13.5))
                                         .color(pal.text),
                                 );
                             }
@@ -400,8 +399,7 @@ impl Bootstrapper {
                                 ui.add_space(10.0);
                                 ui.label(
                                     RichText::new(t("Update ready to install"))
-                                        .size(13.5)
-                                        .strong()
+                                        .font(crate::display::semibold(14.5))
                                         .color(pal.text),
                                 );
                                 ui.label(
@@ -426,8 +424,7 @@ impl Bootstrapper {
                                 let err = snap.error.as_deref().unwrap_or(err_fallback.as_ref());
                                 ui.label(
                                     RichText::new(t("Could not install update"))
-                                        .size(13.5)
-                                        .strong()
+                                        .font(crate::display::semibold(15.0))
                                         .color(pal.danger),
                                 );
                                 ui.add_space(4.0);
@@ -450,7 +447,7 @@ impl Bootstrapper {
                                 ui.add_space(10.0);
                                 ui.label(
                                     RichText::new(t("Setting things up…"))
-                                        .size(13.0)
+                                        .font(crate::display::semibold(13.5))
                                         .color(pal.text),
                                 );
                             }
@@ -470,15 +467,14 @@ impl Bootstrapper {
                                 ui.add_space(10.0);
                                 ui.label(
                                     RichText::new(t("Setting up your creative space…"))
-                                        .size(13.0)
+                                        .font(crate::display::semibold(13.5))
                                         .color(pal.text),
                                 );
                             }
                             Phase::AssetsOffline(err) => {
                                 ui.label(
                                     RichText::new(t("One-time setup needs a connection"))
-                                        .size(14.0)
-                                        .strong()
+                                        .font(crate::display::semibold(14.5))
                                         .color(pal.output_warn),
                                 );
                                 ui.add_space(4.0);
@@ -501,7 +497,7 @@ impl Bootstrapper {
                             Phase::Finalizing(_) => {
                                 self.meter(ui, Some(1.0));
                                 ui.add_space(10.0);
-                                ui.label(RichText::new(t("Opening RForge…")).size(13.0).color(pal.text));
+                                ui.label(RichText::new(t("Opening RForge…")).font(crate::display::semibold(13.5)).color(pal.text));
                                 ui.label(
                                     RichText::new(t("Everything is ready"))
                                         .size(11.5)
@@ -933,7 +929,7 @@ fn paint_tip_strip(p: &egui::Painter, screen: Rect, pal: &crate::studio_ui::them
         Pos2::new(screen.center().x, y0 + strip_h * 0.56),
         egui::Align2::CENTER_CENTER,
         t(text),
-        egui::FontId::proportional(11.5),
+        crate::display::regular(11.5),
         crate::motion::fade(pal.text_muted, (0.35 + 0.65 * alpha) * alpha_mul),
     );
 }
