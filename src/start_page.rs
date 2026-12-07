@@ -1745,7 +1745,7 @@ impl Editor {
                         self.start.card_open = Some(CardExpansion {
                             place_id: Some(o.place_id),
                             universe_id: o.universe_id,
-                            name: display_name.clone(),
+                            name: display_name.to_string(),
                             creator: o.creator_label(),
                             sub: sub.clone(),
                             team_create: false,
