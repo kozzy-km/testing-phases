@@ -34,7 +34,12 @@
   internals — just one calm line per phase, a slimmer meter and a rotating
   footer of real app tips (F to frame, Ctrl+S, Explorer search, autosave…).
   Update prompts moved to softer full-width pill buttons. All new strings are
-  translated into the nine non-English UI languages.
+  translated into the nine non-English UI languages. The exit is choreographed
+  too: the wordmark peels off in four staggered waves (right to left, the
+  reverse of the pen pass), with a backwards accent sheen, sparks released
+  from the ink and one dying ring — replacing the old uniform dimmer fade.
+  The boot meter was redesigned as a quiet slim line: recessed dark track,
+  two-tone gradient fill, a single slow sheen, no glow plug or stripes.
 - **New isotype.** The brand mark is now the rounded claw isotype the team
   provided, replacing the old one everywhere it appears: the Android launcher
   icon, the native window icon, the in-app mark (tinted to the theme, so the

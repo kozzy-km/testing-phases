@@ -31,6 +31,7 @@ driven by keeping the thing alive for a beat after its owner says it is gone.
 | `panel_fx::IN` / `OUT` | 0.24 / 0.20 | a docked panel arriving / leaving the dock |
 | `welcome::PAGE_SECS` | 0.26 | the setup wizard's step cross-fade |
 | `splash::INTRO_END` | 2.00 | the startup wordmark (choreography stretched by `TEMPO`) |
+| `splash::LEAVE` | 0.78 | the startup wordmark exit: staggered wave peel, backwards sheen, spark release |
 | `bootstrapper::LEAVE` | 0.38 | loading screen cross-fading into the wizard |
 
 Easing is `out_cubic` (`motion::ease_out`); `motion::spring` overshoots to about

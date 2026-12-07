@@ -38,8 +38,10 @@ const INTRO_END: f32 = 2.00;
 /// (the pen, the bloom, the sheen) keeps its relative spacing and the hand-off
 /// lands on INTRO_END without re-tuning each constant.
 const TEMPO: f32 = 1.80 / INTRO_END;
-/// Cross-fade onto whatever comes next.
-const LEAVE: f32 = 0.34;
+/// The exit: the letters peel off in staggered waves, a last sheen flashes
+/// through and sparks release. Longer than the old cross-fade, but every
+/// beat is choreographed, so it never feels like a dimmer switch.
+const LEAVE: f32 = 0.78;
 /// Static hold when Interface animations are off.
 const NO_MOTION_HOLD: f32 = 0.45;
 
@@ -200,10 +202,10 @@ impl Splash {
                 let slot = Rect::from_center_size(centre, Vec2::new(mark_w, mark_h));
                 let fit = crate::icons::wordmark_fit(slot);
 
-                if anim {
-                    draw_intro(&p, fit, elapsed * TEMPO, alpha, &pal);
-                } else {
-                    crate::icons::paint_wordmark(&p, fit, crate::motion::fade(pal.text, alpha));
+                match self.stage {
+                    Stage::Leaving if anim => paint_exit(&p, fit, leave, &pal),
+                    _ if anim => draw_intro(&p, fit, elapsed * TEMPO, alpha, &pal),
+                    _ => crate::icons::paint_wordmark(&p, fit, crate::motion::fade(pal.text, alpha)),
                 }
 
                 // Holding: the intro is over but the load is not. The mark stays
@@ -359,6 +361,151 @@ fn draw_intro(
                 fit,
                 crate::motion::fade(pal.accent_hero, mul * envelope * alpha),
             );
+        }
+    }
+}
+
+/// The wordmark's exit: the letters peel off in four waves, right to left —
+/// the reverse of the pen writing them — while one last sheen flashes through
+/// and sparks release from the ink. `leave` runs 0 (fully present) to 1
+/// (gone); every beat is a function of it, so the end always lands clean.
+fn paint_exit(
+    p: &egui::Painter,
+    fit: Rect,
+    leave: f32,
+    pal: &crate::studio_ui::theme::ThemePalette,
+) {
+    fn ease_out(t: f32) -> f32 {
+        1.0 - (1.0 - t.clamp(0.0, 1.0)).powi(3)
+    }
+    fn smooth(a: f32, b: f32, x: f32) -> f32 {
+        let t = ((x - a) / (b - a)).clamp(0.0, 1.0);
+        t * t * (3.0 - 2.0 * t)
+    }
+    fn hash(i: u32, salt: u32) -> f32 {
+        let mut x = i.wrapping_mul(2654435761).wrapping_add(salt.wrapping_mul(40503));
+        x ^= x >> 16;
+        x = x.wrapping_mul(2246822519);
+        x ^= x >> 13;
+        (x & 0xffffff) as f32 / 0xffffff as f32
+    }
+    const SPARK: egui::Color32 = egui::Color32::from_rgb(255, 238, 205);
+
+    // The glow swells once, letting go, then dies.
+    crate::motion::radial_glow(
+        p,
+        fit.center(),
+        fit.width() * (0.62 + 0.45 * ease_out(leave)),
+        pal.accent_hero,
+        0.085 * (1.0 - leave).powi(2),
+    );
+
+    // One last sheen flashing backwards through the letters.
+    if leave < 0.6 {
+        let t = leave / 0.6;
+        let band_w = fit.width() * 0.24;
+        let cx = fit.max.x + band_w - (fit.width() + band_w * 2.0) * ease_out(t);
+        let envelope = (std::f32::consts::PI * t).sin();
+        for (scale, mul) in [(1.0f32, 0.16f32), (0.62, 0.22), (0.28, 0.30)] {
+            let w = band_w * scale;
+            let band = Rect::from_center_size(
+                Pos2::new(cx, fit.center().y),
+                Vec2::new(w, fit.height() + 4.0),
+            );
+            let clipped = p.with_clip_rect(band.intersect(fit.expand(2.0)));
+            crate::icons::paint_wordmark(
+                &clipped,
+                fit,
+                crate::motion::fade(pal.accent_hero, mul * envelope * (1.0 - leave)),
+            );
+        }
+    }
+
+    // Four vertical waves of the real mark peel upward, rightmost first —
+    // the exact reverse of the left-to-right pen pass. Each wave is the full
+    // raster clipped to its column, translated by its own rise; the columns
+    // tile the fit exactly, so nothing double-paints.
+    const WAVES: usize = 4;
+    let lift = fit.height() * 0.46;
+    for w in 0..WAVES {
+        let idx = WAVES - 1 - w;
+        let start = 0.05 + w as f32 * 0.115;
+        let local = smooth(start, start + 0.46, leave);
+        if local >= 1.0 {
+            continue;
+        }
+        let alpha = (1.0 - local).powf(1.22);
+        let dy = -ease_out(local) * lift;
+        let bw = fit.width() / WAVES as f32;
+        let x0 = fit.min.x + idx as f32 * bw;
+        // The clip is taller than the fit so the rising wave is never cut off
+        // at the top edge mid-peel.
+        let band = Rect::from_min_size(
+            Pos2::new(x0, fit.min.y - fit.height()),
+            Vec2::new(bw, fit.height() * 3.0),
+        );
+        let clipped = p.with_clip_rect(band);
+        crate::icons::paint_wordmark(
+            &clipped,
+            fit.translate(Vec2::new(0.0, dy)),
+            crate::motion::fade(pal.text, alpha),
+        );
+    }
+
+    // Sparks released from the ink band: deterministic, mostly upward with a
+    // slight outward bias, easing out and fading quadratically.
+    for i in 0..18u32 {
+        let fx = hash(i, 71);
+        let rise = 0.35 + hash(i, 83) * 0.55;
+        let out = (hash(i, 97) - 0.5) * fit.width() * 0.22 * leave;
+        let x = fit.min.x + fx * fit.width() + out;
+        let y = fit.center().y - ease_out(leave) * fit.height() * rise;
+        let tw = (leave * 14.0 + i as f32 * 1.7).sin() * 0.5 + 0.5;
+        let a = (1.0 - leave).powf(1.6) * (0.25 + 0.55 * tw);
+        if a <= 0.03 {
+            continue;
+        }
+        let r = 1.2 + hash(i, 113) * 2.3;
+        let thin = r * 0.30;
+        let fill = crate::motion::fade(SPARK, a);
+        p.add(egui::Shape::convex_polygon(
+            vec![
+                Pos2::new(x, y - r),
+                Pos2::new(x + thin, y),
+                Pos2::new(x, y + r),
+                Pos2::new(x - thin, y),
+            ],
+            fill,
+            Stroke::NONE,
+        ));
+        p.add(egui::Shape::convex_polygon(
+            vec![
+                Pos2::new(x - r * 0.55, y),
+                Pos2::new(x, y - thin),
+                Pos2::new(x + r * 0.55, y),
+                Pos2::new(x, y + thin),
+            ],
+            fill,
+            Stroke::NONE,
+        ));
+    }
+
+    // One thin ring expanding out, dying fast — the mark's last breath.
+    let ring = smooth(0.12, 0.95, leave);
+    if ring > 0.0 {
+        let r = fit.width() * (0.22 + 0.68 * ease_out(ring));
+        let a = (1.0 - ring).powi(2) * 0.35;
+        if a > 0.015 {
+            let mut pts = Vec::with_capacity(45);
+            for k in 0..44 {
+                let ang = k as f32 / 44.0 * std::f32::consts::TAU;
+                pts.push(Pos2::new(fit.center().x + ang.cos() * r, fit.center().y + ang.sin() * r * 0.62));
+            }
+            pts.push(pts[0]);
+            p.add(egui::Shape::line(
+                pts,
+                Stroke::new(1.7, crate::motion::fade(pal.accent_hero, a)),
+            ));
         }
     }
 }

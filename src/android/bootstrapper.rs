@@ -187,7 +187,7 @@ impl Bootstrapper {
         }
 
         // Keep animating smoothly while checking, downloading, or finalizing.
-        // 60 fps for the meter's flow stripes and the hero pulse; half that when
+        // 60 fps for the sheen sweep and the hero pulse; half that when
         // the user turned Interface animations off, since only the numbers move.
         let frame_ms = if crate::motion::enabled() { 16 } else { 33 };
         ctx.request_repaint_after(Duration::from_millis(frame_ms));
@@ -644,107 +644,95 @@ impl Bootstrapper {
 }
 
 /// The boot download meter: a pill track with a glossy fill, diagonal flow
-/// stripes, a shimmer sweep and a glowing leading edge, plus the percentage.
+/// The boot progress meter: a quiet, slim line. A dark recessed track, a
+/// two-tone gradient fill with a single soft sheen sweep, no glow plugs, no
+/// stripes — the bar stays out of the way and the number stays legible.
 ///
-/// `fraction == None` means "working, amount unknown", which gets a travelling
-/// pill instead of a fill. Everything decorative is skipped when Interface
-/// animations are off, leaving a plain accurate bar.
+/// `fraction == None` means "working, amount unknown", which gets a small
+/// travelling pill with the same treatment. With Interface animations off it
+/// draws the exact value at once and nothing decorative.
 fn paint_meter(ui: &mut egui::Ui, fraction: Option<f32>, time: f32) {
     let pal = crate::studio_ui::theme::current();
     let anim = crate::motion::enabled();
     let w = ui.available_width().max(200.0);
-    let bar_h = 12.0f32;
-    let head_h = 20.0f32;
+    let bar_h = 8.0f32;
+    let head_h = 22.0f32;
     let (block, _) = ui.allocate_exact_size(Vec2::new(w, head_h + bar_h), egui::Sense::hover());
     let rect = Rect::from_min_size(
         Pos2::new(block.min.x, block.min.y + head_h),
         Vec2::new(w, bar_h),
     );
-    let radius = CornerRadius::same(6);
+    let radius = CornerRadius::same(4);
     let p = ui.painter().clone();
 
-    p.rect_filled(rect, radius, pal.slider_track);
+    // Recessed track: darker than the surroundings so the fill reads as
+    // light lying in a slot, not a slab on top of the screen.
+    let track = crate::motion::mix(pal.slider_track, Color32::BLACK, 0.30);
+    p.rect_filled(rect, radius, track);
     p.rect_stroke(
         rect,
         radius,
-        Stroke::new(1.0, crate::motion::fade(pal.border, 0.9)),
+        Stroke::new(1.0, crate::motion::fade(pal.border, 0.65)),
         egui::StrokeKind::Inside,
     );
+
+    let gradient_fill = |p: &egui::Painter, r: Rect, strength: f32| {
+        // Two stops, accent to accent_hover, left to right, so the head of
+        // the fill is always the brighter edge without a separate glow.
+        let a = crate::motion::mix(pal.accent, Color32::BLACK, 0.06);
+        let b = crate::motion::mix(pal.accent_hover, Color32::WHITE, 0.05);
+        crate::motion::gradient(p, r, a, b, true);
+        // A whisper of light along the top inner edge for depth.
+        let hi = Rect::from_min_size(r.min, Vec2::new(r.width(), r.height() * 0.42));
+        p.rect_filled(hi, CornerRadius::same(4), crate::motion::fade(Color32::WHITE, 0.07 * strength));
+    };
 
     let fill = match fraction {
         Some(f) => {
             let fw = (rect.width() * f.clamp(0.0, 1.0)).max(bar_h);
-            Rect::from_min_size(rect.min, Vec2::new(fw.min(rect.width()), bar_h))
+            Some(Rect::from_min_size(rect.min, Vec2::new(fw.min(rect.width()), bar_h)))
         }
         None => {
-            let bw = rect.width() * 0.30;
+            let bw = rect.width() * 0.24;
             let travel = (rect.width() - bw).max(0.0);
             // Ping-pong with a smoothstep so the pill slows at each end.
-            let eased = if anim { crate::motion::pingpong(time, 0.85) } else { 0.5 };
-            Rect::from_min_size(
+            let eased = if anim { crate::motion::pingpong(time, 0.7) } else { 0.5 };
+            Some(Rect::from_min_size(
                 Pos2::new(rect.left() + travel * eased, rect.top()),
                 Vec2::new(bw, bar_h),
-            )
+            ))
         }
     };
 
-    p.rect_filled(fill, radius, pal.accent);
-    // Gloss: a lighter band across the top half gives the fill some depth.
-    let gloss = Rect::from_min_size(fill.min, Vec2::new(fill.width(), bar_h * 0.45));
-    p.rect_filled(gloss, radius, crate::motion::fade(pal.accent_hover, 0.40));
+    if let Some(fill) = fill {
+        // Clip the gradient fill itself (egui gradients paint the whole rect),
+        // keeping the rounded silhouette clean.
+        let clipped = p.with_clip_rect(fill);
+        gradient_fill(&clipped, fill, 1.0);
 
-    if anim {
-        // Everything below is clipped to the fill, so stripes and shimmer never
-        // bleed onto the empty part of the track.
-        let clipped = p.with_clip_rect(rect.intersect(fill));
-        let spacing = 17.0f32;
-        let band = 7.0f32;
-        let shift = (time * 26.0) % spacing;
-        let mut x = fill.min.x - spacing * 2.0 + shift;
-        while x < fill.max.x + spacing {
-            let pts = vec![
-                Pos2::new(x, fill.max.y),
-                Pos2::new(x + band, fill.max.y),
-                Pos2::new(x + band + bar_h, fill.min.y),
-                Pos2::new(x + bar_h, fill.min.y),
-            ];
-            clipped.add(egui::Shape::convex_polygon(
-                pts,
-                crate::motion::fade(Color32::WHITE, 0.10),
-                Stroke::NONE,
-            ));
-            x += spacing;
-        }
-
-        // A soft highlight sweeps the filled area every couple of seconds.
-        let period = 1.9f32;
-        let ph = (time % period) / period;
-        let band_w = 52.0f32;
-        let cx = fill.min.x - band_w + (fill.width() + band_w * 2.0) * ph;
-        for (scale, a) in [(1.0f32, 0.05f32), (0.6, 0.06), (0.28, 0.08)] {
-            let bw = band_w * scale;
-            let r = Rect::from_center_size(
-                Pos2::new(cx, rect.center().y),
-                Vec2::new(bw, bar_h),
+        if anim {
+            // A single soft sheen travels the fill every couple of seconds.
+            // One band, no stripes, never stronger than a candle.
+            let inner = p.with_clip_rect(fill);
+            let period = 2.6f32;
+            let ph = (time % period) / period;
+            let band_w = rect.width() * 0.18;
+            let cx = fill.min.x - band_w + (fill.width() + band_w * 2.0) * crate::motion::ease_out(ph);
+            let band = Rect::from_center_size(
+                Pos2::new(cx, fill.center().y),
+                Vec2::new(band_w, fill.height() + 1.0),
             );
-            clipped.rect_filled(r, radius, crate::motion::fade(Color32::WHITE, a));
+            inner.rect_filled(band, egui::CornerRadius::same(4), crate::motion::fade(Color32::WHITE, 0.10));
         }
     }
 
     if let Some(f) = fraction {
-        // Glowing head at the leading edge, only while there is travel left.
-        if f > 0.001 && f < 0.999 {
-            let head = Pos2::new(fill.max.x, rect.center().y);
-            for (r, a) in [(bar_h * 1.6, 0.07f32), (bar_h * 1.05, 0.13)] {
-                p.circle_filled(head, r, crate::motion::fade(pal.accent_hover, a));
-            }
-            p.circle_filled(head, bar_h * 0.42, pal.accent_hover);
-        }
+        // The number, quiet and right-aligned above the bar.
         p.text(
             Pos2::new(block.max.x, block.min.y),
             egui::Align2::RIGHT_TOP,
             format!("{:.0}%", (f * 100.0).clamp(0.0, 100.0)),
-            FontId::monospace(12.0),
+            FontId::monospace(11.0),
             pal.text_dim,
         );
     }
