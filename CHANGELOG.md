@@ -21,6 +21,22 @@
   `shown()` is now split into an explicit per-option mapping plus an honest
   fallback, and a test asserts every option in `OPTS` has its own arm, so a new
   option cannot silently inherit the fallback again.
+- **Switching a ribbon tab made the whole UI stutter.** The tab switch animates
+  the ribbon's height with a damped chase, which moves the whole dock a few
+  points per frame; egui repaints the whole window on a repaint request, and
+  the panel cache could never match (its geometry check is exact), so every
+  animation frame re-tessellated Explorer / Properties / Output from scratch —
+  the dominant cost of the animation, on top of the (already cached) 3D view.
+  Docked panels whose paint is still valid now replay their cached snapshot
+  translated by the dock's delta instead, hit-test rects included and clipped
+  to the panel's new bounds (`Context::replay_ui_snapshot_offset`, used when
+  only a vertical translation keeps the width — the chase and a horizontal
+  dock separator drag). Panels with changed content, active scrolling, text
+  editing or focus still draw normally, and Properties deliberately keeps its
+  own path because it keys off the viewport size. The 3D viewport is unchanged:
+  it already rested on its cached texture during chrome motion; the one
+  render-target rebuild a height change can still cause happens once,
+  debounced to a few calm frames after the chase (H5 in docs/PERF_AUDIT.md).
 - The standalone player hard-coded `animation_time = 0.0`, so its widgets snapped
   while the editor's animated. It now follows the same preference.
 

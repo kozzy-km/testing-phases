@@ -936,6 +936,41 @@ todavía pagan un snap. Para saber cuánto queda hay que capturar con el profile
 mientras se cambian de tabs — el scope `ribbon` y `Cat::Ui` ya están instrumentados
 desde E1.
 
+### H6 — el chase todavía pagaba la UI completa cada frame
+
+**Diagnóstico (2026-12):** el rediseño del wizard no tocó este camino (sus
+commits solo tocan `src/welcome.rs`, `src/display.rs`, `ti.rs`, i18n y el
+CHANGELOG). El «lag de siempre» del cambio de tab venía de acá:
+
+1. El chase de altura mueve el dock unos puntos cada frame; egui repinta la
+   ventana entera cuando hay `request_repaint()`. El camino `ui_anim` dejaba
+   descansar a la GPU (textura cacheada) pero **la UI entera se re-dibujaba y
+   re-teselaba igualmente** — Explorer / Properties / Output, los paneles más
+   caros de la ventana. El cache de paneles no podía responder porque la
+   geometría cambia cada frame: la comparación del cache es igualdad exacta.
+2. El origen del jank en el dispositivo era el punto 1, no la reconstrucción
+   del render target: esa ya está debounced (`RESIZE_SETTLE_FRAMES` en CALM,
+   3 frames después del chase) y solo ocurre una vez por cambio de tab entre
+   grillas distintas (H5). Seguía siendo un hitch, no un lag.
+
+**Fix:** los paneles docked cuya pintura y contenido no cambiaron rejuegan su
+snapshot **trasladado por el delta del dock** en vez de redibujar. Se añadió
+`Context::replay_ui_snapshot_offset` en `vendor/egui` (mismas shapes + los
+recuadros de hit-test trasladados por el delta, clipeados al nuevo `max_rect`
+del panel), y `panel_cache` lo usa cuando la geometría difiere solo por una
+traslación vertical pura con el ancho sin cambios (el chase del ribbon y un
+drag horizontal del separador del dock). El fallback sigue siendo el draw
+normal si el ancho cambia, si el panel apunta al puntero, si el contenido
+cambió (`panel_unchanged`), si hay texto en edición o si el panel está en
+trance de entrada — exactamente las mismas condiciones que antes. El Properties
+sigue redibujando durante el chase porque registra el tamaño del viewport como
+parte de su clave de cache (valores como `AbsoluteSize` dependen de él); queda
+como está a propósito.
+
+Properties sigue siendo correcto: al terminar el chase la geometría se
+congela, el snapshot se captura una vez con el tamaño nuevo y el frame
+siguiente vuelve al `panel_replay` normal.
+
 ### Lo que no se hizo, y por qué
 
 - **A5** (batches de GUI por frame) sigue pendiente, pero el punto del audit está
