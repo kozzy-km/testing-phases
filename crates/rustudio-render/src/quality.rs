@@ -2185,7 +2185,7 @@ mod tests {
         let mut warm = AdaptiveScale::new(true);
         warm.prime_for_scene();
         let warm_frames = frames_until_change(&mut warm, 25.0, 22.0, PX_LARGE, 400);
-        assert!(warm_frames.is_some_and(|f| f <= PRIME_HISTORY + PRIME_OVER_FRAMES),
+        assert!(warm_frames.is_some_and(|f| f <= PRIME_HISTORY + PRIME_OVER_FRAMES as usize),
             "primed reaction took {warm_frames:?}");
     }
 
