@@ -40,6 +40,18 @@
 - The standalone player hard-coded `animation_time = 0.0`, so its widgets snapped
   while the editor's animated. It now follows the same preference.
 
+- **The editor pinned itself at 60 fps while waiting on background work.**
+  The repaint gate in `finish_frame` treated every arm the same, so a stuck
+  asset download, an image decode that never landed, an asset/draw mismatch,
+  a pending light bake or a stale shadow kept requesting a fresh frame every
+  refresh — meaning a full 3D re-render per frame for as long as the download
+  crawled. Those "waiting" arms (downloads, decodes, bake, shadows) are now
+  throttled to ~7 fps, and each prints a one-line note in the Dev Log console
+  the first time per app run (`UI finish_frame awake: waiting on …`) so the
+  exact arm can be named from a capture. Interactive arms (pointer down, play,
+  drags, audio, screenshot/selftest, spinners) are unchanged. See
+  docs/PERF_AUDIT.md §H7.
+
 ### Added
 - **New boot screen: Ruppy's welcome.** The pre-launch loading screen was
   redesigned around the new isotype: Ruppy springs in with a spring, breathes

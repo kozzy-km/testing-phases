@@ -982,6 +982,59 @@ fn display_refresh_hz() -> f32 {
 
 // ------------------------------------------------------------------ logging
 
+/// Waiting on background completion (asset downloads, image decode, light
+/// bake, shadow refresh, GUI images): nothing the user can see changes from
+/// frame to frame, so a slow cadence is enough. This used to pin the app at
+/// full-rate repaint — on a phone that is a full 3D render at display rate
+/// for as long as a download crawls, which saturates the GPU and made every
+/// interface animation feel heavy. Interactive arms (pointer down, play, an
+/// active sound, animation editor playback, drags, screenshot/selftest,
+/// spinners the user is watching) keep full rate. Prints which arm is
+/// holding the editor awake, once per arm per app run.
+fn waiting_arm(ed: &Editor) -> Option<&'static str> {
+    if ed.game.assets.busy() {
+        return Some("assets");
+    }
+    if ed.game.textures.decoding() {
+        return Some("decoding");
+    }
+    if ed.game.gui.has_pending_images() {
+        return Some("pending_images");
+    }
+    if ed.game.asset_gen != ed.game.draws_asset_gen {
+        return Some("asset_gen");
+    }
+    if ed.game.lighting.lightgrid_pending() {
+        return Some("lightgrid");
+    }
+    if ed.game.renderer.as_ref().is_some_and(|r| r.has_stale_shadows()) {
+        return Some("stale_shadows");
+    }
+    None
+}
+
+fn awake_arm_note(arm: &'static str) {
+    static SEEN: std::sync::Mutex<[bool; 6]> = std::sync::Mutex::new([false; 6]);
+    const ARMS: [&str; 6] = [
+        "assets",
+        "decoding",
+        "pending_images",
+        "asset_gen",
+        "lightgrid",
+        "stale_shadows",
+    ];
+    if let Some(idx) = ARMS.iter().position(|a| *a == arm) {
+        if let Ok(mut seen) = SEEN.lock() {
+            if !seen[idx] {
+                seen[idx] = true;
+                log::info!(
+                    "UI finish_frame awake: waiting on {arm} — repaints throttled to ~7 fps (this line prints once per arm per app run)"
+                );
+            }
+        }
+    }
+}
+
 impl Editor {
     pub fn push_log(&mut self, level: Level, text: impl Into<String>) {
         let text = text.into();
@@ -6892,23 +6945,22 @@ impl RustudioApp {
             self.watchdog.complete();
             return;
         }
-        if ed.drag.is_some()
+        // Interactive arms (the user can feel the frame) paint at full rate;
+        // waiting arms (background completion) are throttled — see waiting_arm.
+        let interactive = ed.drag.is_some()
             || ed.game.play.is_some()
             || ed.ui.anim.playing
             || (ed.game.play.is_none() && ed.game.edit_audio.has_active())
-            || ed.game.assets.busy()
-            || ed.game.textures.decoding()
-            || ed.game.gui.has_pending_images()
-            || ed.game.asset_gen != ed.game.draws_asset_gen
-            || ed.game.lighting.lightgrid_pending()
-            || ed.game.renderer.as_ref().is_some_and(|r| r.has_stale_shadows())
             || ctx.input(|i| i.pointer.any_down() || !i.keys_down.is_empty())
             || ed.harness.run.screenshot.is_some()
             || ed.harness.selftest.is_some()
             || ed.game.account.busy()
-            || ed.asset_picker.busy()
-        {
+            || ed.asset_picker.busy();
+        if interactive {
             ctx.request_repaint();
+        } else if let Some(arm) = waiting_arm(ed) {
+            awake_arm_note(arm);
+            ctx.request_repaint_after(std::time::Duration::from_millis(150));
         } else if ed.fps >= 0.5 {
             // Probe frames (docs/PERF_AUDIT.md §19): the idle edit viewport
             // never paints fast enough to teach the resolution governor

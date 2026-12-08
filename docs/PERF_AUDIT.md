@@ -971,6 +971,38 @@ Properties sigue siendo correcto: al terminar el chase la geometría se
 congela, el snapshot se captura una vez con el tamaño nuevo y el frame
 siguiente vuelve al `panel_replay` normal.
 
+### H7 — el editor se quedaba pintando esperando trabajo de fondo
+
+**Evidencia (Dev Log, Adreno 619 · Vulkan, build release, place de 2306
+instancias):** 308 frames, `vp_render` ×281 (~91 % de los frames renderizan la
+escena 3D completa), cero frames de animación de chrome en la ventana
+(`panel_anim_draw` y `panel_replay_moved` no aparecen), `panel_replay` ×282 +
+`panel_capture` ×9 (toda captura son los frames de calma tras un settle), y el
+gobernador ya al fondo: `tier low`, `res scale pct 87`. Una sesión estática
+debería pintar a ~3 fps (cadencia de 300 ms) más dos probes por segundo; el
+log muestra pintura continua — el dispositivo no paraba de redibujar **full
+rate** aunque no hubiera nada que mostrar.
+
+Los brazos del gate de repaint de `finish_frame` eran tratados igual:
+un brazo que se atasca (assets de la nube que no terminan de bajar, decodes
+de imágenes que nunca llegan, `asset_gen != draws_asset_gen`, light bake
+pendiente, sombras stale) pedía `request_repaint()` inmediato **cada frame,
+para siempre**. En un teléfono eso es el 3D completo al ritmo del display y
+es, con alta probabilidad, el componente constante de por qué *cualquier*
+animación se siente pesada: la animación compite con un bucle ya saturado.
+
+**Fix:** el gate se parte en *interactivos* (pointer down, play, edit audio
+activo, anim editor, drags, screenshot/selftest, spinners visibles — full
+rate, sin cambios) y *en espera* (`waiting_arm`: assets / decoding /
+pending_images / asset_gen / lightgrid / stale_shadows — `request_repaint_after(150 ms)`, ~7 fps). Cada brazo imprime una línea única por app run en la
+consola del Dev Log (`UI finish_frame awake: waiting on …`) para nombrar al
+culpable en el próximo reporte, sin instrumentación pesada en el camino
+normal.
+
+**Nota:** el reporte que motivó H7 no incluía frames de chase (0 paneles
+replaying moved), así que no podía validar H6; hay que reinstalar el APK de
+`arena/b85e6e11-rustudio-reforge` y capturar con las pestañas visibles.
+
 ### Lo que no se hizo, y por qué
 
 - **A5** (batches de GUI por frame) sigue pendiente, pero el punto del audit está
