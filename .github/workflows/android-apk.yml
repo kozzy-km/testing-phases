@@ -618,6 +618,13 @@ jobs:
               print(f"::error file={m.group(3)},line={m.group(4)},col={m.group(5)}::{m.group(2)}")
           for m in re.finditer(r"panicked at ([^:]+):(\d+):\d+:\n(.+)", text):
               print(f"::error file={m.group(1)},line={m.group(2)}::{m.group(3).strip()}")
+          # A step-level timeout kills a hung command with no failing line at
+          # all: say which filter's log never saw "test result:", and quote the
+          # tail so the hanging invocation is identifiable from the annotations.
+          if "test result:" not in text:
+              print(f"::error::{sys.argv[1]}: no 'test result:' line — this cargo invocation did not finish (killed by the step timeout). Log tail:")
+              for line in text.splitlines()[-10:]:
+                  print(f"::error::| {line}")
           PYEOF
           done
 
