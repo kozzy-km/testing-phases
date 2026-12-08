@@ -2233,7 +2233,7 @@ impl Dialog {
         let mut cancel = false;
         let mut do_reset = false;
         crate::ui_bounds::modal(ctx, egui::Id::new("studio_settings_reset_confirm")).show(ctx, |ui| {
-            ui.set_width((ctx.screen_rect().width() - 72.0).min(360.0));
+            ui.set_width((crate::ui_bounds::window_rect(ctx).width() - 72.0).min(360.0));
             ui.vertical(|ui| {
                 ui.label(egui::RichText::new(rustudio_core::i18n::t("Reset all settings")).font(crate::display::extrabold(16.0)).color(TEXT));
                 ui.add_space(6.0);
