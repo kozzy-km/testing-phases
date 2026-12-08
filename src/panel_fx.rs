@@ -191,7 +191,16 @@ pub fn tick(
         });
         state_lock().ghosts.push(Ghost { shapes, place, at });
     }
-    let animating = 'animating: {
+    // Read the palette before taking the panel lock: `theme::current()` takes
+    // the theme RwLock, and the panel guard must not be held across it. This is
+    // cheap (one uncontended read plus the palette copy).
+    let pal = crate::studio_ui::theme::current();
+    // Collect the faded shapes under the state lock, but emit them after it
+    // drops: `ctx.graphics_mut` takes the context lock, and waiting for it
+    // while holding the state lock can wedge every other user of the process
+    // global — a sibling that wins the context lock and is itself blocked on
+    // this one. Nothing process-global is touched inside `graphics_mut`.
+    let paint: Option<Vec<(LayerId, Rect, egui::Shape)>> = {
         let mut s = state_lock();
         // A panel that left the dock without ever being drawn has nothing to fade.
         s.places.retain(|key, _| live.contains(key));
@@ -199,57 +208,62 @@ pub fn tick(
         s.seen = std::mem::take(&mut s.now);
         s.ghosts.retain(|g| g.at.elapsed().as_secs_f32() < OUT);
         if s.ghosts.is_empty() {
-            break 'animating false;
-        }
-        let pal = crate::studio_ui::theme::current();
-        let _g = rustudio_core::bench::scope("panel_fx_ghosts");
-        // Collect first, then paint: `ctx.graphics_mut` takes the context lock,
-        // so nothing inside it may call back into the context.
-        let mut paint: Vec<(LayerId, Rect, egui::Shape)> = Vec::new();
-        for ghost in &s.ghosts {
-            let t = crate::motion::ease_out(ghost.at.elapsed().as_secs_f32() / OUT);
-            let a = 1.0 - t;
-            let r = ghost.place.rect;
-            match &ghost.shapes {
-                Some(shapes) => {
-                    for cs in shapes {
-                        let mut shape = cs.shape.clone();
-                        crate::exit_fx::fade_shape(&mut shape, a);
-                        paint.push((ghost.place.layer, cs.clip_rect, shape));
+            None
+        } else {
+            let _g = rustudio_core::bench::scope("panel_fx_ghosts");
+            // Collect first, then paint: nothing inside `graphics_mut` may call
+            // back into the context.
+            let mut paint: Vec<(LayerId, Rect, egui::Shape)> = Vec::new();
+            for ghost in &s.ghosts {
+                let t = crate::motion::ease_out(ghost.at.elapsed().as_secs_f32() / OUT);
+                let a = 1.0 - t;
+                let r = ghost.place.rect;
+                match &ghost.shapes {
+                    Some(shapes) => {
+                        for cs in shapes {
+                            let mut shape = cs.shape.clone();
+                            crate::exit_fx::fade_shape(&mut shape, a);
+                            paint.push((ghost.place.layer, cs.clip_rect, shape));
+                        }
+                    }
+                    None => {
+                        let radius = CornerRadius::same(4);
+                        paint.push((
+                            ghost.place.layer,
+                            r,
+                            egui::Shape::rect_filled(r, radius, crate::motion::fade(pal.panel, a)),
+                        ));
+                        let bar = Rect::from_min_size(r.min, Vec2::new(r.width(), BAR_H.min(r.height())));
+                        paint.push((
+                            ghost.place.layer,
+                            r,
+                            egui::Shape::rect_filled(bar, radius, crate::motion::fade(pal.bar, a)),
+                        ));
+                        paint.push((
+                            ghost.place.layer,
+                            r,
+                            egui::Shape::rect_stroke(
+                                r,
+                                radius,
+                                Stroke::new(1.0, crate::motion::fade(pal.border, a)),
+                                StrokeKind::Inside,
+                            ),
+                        ));
                     }
                 }
-                None => {
-                    let radius = CornerRadius::same(4);
-                    paint.push((
-                        ghost.place.layer,
-                        r,
-                        egui::Shape::rect_filled(r, radius, crate::motion::fade(pal.panel, a)),
-                    ));
-                    let bar = Rect::from_min_size(r.min, Vec2::new(r.width(), BAR_H.min(r.height())));
-                    paint.push((
-                        ghost.place.layer,
-                        r,
-                        egui::Shape::rect_filled(bar, radius, crate::motion::fade(pal.bar, a)),
-                    ));
-                    paint.push((
-                        ghost.place.layer,
-                        r,
-                        egui::Shape::rect_stroke(
-                            r,
-                            radius,
-                            Stroke::new(1.0, crate::motion::fade(pal.border, a)),
-                            StrokeKind::Inside,
-                        ),
-                    ));
-                }
             }
+            Some(paint)
         }
+    };
+    let animating = if let Some(paint) = paint {
         ctx.graphics_mut(|g| {
             for (layer, clip, shape) in paint {
                 g.entry(layer).add(clip, shape);
             }
         });
         true
+    } else {
+        false
     };
     if animating {
         ctx.request_repaint();

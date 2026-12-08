@@ -158,7 +158,12 @@ pub fn tick(ctx: &Context) {
     drop(_capture);
 
     let ghost_layer = LayerId::new(GHOST_LAYER, egui::Id::new("rforge_exit_fx"));
-    let animating = 'animating: {
+    // Collect the faded shapes under the state lock, but emit them after it
+    // drops: `ctx.graphics_mut` takes the context lock, and waiting for it
+    // while holding the state lock can wedge every other user of the process
+    // global — a sibling that wins the context lock and is itself blocked on
+    // this one. Nothing process-global is touched inside `graphics_mut`.
+    let paint: Option<Vec<(egui::Rect, egui::Shape)>> = {
         let mut state = state_lock();
         let state = &mut *state;
         // A layer that had shapes last frame and has none now has closed.
@@ -172,22 +177,32 @@ pub fn tick(ctx: &Context) {
 
         state.ghosts.retain(|g| g.at.elapsed().as_secs_f32() < EXIT);
         if state.ghosts.is_empty() {
-            break 'animating false;
-        }
-        let _fade = rustudio_core::bench::scope("ui_exit_fx_fade");
-        ctx.graphics_mut(|g| {
-            let list = g.entry(ghost_layer);
+            None
+        } else {
+            let _fade = rustudio_core::bench::scope("ui_exit_fx_fade");
+            let mut paint = Vec::new();
             for ghost in &state.ghosts {
                 let t = crate::motion::ease_out(ghost.at.elapsed().as_secs_f32() / EXIT);
                 let a = 1.0 - t;
                 for cs in &ghost.shapes {
                     let mut shape = cs.shape.clone();
                     fade_shape(&mut shape, a);
-                    list.add(cs.clip_rect, shape);
+                    paint.push((cs.clip_rect, shape));
                 }
+            }
+            Some(paint)
+        }
+    };
+    let animating = if let Some(paint) = paint {
+        ctx.graphics_mut(|g| {
+            let list = g.entry(ghost_layer);
+            for (clip, shape) in paint {
+                list.add(clip, shape);
             }
         });
         true
+    } else {
+        false
     };
     // Time-driven, so it has to ask for its own frames — but only while a ghost
     // is actually on screen, or an idle editor would repaint forever.
