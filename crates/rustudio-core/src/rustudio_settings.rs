@@ -2069,7 +2069,7 @@ fn preset_values(p: QualityPreset) -> [Option<&'static str>; 11] {
 pub fn apply_quality_preset(p: QualityPreset) {
     let values = preset_values(p);
     for (&key, value) in PRESET_KEYS.iter().zip(values) {
-        match (*key, value) {
+        match (key, value) {
             // Going through set_choice keeps the "saved only when different
             // from the default" invariant and resets the explicit quality
             // level for "quality".
