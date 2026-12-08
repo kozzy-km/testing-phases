@@ -177,7 +177,9 @@ pub fn install(ctx: &egui::Context) {
     // Registered even without Studio content: RForge always has its face.
     for (key, weight) in [
         ("epilogue", 460.0f32),
+        ("epilogue-medium", 540.0f32),
         ("epilogue-semibold", 680.0f32),
+        ("epilogue-bold", 760.0f32),
         ("epilogue-extrabold", 830.0f32),
     ] {
         let tweak = egui::FontTweak {

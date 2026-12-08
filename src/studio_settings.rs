@@ -165,8 +165,7 @@ fn rustudio_subpage_for_opt(o: &rustudio_core::rustudio_settings::Opt) -> usize 
         RUSTUDIO_PERF_PAGE
     } else if o.cat == "Plugins" || o.cat == "Play" || o.cat == "Physics" {
         RUSTUDIO_PLUGINS_PAGE
-    } else if o.key == "discord_rpc"
-        || o.cat == "Auto-Save"
+    } else if o.cat == "Auto-Save"
         || o.cat == "Updates"
         || o.cat == "Assets"
         || o.cat == "Data"
@@ -1469,7 +1468,7 @@ impl Dialog {
     }
 }
 
-// ------------------------------------------------------------------ Theme & Discord UI bridges
+// ------------------------------------------------------------------ Theme UI bridges
 
 /// Actions queued by the Themes page inside Studio Settings -> RUSTUDIO -> Themes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1513,59 +1512,6 @@ fn get_theme_status() -> Option<(String, bool)> {
 fn clear_theme_status() {
     if let Ok(mut g) = theme_status_lock().lock() {
         *g = None;
-    }
-}
-
-/// Actions queued by the Discord Account card inside Studio Settings -> rustudio.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum DiscordUiAction {
-    Connect,
-    Disconnect,
-}
-
-/// Live Discord Rich Presence / OAuth connection state shown in Studio Settings -> rustudio.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct DiscordUiState {
-    pub status: String,
-    pub connected: bool,
-    pub busy: bool,
-    pub has_tokens: bool,
-    pub username: Option<String>,
-    pub is_error: bool,
-}
-
-fn discord_ui_state_lock() -> &'static Mutex<DiscordUiState> {
-    static STATE: OnceLock<Mutex<DiscordUiState>> = OnceLock::new();
-    STATE.get_or_init(|| Mutex::new(DiscordUiState::default()))
-}
-
-fn discord_ui_action_lock() -> &'static Mutex<Option<DiscordUiAction>> {
-    static ACTION: OnceLock<Mutex<Option<DiscordUiAction>>> = OnceLock::new();
-    ACTION.get_or_init(|| Mutex::new(None))
-}
-
-/// Updates the live Discord connection state displayed in Studio Settings.
-pub fn set_discord_ui_state(state: DiscordUiState) {
-    if let Ok(mut guard) = discord_ui_state_lock().lock() {
-        *guard = state;
-    }
-}
-
-/// Takes the next queued Discord UI action (Connect / Disconnect), if any.
-pub fn take_discord_ui_action() -> Option<DiscordUiAction> {
-    discord_ui_action_lock().lock().ok().and_then(|mut guard| guard.take())
-}
-
-fn get_discord_ui_state() -> DiscordUiState {
-    discord_ui_state_lock()
-        .lock()
-        .map(|g| g.clone())
-        .unwrap_or_default()
-}
-
-fn push_discord_ui_action(action: DiscordUiAction) {
-    if let Ok(mut guard) = discord_ui_action_lock().lock() {
-        *guard = Some(action);
     }
 }
 
@@ -2250,165 +2196,6 @@ impl Dialog {
                 }
                 _ => {}
             }
-            if o.key == "discord_rpc" {
-                self.discord_account_card(ui, w);
-            }
-        }
-    }
-
-    /// Sub-row card rendered directly beneath the "discord_rpc" toggle to show
-    /// live Discord account status and Connect / Reconnect / Disconnect controls.
-    fn discord_account_card(&self, ui: &mut egui::Ui, w: f32) {
-        let t = crate::studio_ui::theme::current();
-        let state = get_discord_ui_state();
-        let font = FontId::proportional(FONT);
-        let desc_font = FontId::proportional(DESC_FONT);
-
-        let status_text = if state.is_error && !state.status.is_empty() {
-            state.status.clone()
-        } else if state.connected {
-            if !state.status.is_empty() && state.status.contains('@') {
-                state.status.clone()
-            } else if let Some(u) = state.username.as_deref().filter(|u| !u.is_empty()) {
-                rustudio_core::i18n::t("Connected as @{user}").replace("{user}", u)
-            } else if !state.status.is_empty() {
-                state.status.clone()
-            } else {
-                rustudio_core::i18n::t("Connected").into_owned()
-            }
-        } else if !state.status.is_empty() {
-            state.status.clone()
-        } else if state.busy {
-            rustudio_core::i18n::t("Connecting...").into_owned()
-        } else {
-            rustudio_core::i18n::t("Not connected").into_owned()
-        };
-
-        let dot_color = if state.is_error {
-            t.danger
-        } else if state.connected {
-            t.success
-        } else if state.busy {
-            t.warning
-        } else {
-            t.text_dim
-        };
-
-        let status_color = if state.is_error {
-            t.danger
-        } else if state.connected {
-            t.success
-        } else if state.busy {
-            t.warning
-        } else {
-            t.text_muted
-        };
-
-        let card_left = 22.0;
-        let card_right = 10.0;
-        let pad_x = 12.0;
-        let pad_y = 8.0;
-        let text_max_w = (w - card_left - card_right - pad_x * 2.0).max(100.0);
-        let status_galley = ui.fonts_mut(|f| {
-            f.layout(status_text, desc_font.clone(), status_color, text_max_w)
-        });
-
-        let header_h = 16.0;
-        let btn_h = 26.0;
-        let card_h = (pad_y * 2.0 + header_h + 3.0 + status_galley.size().y.max(14.0) + 8.0 + btn_h).max(70.0);
-        let row_h = card_h + 12.0;
-
-        let (r, _) = ui.allocate_exact_size(Vec2::new(w, row_h), Sense::hover());
-        let inner = Rect::from_min_max(r.min, Pos2::new(r.max.x, r.max.y - 1.0));
-        let p = ui.painter().clone();
-        p.rect_filled(inner, 0.0, t.panel_alt);
-
-        let card = Rect::from_min_max(
-            Pos2::new(inner.min.x + card_left, inner.min.y + 5.0),
-            Pos2::new((inner.max.x - card_right).max(inner.min.x + card_left + 120.0), inner.min.y + 5.0 + card_h),
-        );
-        p.rect_filled(card, 6.0, t.card);
-        p.rect_stroke(card, 6.0, egui::Stroke::new(1.0, t.border), egui::StrokeKind::Inside);
-
-        let content_x = card.min.x + pad_x;
-        let header_cy = card.min.y + pad_y + header_h * 0.5;
-        p.circle_filled(Pos2::new(content_x + 4.5, header_cy), 4.5, dot_color);
-        p.text(
-            Pos2::new(content_x + 15.0, header_cy),
-            egui::Align2::LEFT_CENTER,
-            rustudio_core::i18n::t("Discord Account"),
-            FontId::new(FONT, egui::FontFamily::Name("bold".into())),
-            t.text,
-        );
-
-        let status_y = card.min.y + pad_y + header_h + 3.0;
-        let status_h = status_galley.size().y.max(14.0);
-        p.galley(Pos2::new(content_x, status_y), status_galley, status_color);
-
-        let btn_top = status_y + status_h + 8.0;
-        let connect_label = if state.is_error { rustudio_core::i18n::t("Reconnect") } else { rustudio_core::i18n::t("Connect Discord") };
-        let connect_w = ui
-            .fonts_mut(|f| f.layout_no_wrap(connect_label.to_string(), font.clone(), t.text).size().x)
-            + 22.0;
-        let connect_rect = Rect::from_min_size(
-            Pos2::new(content_x, btn_top),
-            Vec2::new(connect_w.min((card.max.x - pad_x - content_x).max(80.0)), btn_h),
-        );
-        let connect_resp = ui.interact(
-            connect_rect,
-            egui::Id::new("studio_settings_discord_connect"),
-            if state.busy { Sense::hover() } else { Sense::click() },
-        );
-        let connect_fill = if state.busy {
-            t.pill_bg
-        } else if connect_resp.hovered() {
-            Color32::from_rgb(104, 117, 250)
-        } else {
-            Color32::from_rgb(88, 101, 242)
-        };
-        let connect_tc = if state.busy { t.text_dim } else { t.text_on_accent };
-        p.rect_filled(connect_rect, 5.0, connect_fill);
-        p.text(connect_rect.center(), egui::Align2::CENTER_CENTER, connect_label, font.clone(), connect_tc);
-        if !state.busy && connect_resp.clicked() {
-            push_discord_ui_action(DiscordUiAction::Connect);
-        }
-
-        if state.connected || state.has_tokens {
-            let disc_label = rustudio_core::i18n::t("Disconnect");
-            let disc_w = ui
-                .fonts_mut(|f| f.layout_no_wrap(disc_label.to_string(), font.clone(), t.text).size().x)
-                + 20.0;
-            let disc_x = connect_rect.max.x + 10.0;
-            if disc_x + 40.0 < card.max.x - pad_x {
-                let disc_rect = Rect::from_min_size(
-                    Pos2::new(disc_x, btn_top),
-                    Vec2::new(disc_w.min((card.max.x - pad_x - disc_x).max(40.0)), btn_h),
-                );
-                let disc_resp = ui.interact(
-                    disc_rect,
-                    egui::Id::new("studio_settings_discord_disconnect"),
-                    if state.busy { Sense::hover() } else { Sense::click() },
-                );
-                let disc_fill = if state.busy {
-                    t.panel_alt
-                } else if disc_resp.hovered() {
-                    t.danger.gamma_multiply(0.28)
-                } else {
-                    t.danger.gamma_multiply(0.18)
-                };
-                let disc_tc = if state.busy { t.text_dim } else { t.text };
-                p.rect_filled(disc_rect, 5.0, disc_fill);
-                p.rect_stroke(
-                    disc_rect,
-                    5.0,
-                    egui::Stroke::new(1.0, t.danger.gamma_multiply(0.55)),
-                    egui::StrokeKind::Inside,
-                );
-                p.text(disc_rect.center(), egui::Align2::CENTER_CENTER, disc_label, font, disc_tc);
-                if !state.busy && disc_resp.clicked() {
-                    push_discord_ui_action(DiscordUiAction::Disconnect);
-                }
-            }
         }
     }
 }
@@ -2823,28 +2610,6 @@ mod tests {
         assert_eq!(parse(d, "Fira Mono : 14pt, Normal"), Some(Val::Font("Fira Mono".into(), 14.0)));
         let d = &DEFS[index("Studio", "Tab Width").unwrap()];
         assert_eq!(parse(d, " 2 "), Some(Val::Num(2.0)));
-    }
-
-    #[test]
-    fn discord_ui_bridge_state_and_action_queue() {
-        let st = DiscordUiState {
-            status: "Connected as @tester".into(),
-            connected: true,
-            busy: false,
-            has_tokens: true,
-            username: Some("tester".into()),
-            is_error: false,
-        };
-        set_discord_ui_state(st.clone());
-        assert_eq!(get_discord_ui_state(), st);
-
-        assert_eq!(take_discord_ui_action(), None);
-        push_discord_ui_action(DiscordUiAction::Connect);
-        assert_eq!(take_discord_ui_action(), Some(DiscordUiAction::Connect));
-        assert_eq!(take_discord_ui_action(), None);
-        push_discord_ui_action(DiscordUiAction::Disconnect);
-        assert_eq!(take_discord_ui_action(), Some(DiscordUiAction::Disconnect));
-        assert_eq!(take_discord_ui_action(), None);
     }
 
     #[test]

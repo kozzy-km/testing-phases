@@ -165,8 +165,7 @@ downloaded from Roblox's CDN on first launch and is never redistributed here.
 
 ## License
 
-[**GPL-3.0-or-later**](LICENSE), with a GPLv3 Section 7 linking exception for the
-optional Discord Social SDK. Like upstream Rustudio-Android, RForge is **not**
+[**GPL-3.0-or-later**](LICENSE). Like upstream Rustudio-Android, RForge is **not**
 dual-licensed under MIT. All RForge modifications, the Android port code and the
 distributed builds are governed by `GPL-3.0-or-later`. [LICENSE-MIT](LICENSE-MIT)
 is kept only to satisfy the original upstream MIT notice for the pre-fork baseline.

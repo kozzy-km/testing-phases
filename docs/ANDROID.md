@@ -3,17 +3,14 @@
 > **RForge fork.** This is `kozzy-km/testing-phases`, a fork of
 > `GoyDevv/Rustudio-Android`. It installs **side by side** with the original
 > thanks to its own package ID, `com.rustudioreforge.androidapp` (the original
-> is `com.logosforgestudios.rustudio`), its own launcher label ("RForge"), its own SAF authority (`com.rustudioreforge.androidapp.documents`)
-> and its own Discord service actions. The in-app updater and post-update
+> is `com.logosforgestudios.rustudio`), its own launcher label ("RForge") and its own SAF authority (`com.rustudioreforge.androidapp.documents`).
+> The in-app updater and post-update
 > changelog read **this fork's** GitHub releases (`src/update.rs` `FEED`,
 > `src/changelog_screen.rs` `RELEASES_FEED`), so an update replaces RForge in
 > place and never installs the original beside it. The first launch shows a
 > language picker (see [LOCALIZATION.md](LOCALIZATION.md)); the choice applies
 > across the whole app and is changeable in Settings → RForge → Interface →
-> Language. The optional Discord Social SDK is compiled in only when
-> `DISCORD_SDK_TOKEN` is set; its OAuth callback activity and `discord-<app id>`
-> scheme are injected into the manifest **only then**, so a default build never
-> collides with the original's Discord callback. See [NOTICE.md](../NOTICE.md)
+> Language. See [NOTICE.md](../NOTICE.md)
 > for attribution and licensing.
 
 The Android app is the same editor as the desktop one — the `rustudio`

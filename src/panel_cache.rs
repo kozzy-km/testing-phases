@@ -170,15 +170,45 @@ impl Editor {
                     *self.panel_slot(tab) = saved;
                     return;
                 }
+                // A UI-only animation (the ribbon height chase above all)
+                // moves the whole dock by a few points each frame, so the
+                // geometry never matches and the panel used to redraw fully —
+                // the dominant per-frame cost of the animated header on a
+                // phone. The captured paint is still correct, it is just no
+                // longer where the panel is: replay it translated by the delta
+                // instead, like `panel_replay` does for a stationary panel.
+                // Only a pure vertical translation with the width unchanged
+                // qualifies (the chase and a horizontal separator drag);
+                // anything else falls through to a real draw. Shapes are
+                // clipped to the panel's new max rect, and the widget hit
+                // boxes travel with the paint, so clicks land where the
+                // content is now.
+                let delta = area.min - panel.geometry.area.min;
+                let width_kept = (area.width() - panel.geometry.area.width()).abs() < 0.5;
+                if width_kept
+                    && delta.x.abs() < 0.5
+                    && delta.y.abs() <= 512.0
+                    && panel.fonts.reusable(&fonts)
+                    && (Arc::ptr_eq(&panel.style, ui.style()) || panel.style == *ui.style())
+                    && self.panel_unchanged(&mut panel.state)
+                {
+                    let _p = rustudio_core::bench::scope("panel_replay_moved");
+                    ctx.replay_ui_snapshot_offset(&panel.paint, delta, area);
+                    ui.expand_to_include_rect(panel.content.translate(delta));
+                    *self.panel_rows(tab) = panel.rows;
+                    *self.panel_slot(tab) = saved;
+                    return;
+                }
             }
             // A UI-only animation (the ribbon height chase above all) moves and
-            // resizes the dock every frame, so the geometry never matches and the
-            // panel has to redraw. Capturing it here would tessellate the whole
-            // panel a *second* time on top of the frame-end tessellation — the
-            // exact overhead that made the animated header drop frames. Draw it
-            // normally for the duration of the animation (one tessellation, like
-            // a plain egui panel) and keep the previous snapshot so a stationary
-            // panel can still replay and the cache refreshes once motion settles.
+            // resizes the dock every frame and/or the panel's content changed,
+            // so the panel has to redraw. Capturing it here would tessellate
+            // the whole panel a *second* time on top of the frame-end
+            // tessellation — the exact overhead that made the animated header
+            // drop frames. Draw it normally for the duration of the animation
+            // (one tessellation, like a plain egui panel) and keep the previous
+            // snapshot so a stationary panel can still replay and the cache
+            // refreshes once motion settles.
             if crate::motion::ui_anim_now(&ctx) {
                 let _a = rustudio_core::bench::scope("panel_anim_draw");
                 draw(self, ui);

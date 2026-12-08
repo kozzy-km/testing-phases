@@ -4489,9 +4489,84 @@ fn warn_if_rect_changes_id(
     }
 }
 
+// rustudio: replay a captured snapshot moved by `delta`, clipped to `clip`.
+// For chrome that moves without changing its content (the ribbon height chase,
+// a horizontal separator drag): the captured paint is still correct, it is
+// just no longer where the panel is. Clones every shape translated by `delta`
+// and every widget rectangle likewise, so a moving panel costs the same as
+// [`Context::replay_ui_snapshot`] instead of a full re-tessellation. Shapes
+// are clipped to `clip` (the panel's new max rect) so content that falls
+// outside the resized panel cannot bleed into whatever is painted beside it.
+impl Context {
+    /// Replay [`UiSnapshot`] shapes and hit-test data translated by `delta`,
+    /// clipped to `clip`. See the note above.
+    pub fn replay_ui_snapshot_offset(&self, snapshot: &UiSnapshot, delta: Vec2, clip: Rect) {
+        self.write(|ctx| {
+            let vp = ctx.viewport();
+            let list = vp.graphics.entry(snapshot.layer);
+            let t = TSTransform::from_translation(delta);
+            for shape in &snapshot.shapes {
+                let mut shape = shape.clone();
+                shape.transform(t);
+                shape.clip_rect = shape.clip_rect.intersect(clip);
+                list.add(shape.clip_rect, shape.shape);
+            }
+            for &w in &snapshot.widgets {
+                let w = w.transform(t);
+                vp.this_pass.widgets.insert(w.layer_id, w, crate::InteractOptions::default());
+                if w.sense.interactive() || w.sense.is_focusable() {
+                    vp.this_pass.used_ids.insert(w.id, w.rect);
+                }
+            }
+        });
+    }
+}
+
 #[cfg(test)]
 mod test {
     use super::Context;
+
+    #[test]
+    fn replay_ui_snapshot_offset_translates_shapes_and_clips() {
+        use super::{ClippedShape, Color32, Id, LayerId, Order, Pos2, Rect, UiSnapshot, Vec2, WidgetRect};
+
+        let layer = LayerId::new(Order::Middle, Id::new("offset_test_layer"));
+        let rect = Rect::from_min_size(Pos2::new(5.0, 8.0), Vec2::new(40.0, 12.0));
+        let shape = ClippedShape {
+            clip_rect: rect,
+            shape: epaint::Shape::rect_filled(rect, 0.0, Color32::WHITE),
+        };
+        let widget = WidgetRect {
+            id: Id::new("offset_test_widget"),
+            parent_id: Id::new("offset_test_parent"),
+            layer_id: layer,
+            rect,
+            interact_rect: rect,
+            sense: crate::Sense::click(),
+            enabled: true,
+        };
+        let snapshot = UiSnapshot {
+            layer,
+            shapes: vec![shape],
+            widgets: vec![widget],
+        };
+
+        let ctx = Context::default();
+        let clip = Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 400.0));
+        let output = ctx.run_ui(Default::default(), |ui| {
+            ui.ctx().replay_ui_snapshot_offset(&snapshot, Vec2::new(3.0, 30.0), clip);
+        });
+
+        // The rectangle moved by the delta, and it was clipped to `clip`.
+        let moved = output.shapes.iter().any(|cs| {
+            matches!(&cs.shape, epaint::Shape::Rect(rs) if rs.rect.min == Pos2::new(8.0, 38.0))
+        });
+        assert!(moved, "the replayed shape should be translated by the delta");
+        assert!(
+            output.shapes.iter().all(|cs| clip.contains_rect(cs.clip_rect)),
+            "the replayed clips stay inside the panel's new bounds"
+        );
+    }
 
     #[test]
     fn test_single_pass() {
@@ -4638,3 +4713,4 @@ mod test {
         }
     }
 }
+

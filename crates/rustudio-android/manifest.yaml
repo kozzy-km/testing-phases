@@ -22,9 +22,6 @@ android:
       - name: android.permission.INTERNET
       # ConnectivityManager for "is the network up" before a 60 MB download.
       - name: android.permission.ACCESS_NETWORK_STATE
-      # 24/7 Discord Rich Presence background keepalive Foreground Service.
-      - name: android.permission.FOREGROUND_SERVICE
-      - name: android.permission.FOREGROUND_SERVICE_DATA_SYNC
       # HapticService:SetMotor / HapticEffect:Play through Vibrator.
       - name: android.permission.VIBRATE
       # ActivityManager.moveTaskToFront: a place opened from a file manager
@@ -162,26 +159,12 @@ android:
                   path_pattern: ".*\\.rbxmx"
                 - scheme: file
                   path_pattern: ".*\\..*\\.rbxmx"
-        # Discord Social SDK OAuth2 PKCE callback activity is NOT declared here.
-        # Its class (com.discord.socialsdk.AuthenticationActivity) only exists in
-        # the DEX when the optional Discord Social SDK is compiled in, and its
-        # `discord-<app id>` scheme would otherwise collide with the original
-        # Rustudio when both are installed side by side (Android could route the
-        # original's OAuth callback to RForge, whose manifest would name a class
-        # that isn't there). The universal-apk CI job therefore injects the
-        # activity, its translucent theme and its scheme ONLY when the SDK is
-        # present, so a default RForge build declares neither and coexists
-        # cleanly with the original.
-        #
         # Note: xbuild (e67b501) uses #[serde(deny_unknown_fields)] on
-        # AndroidManifest, Application, and Activity, so `queries`, `providers`,
-        # and per-activity `theme` are not accepted in manifest.yaml;
-        # .github/workflows/android-apk.yml patches `<queries>`
-        # (CustomTabsService, IDiscordRpcService, com.discord),
+        # AndroidManifest, Application, and Activity, so `queries` and
+        # `providers` are not accepted in manifest.yaml;
+        # .github/workflows/android-apk.yml patches
         # `<provider android:name="com.rustudioreforge.androidapp.RustudioDocumentsProvider">`
-        # (authority `com.rustudioreforge.androidapp.documents`, SAF storage roots),
-        # and `<service android:name="com.rustudioreforge.androidapp.DiscordPresenceService"
-        # android:exported="false" android:foregroundServiceType="dataSync" />`
+        # (authority `com.rustudioreforge.androidapp.documents`, SAF storage roots)
         # into the compiled AndroidManifest.xml during the universal-apk job.
   # api-dump.json ships in the APK's assets/ and is copied to the app's
   # files dir at first start (src/android/assets.rs), where

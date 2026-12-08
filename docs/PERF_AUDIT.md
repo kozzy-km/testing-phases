@@ -936,6 +936,73 @@ todavía pagan un snap. Para saber cuánto queda hay que capturar con el profile
 mientras se cambian de tabs — el scope `ribbon` y `Cat::Ui` ya están instrumentados
 desde E1.
 
+### H6 — el chase todavía pagaba la UI completa cada frame
+
+**Diagnóstico (2026-12):** el rediseño del wizard no tocó este camino (sus
+commits solo tocan `src/welcome.rs`, `src/display.rs`, `ti.rs`, i18n y el
+CHANGELOG). El «lag de siempre» del cambio de tab venía de acá:
+
+1. El chase de altura mueve el dock unos puntos cada frame; egui repinta la
+   ventana entera cuando hay `request_repaint()`. El camino `ui_anim` dejaba
+   descansar a la GPU (textura cacheada) pero **la UI entera se re-dibujaba y
+   re-teselaba igualmente** — Explorer / Properties / Output, los paneles más
+   caros de la ventana. El cache de paneles no podía responder porque la
+   geometría cambia cada frame: la comparación del cache es igualdad exacta.
+2. El origen del jank en el dispositivo era el punto 1, no la reconstrucción
+   del render target: esa ya está debounced (`RESIZE_SETTLE_FRAMES` en CALM,
+   3 frames después del chase) y solo ocurre una vez por cambio de tab entre
+   grillas distintas (H5). Seguía siendo un hitch, no un lag.
+
+**Fix:** los paneles docked cuya pintura y contenido no cambiaron rejuegan su
+snapshot **trasladado por el delta del dock** en vez de redibujar. Se añadió
+`Context::replay_ui_snapshot_offset` en `vendor/egui` (mismas shapes + los
+recuadros de hit-test trasladados por el delta, clipeados al nuevo `max_rect`
+del panel), y `panel_cache` lo usa cuando la geometría difiere solo por una
+traslación vertical pura con el ancho sin cambios (el chase del ribbon y un
+drag horizontal del separador del dock). El fallback sigue siendo el draw
+normal si el ancho cambia, si el panel apunta al puntero, si el contenido
+cambió (`panel_unchanged`), si hay texto en edición o si el panel está en
+trance de entrada — exactamente las mismas condiciones que antes. El Properties
+sigue redibujando durante el chase porque registra el tamaño del viewport como
+parte de su clave de cache (valores como `AbsoluteSize` dependen de él); queda
+como está a propósito.
+
+Properties sigue siendo correcto: al terminar el chase la geometría se
+congela, el snapshot se captura una vez con el tamaño nuevo y el frame
+siguiente vuelve al `panel_replay` normal.
+
+### H7 — el editor se quedaba pintando esperando trabajo de fondo
+
+**Evidencia (Dev Log, Adreno 619 · Vulkan, build release, place de 2306
+instancias):** 308 frames, `vp_render` ×281 (~91 % de los frames renderizan la
+escena 3D completa), cero frames de animación de chrome en la ventana
+(`panel_anim_draw` y `panel_replay_moved` no aparecen), `panel_replay` ×282 +
+`panel_capture` ×9 (toda captura son los frames de calma tras un settle), y el
+gobernador ya al fondo: `tier low`, `res scale pct 87`. Una sesión estática
+debería pintar a ~3 fps (cadencia de 300 ms) más dos probes por segundo; el
+log muestra pintura continua — el dispositivo no paraba de redibujar **full
+rate** aunque no hubiera nada que mostrar.
+
+Los brazos del gate de repaint de `finish_frame` eran tratados igual:
+un brazo que se atasca (assets de la nube que no terminan de bajar, decodes
+de imágenes que nunca llegan, `asset_gen != draws_asset_gen`, light bake
+pendiente, sombras stale) pedía `request_repaint()` inmediato **cada frame,
+para siempre**. En un teléfono eso es el 3D completo al ritmo del display y
+es, con alta probabilidad, el componente constante de por qué *cualquier*
+animación se siente pesada: la animación compite con un bucle ya saturado.
+
+**Fix:** el gate se parte en *interactivos* (pointer down, play, edit audio
+activo, anim editor, drags, screenshot/selftest, spinners visibles — full
+rate, sin cambios) y *en espera* (`waiting_arm`: assets / decoding /
+pending_images / asset_gen / lightgrid / stale_shadows — `request_repaint_after(150 ms)`, ~7 fps). Cada brazo imprime una línea única por app run en la
+consola del Dev Log (`UI finish_frame awake: waiting on …`) para nombrar al
+culpable en el próximo reporte, sin instrumentación pesada en el camino
+normal.
+
+**Nota:** el reporte que motivó H7 no incluía frames de chase (0 paneles
+replaying moved), así que no podía validar H6; hay que reinstalar el APK de
+`arena/b85e6e11-rustudio-reforge` y capturar con las pestañas visibles.
+
 ### Lo que no se hizo, y por qué
 
 - **A5** (batches de GUI por frame) sigue pendiente, pero el punto del audit está

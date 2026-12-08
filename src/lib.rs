@@ -65,6 +65,7 @@ mod ui_profile;
 pub mod top_cluster;
 /// The startup intro. Only Android shows it (see `App::frame`), but the module
 /// builds everywhere so its geometry and hand-over tests run in host CI.
+pub mod boot_art;
 pub mod splash;
 pub mod perf_overlay;
 pub mod browser;
@@ -125,7 +126,6 @@ pub mod group_icons;
 pub mod ui_shots;
 pub mod viewport;
 pub mod viewport_menu;
-pub mod discord_rpc;
 pub mod virtual_mouse;
 
 use std::path::PathBuf;

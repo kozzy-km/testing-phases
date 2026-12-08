@@ -21,9 +21,9 @@ use crate::update::{UpdateStageKind, Updater};
 const UPDATE_CHECK_SOFT_TIMEOUT: Duration = Duration::from_secs(5);
 const API_LOAD_SOFT_TIMEOUT: Duration = Duration::from_secs(4);
 const DONE_SETTLE_DELAY: Duration = Duration::from_millis(180);
-/// How long the finished loading screen keeps drawing, fading out over the
-/// wizard, so the hand-off is a cross-fade rather than a hard cut.
-const LEAVE: f32 = 0.38;
+/// How long the finished loading screen keeps drawing while it lifts off over
+/// the wizard — the hand-off is a rise-and-bloom, not a plain dissolve.
+const LEAVE: f32 = 0.62;
 
 /// How fast the meter chases the real progress. Fast enough to feel live, slow
 /// enough that a burst of packages reads as one smooth sweep instead of a jump.
@@ -117,12 +117,14 @@ impl Bootstrapper {
         self.leave.is_some()
     }
 
-    /// Cross-fade the last loading frame out over the next screen. A no-op unless
-    /// a hand-off is in progress. The shapes are painted on a layer above the
-    /// wizard with a falling opacity, so the loading screen dissolves into it
-    /// rather than cutting. Call once per frame after the next screen has drawn.
+    /// Lift the last loading frame off over the next screen — the download
+    /// screen rises away like a lid while a warm ring blooms out from the
+    /// centre, so the download screen dissolving into the wizard reads as
+    /// "RForge is starting", not a cut or a plain fade. A no-op unless a
+    /// hand-off is in progress. The shapes are painted on a layer above the
+    /// wizard. Call once per frame after the next screen has drawn.
     pub fn show_leave(&mut self, ctx: &egui::Context) {
-        // Take the cross-fade out so the shapes are owned while we paint them;
+        // Take the hand-off out so the shapes are owned while we paint them;
         // put it back if it is still running. This keeps the borrow checker happy
         // (no assignment to `self.leave` while its contents are borrowed).
         let Some((at, shapes)) = self.leave.take() else { return };
@@ -131,14 +133,37 @@ impl Bootstrapper {
         if elapsed >= dur {
             return;
         }
-        let a = 1.0 - crate::motion::progress(elapsed, dur.max(0.001));
+        let t = (elapsed / dur.max(0.001)).clamp(0.0, 1.0);
+        let screen = ctx.viewport_rect();
+        // The screen rises away and eases back: slow start, firm exit.
+        let smooth = t * t * (3.0 - 2.0 * t);
+        let rise = -0.115 * screen.height() * smooth;
+        // Opacity falls late, so the lift reads before the screen departs.
+        let a = (1.0 - t).powf(1.45);
         // Collect first, then paint: `ctx.graphics_mut` takes the context lock,
         // so nothing inside it may call back into the context.
-        let mut paint: Vec<(egui::Rect, egui::epaint::Shape)> = Vec::with_capacity(shapes.len());
+        let mut paint: Vec<(egui::Rect, egui::epaint::Shape)> = Vec::with_capacity(shapes.len() + 2);
         for cs in &shapes {
             let mut shape = cs.shape.clone();
+            shape.translate(egui::vec2(0.0, rise));
             crate::exit_fx::fade_shape(&mut shape, a);
-            paint.push((cs.clip_rect, shape));
+            let clip = cs.clip_rect.translate(egui::vec2(0.0, rise));
+            paint.push((clip, shape));
+        }
+        // The bloom ring: a warm accent stroke that races out from the middle
+        // of the screen and thins as it goes. It sells the reveal that the
+        // wizard underneath is opening, not merely fading in.
+        let pal = crate::studio_ui::theme::current();
+        let ring_t = crate::motion::ease_out(t);
+        let max_r = screen.width().hypot(screen.height()) * 0.58;
+        let ring_a = (1.0 - t) * (1.0 - t) * 0.62;
+        if ring_a > 0.02 {
+            let ring = egui::Shape::Circle(egui::epaint::CircleShape::stroke(
+                screen.center(),
+                (ring_t * max_r).max(1.0),
+                egui::Stroke::new((26.0 * (1.0 - t) + 4.0).max(1.0), crate::motion::fade(pal.accent_hero, ring_a)),
+            ));
+            paint.push((screen, ring));
         }
         let ghost = egui::LayerId::new(egui::Order::Tooltip, egui::Id::new("rforge_boot_leave"));
         ctx.graphics_mut(|g| {
@@ -210,7 +235,7 @@ impl Bootstrapper {
                 // and dust motes drift up through it — the screen reads as a
                 // lit workshop at rest, not a download manager.
                 let painter = ui.painter().clone();
-                paint_background(&painter, screen, &pal, elapsed, anim);
+                crate::boot_art::paint_background(&painter, screen, &pal, elapsed, anim);
 
                 // Responsive hero. Ruppy scales with the viewport so it reads
                 // as a splash on a tablet and still fits a small phone. The
@@ -781,15 +806,6 @@ fn disc(cx: f32, cy: f32, rx: f32, ry: f32) -> Vec<Pos2> {
         .collect()
 }
 
-/// Deterministic hash of a particle index, 0..1.
-fn seeded(i: u32, salt: u32) -> f32 {
-    let mut x = i.wrapping_mul(2654435761).wrapping_add(salt.wrapping_mul(40503));
-    x ^= x >> 16;
-    x = x.wrapping_mul(2246822519);
-    x ^= x >> 13;
-    (x & 0xffffff) as f32 / 0xffffff as f32
-}
-
 /// The blink: 0 eyes open, 1 lids closed. One gentle 360 ms close every ~4.7
 /// seconds; the sin^1.35 profile eases in and out so it reads as a lid, not
 /// a switch.
@@ -804,61 +820,19 @@ fn blink_at(t: f32) -> f32 {
     (x * std::f32::consts::PI).sin().powf(1.35)
 }
 
-/// The workshop at rest: a deep falling gradient, a vignette that closes the
-/// corners, and slow dust motes drifting up through the light.
-fn paint_background(p: &egui::Painter, screen: Rect, pal: &crate::studio_ui::theme::ThemePalette, elapsed: f32, anim: bool) {
-    let canvas = pal.canvas;
-    let floor = crate::motion::mix(canvas, Color32::BLACK, if pal.is_light { 0.04 } else { 0.40 });
-    let crown = crate::motion::mix(canvas, Color32::BLACK, if pal.is_light { 0.02 } else { 0.24 });
-    // Overall vertical falloff.
-    crate::motion::gradient(p, screen, crown, floor, false);
-    // Warmth pooling low, under the hero: the brand's cream key light.
-    let warm = crate::motion::mix(canvas, pal.accent_hero, if pal.is_light { 0.05 } else { 0.16 });
-    let glow_rect = Rect::from_min_size(
-        Pos2::new(screen.min.x, screen.min.y + screen.height() * 0.30),
-        Vec2::new(screen.width(), screen.height() * 0.70),
-    );
-    crate::motion::gradient(p, glow_rect, Color32::TRANSPARENT, warm, false);
-    // Vignette: dark corners, soft edges, painted as four alpha strips.
-    let edge = if pal.is_light { 40 } else { 96 };
-    let top = Rect::from_min_size(screen.min, Vec2::new(screen.width(), screen.height() * 0.16));
-    crate::motion::gradient(p, top, Color32::from_black_alpha(edge), Color32::TRANSPARENT, false);
-    let bottom = Rect::from_min_size(
-        Pos2::new(screen.min.x, screen.max.y - screen.height() * 0.18),
-        Vec2::new(screen.width(), screen.height() * 0.18),
-    );
-    crate::motion::gradient(p, bottom, Color32::TRANSPARENT, Color32::from_black_alpha(edge), false);
-    if !anim {
-        return;
-    }
-    // Dust motes: 22 slow specks rising through the glow.
-    for i in 0..22u32 {
-        let fx = seeded(i, 11);
-        let fy = seeded(i, 23);
-        let speed = 0.010 + seeded(i, 37) * 0.012;
-        let cycle = (fy + elapsed * speed).fract();
-        let y = screen.max.y - cycle * screen.height();
-        let sway = (elapsed * 0.5 + i as f32 * 1.7).sin() * 18.0;
-        let x = screen.min.x + fx * screen.width() + sway;
-        let size = 0.8 + seeded(i, 51) * 1.9;
-        let alpha = (cycle * std::f32::consts::PI).sin() * (0.05 + seeded(i, 67) * 0.07);
-        p.circle_filled(Pos2::new(x, y), size, Color32::from_rgba_unmultiplied(255, 244, 226, (alpha * 255.0) as u8));
-    }
-}
-
 /// Warm 4-point stars rising and fading around the hero: two crossed convex
 /// diamonds each, deterministic from the seed so they never pop.
 fn paint_sparkles(p: &egui::Painter, center: Pos2, mark_h: f32, elapsed: f32, alpha_mul: f32) {
     const STAR: egui::Color32 = Color32::from_rgb(255, 238, 205);
     for i in 0..12u32 {
-        let fx = seeded(i, 101);
-        let fy = seeded(i, 113);
-        let speed = 0.14 + seeded(i, 127) * 0.16;
+        let fx = crate::boot_art::seeded(i, 101);
+        let fy = crate::boot_art::seeded(i, 113);
+        let speed = 0.14 + crate::boot_art::seeded(i, 127) * 0.16;
         let cycle = (fy + elapsed * speed).fract();
         let y = center.y + (0.5 - cycle) * mark_h * 1.6;
         let sway = (elapsed * 0.8 + i as f32 * 2.3).sin() * mark_h * 0.07;
         let x = center.x + (fx - 0.5) * mark_h * 2.3 + sway;
-        let size = mark_h * (0.018 + seeded(i, 149) * 0.030) * (0.7 + 0.6 * (cycle * std::f32::consts::PI).sin());
+        let size = mark_h * (0.018 + crate::boot_art::seeded(i, 149) * 0.030) * (0.7 + 0.6 * (cycle * std::f32::consts::PI).sin());
         let alpha = (cycle * std::f32::consts::PI).sin().powf(1.4) * 0.62 * alpha_mul;
         if alpha <= 0.02 || size <= 0.5 {
             continue;
