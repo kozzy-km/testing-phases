@@ -16,6 +16,15 @@ const LEVELS: usize = 21;
 const MAX_LEVEL: u8 = LEVELS as u8;
 const START_LEVEL: u8 = 5;
 const HISTORY: usize = 32;
+/// Entering a heavy scene (Play on Flat Terrain, a fresh place) is when the
+/// governor used to be slowest: the window still held the *previous* scene's
+/// cheap frames and 32 of them had to flush before any verdict — two seconds
+/// of slideshow at 10 fps. For a short window after the change the governors
+/// judge on eight fresh samples (the same count `wants_gpu` uses to arm the
+/// GPU span) with a quarter of the over-target wait.
+const PRIME_HISTORY: usize = 8;
+const PRIME_OVER_FRAMES: u16 = 4;
+const PRIME_FRAMES: u16 = 90;
 // The Windows stepped profile is 34 ms through level 13, then
 // ramps to the 19 ms endpoint at level 16.
 const TARGET_MS: [f32; LEVELS] = [
@@ -330,6 +339,9 @@ pub struct Automatic {
     up_delay: u16,
     down_delay: u16,
     over_budget: u8,
+    /// Fresh-scene window: frames left judging on `PRIME_HISTORY` samples
+    /// instead of `HISTORY` (see `prime_for_scene`).
+    primed: u16,
     /// Every observe() call whose sustained average missed the frame target:
     /// "this Play session ran over budget at least once" evidence for the
     /// Play-exit restore, and a cheap monotonic counter the editor can read
@@ -372,6 +384,7 @@ impl Automatic {
             up_delay: 100,
             down_delay: 100,
             over_budget: 0,
+            primed: 0,
             over_target_total: 0,
             backoff: 1,
             last_up: false,
@@ -402,6 +415,28 @@ impl Automatic {
         self.gpu_times = History::default();
         self.cpu_times = History::default();
         self.over_budget = 0;
+    }
+
+    /// A scene change fired (entering Play, loading a new place): the window
+    /// was full of the old scene's cheap frames and 32 of them had to flush
+    /// before a level could fall — on Flat Terrain that was seconds below the
+    /// frame rate the device affords. Drop the evidence, keep the level (and
+    /// the upshift gates) exactly as they are, and judge the fresh scene on
+    /// `PRIME_HISTORY` samples for a short window. Climbing is unaffected
+    /// (up_delay stays put); the down-side gates that belong to the old
+    /// scene — the settle delay and the step gap — are cleared with the
+    /// evidence, because they describe a scene that is no longer on screen.
+    pub fn prime_for_scene(&mut self) {
+        self.hold_for = 0;
+        self.times = History::default();
+        self.averages = History::default();
+        self.render_times = History::default();
+        self.gpu_times = History::default();
+        self.cpu_times = History::default();
+        self.over_budget = 0;
+        self.down_delay = 0;
+        self.step_gap = 0;
+        self.primed = PRIME_FRAMES;
     }
 
     /// The scene's CPU cost for this frame: the evidence used when the GPU was
@@ -553,6 +588,13 @@ impl Automatic {
             self.over_budget = 0;
             return;
         }
+        // Fresh-scene window: after `prime_for_scene` this scene is judged
+        // on what it proves on its own, not on the stale mean it is diluted
+        // into. Decremented once per judged frame.
+        let priming = self.primed > 0;
+        if self.primed > 0 {
+            self.primed -= 1;
+        }
         self.times.push(ms);
         // Upper bound for the upshift question; the downshift gate below reads
         // only real evidence.
@@ -590,7 +632,8 @@ impl Automatic {
         }
         // Split so the Dev Log can name the one that blocked, instead of leaving
         // "why is it stuck at level 1?" to inference.
-        if self.times.count < HISTORY {
+        let detail_window = if priming { PRIME_HISTORY } else { HISTORY };
+        if self.times.count < detail_window {
             note_gate("count: q gate history");
             return;
         }
@@ -867,6 +910,8 @@ pub struct AdaptiveScale {
     up_soft: u16,
     /// H2: how many climbs were solved rather than crawled at 4 %.
     up_solves: u32,
+    /// Frames left in the fresh-scene window (see `prime_for_scene`).
+    primed: u16,
 }
 
 impl Default for AdaptiveScale {
@@ -907,6 +952,7 @@ impl AdaptiveScale {
             solves: 0,
             up_soft: 0,
             up_solves: 0,
+            primed: 0,
         }
     }
 
@@ -1010,6 +1056,24 @@ impl AdaptiveScale {
         }
     }
 
+    /// A scene change fired (entering Play, loading a new place): drop the
+    /// evidence gathered under the old scene and judge for a short window on
+    /// `PRIME_HISTORY` fresh samples with `PRIME_OVER_FRAMES` over-target
+    /// frames before each cut. The pixel budget this device learned is kept —
+    /// a viewport that grew back re-applies it on the next frame (as before),
+    /// and the measured loop re-learns whatever changed with the scene.
+    pub fn prime_for_scene(&mut self) {
+        self.times = History::default();
+        self.gpu_times = History::default();
+        self.cpu_times = History::default();
+        self.cost = History::default();
+        self.over = 0;
+        self.under = 0;
+        self.up_soft = 0;
+        self.stalled_for = 0;
+        self.primed = PRIME_FRAMES;
+    }
+
     /// Feed one rendered frame.
     ///
     /// - `frame_ms`: interval between consecutive rendered frames.
@@ -1059,6 +1123,13 @@ impl AdaptiveScale {
         if !representative {
             self.reset_window();
             return;
+        }
+        // Fresh-scene window: the frames right after a scene change are judged
+        // on what they prove about *this* scene, not on the stale mean they
+        // are diluted into. Decremented once per representative frame.
+        let priming = self.primed > 0;
+        if self.primed > 0 {
+            self.primed -= 1;
         }
         // A different target size (panels minimized, window resized, or our own
         // last step took effect) describes a different pixel count. I5: instead
@@ -1127,7 +1198,8 @@ impl AdaptiveScale {
         if self.cpu_ms.is_finite() && self.cpu_ms > 0.0 {
             self.cpu_times.push(self.cpu_ms);
         }
-        if self.times.count < HISTORY {
+        let window = if priming { PRIME_HISTORY } else { HISTORY };
+        if self.times.count < window {
             return;
         }
         // I5's scene-cost term: rare by construction (a sustained 1.5x drift).
@@ -1155,7 +1227,7 @@ impl AdaptiveScale {
             self.over = self.over.saturating_add(1);
             let before = self.factor;
             if render_bound
-                && self.over >= RES_OVER_FRAMES
+                && self.over >= if priming { PRIME_OVER_FRAMES } else { RES_OVER_FRAMES }
                 && self.factor > self.floor
                 && self.px >= RES_MIN_PX
             {
@@ -2097,6 +2169,44 @@ mod tests {
         // One step is a 9 %-ish linear reduction, which the linear fit of the
         // two measurements puts right at the 60 fps point.
         assert!(g.factor() > 0.85, "one step should be mild, got {}", g.factor());
+    }
+
+    /// Entering a heavy scene (Play on Flat Terrain, 1.1M tris) used to sit
+    /// behind 32 samples of the edit viewport's cheap frames: two seconds of
+    /// slideshow while the mean caught up. After `prime_for_scene` the
+    /// governor judges on eight fresh samples and a quarter of the over-
+    /// target wait — the first cut lands in ~8 frames, not ~32.
+    #[test]
+    fn priming_for_a_scene_change_cuts_the_reaction_time() {
+        let mut cold = AdaptiveScale::new(true);
+        let cold_frames = frames_until_change(&mut cold, 25.0, 22.0, PX_LARGE, 400);
+        assert!(cold_frames.is_some_and(|f| f >= HISTORY), "unprimed reaction took {cold_frames:?}");
+
+        let mut warm = AdaptiveScale::new(true);
+        warm.prime_for_scene();
+        let warm_frames = frames_until_change(&mut warm, 25.0, 22.0, PX_LARGE, 400);
+        assert!(warm_frames.is_some_and(|f| f <= PRIME_HISTORY + PRIME_OVER_FRAMES),
+            "primed reaction took {warm_frames:?}");
+    }
+
+    /// The detail twin: a fresh governor carries a 100-frame down_delay and a
+    /// 32-frame window, so entering Play on a heavy scene was punished long
+    /// before the first level could fall. Priming clears both; the upshift
+    /// gates are untouched.
+    #[test]
+    fn priming_the_detail_governor_shortens_the_history_gate() {
+        let mut primed = Automatic::with_target(FrameTarget::Smooth60);
+        primed.prime_for_scene();
+        for _ in 0..PRIME_HISTORY {
+            primed.observe_gated(25.0, Some(22.0), true);
+        }
+        assert_eq!(primed.level, START_LEVEL - 1, "the primed scene steps down on fresh evidence");
+
+        let mut cold = Automatic::with_target(FrameTarget::Smooth60);
+        for _ in 0..PRIME_HISTORY {
+            cold.observe_gated(25.0, Some(22.0), true);
+        }
+        assert_eq!(cold.level, START_LEVEL, "the cold governor is stuck behind its window");
     }
 
     #[test]

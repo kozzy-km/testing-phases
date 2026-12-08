@@ -349,12 +349,18 @@ fn mirror_to_dev_log(level: Level, text: &str, area: rustudio_core::dev_log::Are
 impl Game {
     /// Snapshot the detail governor before Play takes over the viewport, so a
     /// climb earned under Play's view can be handed back at exit. Both Play
-    /// entry paths (threaded worker and in-process) funnel through here.
+    /// entry paths (threaded worker and in-process) funnel through here. The
+    /// two governors also drop the evidence gathered under the edit view and
+    /// re-judge the Play scene on a short window: a heavy scene used to sit
+    /// behind 32 samples of the light one and reach single-digit frame rates
+    /// before the first adjustment landed.
     pub(crate) fn snapshot_play_quality(&mut self) {
         self.play_quality_snapshot = Some(PlayQualitySnapshot {
             level: self.automatic_quality.level(),
             over_target: self.automatic_quality.over_target_total(),
         });
+        self.automatic_quality.prime_for_scene();
+        self.adaptive_scale.prime_for_scene();
     }
 
     /// Hand back the pre-Play detail level when the session ran over budget.
