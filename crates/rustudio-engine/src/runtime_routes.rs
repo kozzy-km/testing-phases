@@ -379,7 +379,15 @@ pub(super) fn route(class: rbx_dom_weak::Ustr, key: &str, atom: i32) -> Route {
         }) {
             return r;
         }
-        let r = match BY_ATOM.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner()).get(&(cid, atom)).copied() {
+        // Scope the lock to the lookup itself: the scrutinee of a `match`
+        // keeps its temporaries alive for the whole match expression, so a
+        // lock taken here would still be held across `compute()` and would
+        // deadlock the re-lock below on the same thread.
+        let cached = {
+            let guard = BY_ATOM.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner());
+            guard.get(&(cid, atom)).copied()
+        };
+        let r = match cached {
             Some(r) => r,
             None => {
                 let r = compute(class, key);
