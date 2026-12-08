@@ -10,7 +10,7 @@
 <p align="center">
   <a href="https://github.com/kozzy-km/testing-phases/releases"><img src="https://img.shields.io/badge/download-APK-00A2FF" alt="Download the APK"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0--or--later-blue" alt="License: GPL-3.0-or-later"></a>
-  <a href="https://discord.gg/8EX6cpgsRx"><img src="https://img.shields.io/badge/Discord-community-5865F2?logo=discord&logoColor=white" alt="Join the Discord"></a>
+  <a href="https://discord.gg/uvdFtBcQ2b"><img src="https://img.shields.io/badge/Discord-community-5865F2?logo=discord&logoColor=white" alt="Join the Discord"></a>
 </p>
 
 RForge is Roblox Studio for Android, written in Rust. You open a place, edit it,
