@@ -574,7 +574,13 @@ jobs:
           # motion, so its hosted panel is not re-tessellated every frame.
           cargo test --locked --lib mobile_windows::tests::chrome_springs 2>&1 | tee /tmp/mobile-windows-motion.log
           cargo test --locked --lib mobile_windows::tests::a_moving_floating_pass 2>&1 | tee -a /tmp/mobile-windows-motion.log
-          cargo test --locked --lib panel_fx:: 2>&1 | tee /tmp/panel-fx.log
+          # Diagnostic: force one test thread for this filter. Does not weaken
+          # any assertion — it only serializes. In run a7a38b0 (push and PR) all
+          # of the first wave (the three alphabetically-first tests, which are
+          # the ones that ran: test-threads=3) wedged with zero completed tests
+          # and no panic / DEBUG PANIC lines. This distinguishes a wedge that
+          # needs concurrent threads from a single-thread one.
+          cargo test --locked --lib panel_fx:: -- --test-threads=1 2>&1 | tee /tmp/panel-fx.log
           # A floating panel is open, not closed: the set panel_fx diffs against
           # must count the in-app windows too, or every frame stacks another
           # fading ghost and the body never finishes its entrance.
