@@ -82,23 +82,8 @@ fn state() -> &'static std::sync::Mutex<State> {
 }
 
 fn state_lock() -> std::sync::MutexGuard<'static, State> {
-    #[cfg(test)]
-    pfx_mark("state_lock: waiting");
     let g = state().lock().unwrap_or_else(|e| e.into_inner());
-    #[cfg(test)]
-    pfx_mark("state_lock: acquired");
     g
-}
-
-/// TEMPORARY diagnostic for the CI wedge: live, ordered trace of the phases
-/// (only compiled into test builds). Prints the enclosing thread and a global
-/// sequence number so the log tail shows the exact call that never returns.
-#[cfg(test)]
-fn pfx_mark(msg: &str) {
-    use std::sync::atomic::{AtomicU64, Ordering};
-    static N: AtomicU64 = AtomicU64::new(0);
-    let n = N.fetch_add(1, Ordering::Relaxed);
-    std::eprintln!("[pfx {n} {:?}] {msg}", std::thread::current().id());
 }
 
 /// The entrance progress for a panel, registering it as present this frame.
@@ -107,8 +92,6 @@ fn pfx_mark(msg: &str) {
 /// its `Ui` opacity by [`opacity`] with the result; `src/panel_cache.rs` uses
 /// [`entering`] to avoid replaying a full-opacity snapshot over the ramp.
 pub fn enter(ui: &Ui, key: &'static str) -> f32 {
-    #[cfg(test)]
-    pfx_mark("enter: in");
     let place = Place { rect: ui.max_rect(), layer: ui.layer_id() };
     if !crate::motion::enabled() {
         let mut s = state_lock();
@@ -124,8 +107,6 @@ pub fn enter(ui: &Ui, key: &'static str) -> f32 {
         let at = *s.entered.entry(key).or_insert(now);
         crate::motion::progress(at.elapsed().as_secs_f32(), IN)
     };
-    #[cfg(test)]
-    pfx_mark("enter: state done, before repaint");
     if t < 1.0 {
         // Time-driven, so it has to ask for its own frames (see docs/MOTION.md).
         ui.ctx().request_repaint();
@@ -133,8 +114,6 @@ pub fn enter(ui: &Ui, key: &'static str) -> f32 {
         // reuse its cached scene texture instead of re-rendering every frame.
         crate::motion::mark_ui_anim(ui.ctx());
     }
-    #[cfg(test)]
-    pfx_mark("enter: done");
     t
 }
 
@@ -205,8 +184,6 @@ pub fn tick(
         }
         out
     };
-    #[cfg(test)]
-    pfx_mark("tick: gone diff done");
     for (key, mut place) in gone {
         // Trust the snapshot's layer: that is where the panel drew.
         let shapes = snapshot(key).map(|(layer, shapes)| {
@@ -215,11 +192,7 @@ pub fn tick(
         });
         state_lock().ghosts.push(Ghost { shapes, place, at });
     }
-    #[cfg(test)]
-    pfx_mark("tick: before theme pal");
     let pal = crate::studio_ui::theme::current();
-    #[cfg(test)]
-    pfx_mark("tick: theme pal read");
     // Collect the faded shapes under the state lock, but emit them after it
     // drops: `ctx.graphics_mut` takes the context lock, and waiting for it
     // while holding the state lock can wedge every other user of the process
@@ -337,9 +310,11 @@ mod tests {
         })
         .drop_without_applying_deltas();
         tick(&c, &live(&[]), |_| None);
-        let s = state_lock();
-        assert!(s.entered.is_empty());
-        assert!(s.ghosts.is_empty());
+        {
+            let s = state_lock();
+            assert!(s.entered.is_empty());
+            assert!(s.ghosts.is_empty());
+        }
         reset();
     }
 
@@ -376,9 +351,11 @@ mod tests {
         state_lock().ghosts[0].at =
             Instant::now() - std::time::Duration::from_secs_f32(OUT + 0.05);
         tick(&c, &live(&[]), |_| None);
-        let s = state_lock();
-        assert!(s.ghosts.is_empty());
-        assert!(s.places.is_empty());
+        {
+            let s = state_lock();
+            assert!(s.ghosts.is_empty());
+            assert!(s.places.is_empty());
+        }
         reset();
     }
 
@@ -402,9 +379,11 @@ mod tests {
             assert_eq!(key, "explorer");
             Some((layer, vec![shape.clone()]))
         });
-        let s = state_lock();
-        assert_eq!(s.ghosts.len(), 1);
-        assert!(s.ghosts[0].shapes.is_some(), "the panel's own paint must be used");
+        {
+            let s = state_lock();
+            assert_eq!(s.ghosts.len(), 1);
+            assert!(s.ghosts[0].shapes.is_some(), "the panel's own paint must be used");
+        }
         reset();
     }
 
@@ -475,12 +454,14 @@ mod tests {
                 g.at = Instant::now();
             }
         }
-        let s = state_lock();
-        assert_eq!(
-            s.ghosts.len(),
-            frames - 1,
-            "the first frame has no previous paint to fade"
-        );
+        {
+            let s = state_lock();
+            assert_eq!(
+                s.ghosts.len(),
+                frames - 1,
+                "the first frame has no previous paint to fade"
+            );
+        }
         reset();
     }
 }

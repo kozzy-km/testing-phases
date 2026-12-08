@@ -702,23 +702,8 @@ fn state() -> &'static RwLock<ThemeState> {
 
 /// Returns the active `ThemePalette` (zero heap allocations).
 pub fn current() -> ThemePalette {
-    #[cfg(test)]
-    theme_trace("theme::current: waiting for read");
     let pal = state().read().unwrap().palette;
-    #[cfg(test)]
-    theme_trace("theme::current: read acquired");
     pal
-}
-
-/// TEMPORARY diagnostic for the CI wedge: ordered trace of the theme lock.
-/// Only compiled into test builds; prints the thread and a global sequence
-/// number so the log tail shows exactly which call never returns.
-#[cfg(test)]
-fn theme_trace(msg: &str) {
-    use std::sync::atomic::{AtomicU64, Ordering};
-    static N: AtomicU64 = AtomicU64::new(0);
-    let n = N.fetch_add(1, Ordering::Relaxed);
-    std::eprintln!("[pfx-theme {n} {:?}] {msg}", std::thread::current().id());
 }
 
 /// Returns true if the active theme uses light polarity.
