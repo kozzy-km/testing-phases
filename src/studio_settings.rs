@@ -796,6 +796,14 @@ pub struct Dialog {
     preset_at: Option<Instant>,
     /// Which preset the toast names.
     preset_applied: Option<rustudio_core::rustudio_settings::QualityPreset>,
+    /// The preset the compatibility check flagged and the user has not
+    /// confirmed yet, with the reason (the warning modal is up).
+    preset_warn: Option<(rustudio_core::rustudio_settings::QualityPreset, PresetWarn)>,
+    /// The "restart your device session to apply graphics changes" modal is up.
+    restart_prompt: Option<rustudio_core::rustudio_settings::QualityPreset>,
+    /// The user confirmed "Restart now"; the app polls this after drawing the
+    /// window and issues its restart action.
+    restart_requested: bool,
     /// Enter animation clock, reset when the screen opens.
     opened_at: Instant,
     /// Per-page fade clock, reset when the section changes.
@@ -825,6 +833,9 @@ impl Default for Dialog {
             lang_open: false,
             preset_at: None,
             preset_applied: None,
+            preset_warn: None,
+            restart_prompt: None,
+            restart_requested: false,
             opened_at: Instant::now(),
             page_at: Instant::now(),
             was_live: false,
@@ -1054,6 +1065,44 @@ const PRESET_CARDS: &[PresetCard] = &[
     PresetCard { preset: rustudio_core::rustudio_settings::QualityPreset::Low, icon: "leaf", name_key: "Low", desc_key: "Smooth on modest phones, lighter textures", recommended: false },
     PresetCard { preset: rustudio_core::rustudio_settings::QualityPreset::UltraLow, icon: "rocket", name_key: "Ultra Low", desc_key: "Maximum FPS — textures, shadows and effects drop hard", recommended: false },
 ];
+
+/// Why the compatibility check flagged a preset. `WeakGpu`: the device was
+/// classified as limited at startup (driver-reported class — software
+/// adapter, OpenGL ES, PowerVR, pre-Skylake Intel, downlevel limits).
+/// `AtLimit`: the live frame-time telemetry the governor already collects
+/// says the device is holding reduced 3D resolution or a lowered automatic
+/// level to keep frame rate.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PresetWarn {
+    WeakGpu,
+    AtLimit,
+}
+
+/// The compatibility reading for `p`: `None` when the device should be fine,
+/// otherwise the reason to show. Reads only atomics the app maintains every
+/// frame anyway (`bench::governor_gauges`) plus the weak-GPU flag set once at
+/// startup — two cheap loads, once per tap, never per frame. Intelligent and
+/// the low presets never warn (they take load off, or adapt).
+fn preset_compat_warning(p: rustudio_core::rustudio_settings::QualityPreset) -> Option<PresetWarn> {
+    use rustudio_core::rustudio_settings::QualityPreset;
+    // The 21-level the preset would pin (game_view's quality_profile mapping).
+    let fixed = match p {
+        QualityPreset::Intelligent | QualityPreset::UltraLow | QualityPreset::Low => return None,
+        QualityPreset::Medium => 10,
+        QualityPreset::High => 21,
+    };
+    if rustudio_core::rustudio_settings::weak_gpu() {
+        return Some(PresetWarn::WeakGpu);
+    }
+    if let Some((level, res)) = rustudio_core::bench::governor_gauges() {
+        // level 0 = the governor is not driving (fixed pin); judge by scale.
+        let under_level = level > 0 && level < fixed;
+        if under_level || res < 100 {
+            return Some(PresetWarn::AtLimit);
+        }
+    }
+    None
+}
 
 const SENSITIVITIES: &[(&str, &str)] = &[
     ("0.5x", "0.5x"),
@@ -1596,6 +1645,14 @@ impl Dialog {
         if self.confirm_reset {
             self.reset_confirm(ui.ctx());
         }
+        let warn_shown = self.preset_warn.is_some();
+        if warn_shown {
+            self.preset_warn_modal(ui.ctx());
+        } else if self.restart_prompt.is_some() {
+            // Defer the restart prompt one frame past the compatibility
+            // warning so the two never stack on screen.
+            self.restart_prompt_modal(ui.ctx());
+        }
         close
     }
 
@@ -1606,6 +1663,26 @@ impl Dialog {
             self.page_at = Instant::now();
             self.editing = None;
         }
+    }
+
+    /// Applies `p`: pins its knobs (persisted immediately by the settings
+    /// store), plays the toast, and — when the preset actually changed —
+    /// raises the restart-required prompt. Click eligibility (compat check)
+    /// is the caller's job.
+    fn apply_preset(&mut self, p: rustudio_core::rustudio_settings::QualityPreset) {
+        let changed = rustudio_core::rustudio_settings::active_quality_preset() != Some(p);
+        rustudio_core::rustudio_settings::apply_quality_preset(p);
+        self.preset_applied = Some(p);
+        self.preset_at = Some(Instant::now());
+        if changed {
+            self.restart_prompt = Some(p);
+        }
+    }
+
+    /// The app polls this after drawing the window; `true` once, when the
+    /// user pressed "Restart now" in the graphics-changes prompt.
+    pub(crate) fn take_restart_request(&mut self) -> bool {
+        std::mem::take(&mut self.restart_requested)
     }
 
     /// Whether `page` is one of the expert (DEFS / rustudio sub-) pages.
@@ -1659,9 +1736,10 @@ impl Dialog {
                 for def in PRESET_CARDS {
                     let selected = active == Some(def.preset);
                     if !locked && preset_card(ui, def, selected, w) {
-                        rs::apply_quality_preset(def.preset);
-                        self.preset_applied = Some(def.preset);
-                        self.preset_at = Some(Instant::now());
+                        match preset_compat_warning(def.preset) {
+                            Some(warn) => self.preset_warn = Some((def.preset, warn)),
+                            None => self.apply_preset(def.preset),
+                        }
                         ui.ctx().request_repaint();
                     } else if locked {
                         // Draw the card dimmed; its click goes nowhere.
@@ -2128,12 +2206,10 @@ impl Dialog {
         rustudio_engine::ti::paint(&p, Rect::from_center_size(Pos2::new(bb.min.x + 15.0, bb.center().y), Vec2::splat(14.0)), "sparkles", ACCENT_HI);
         p.text(Pos2::new(bb.min.x + 26.0, bb.center().y), egui::Align2::LEFT_CENTER, bb_text, bb_font, ACCENT_HI);
         if bb_resp.clicked() {
-            rustudio_core::rustudio_settings::apply_quality_preset(rustudio_core::rustudio_settings::QualityPreset::Intelligent);
             // Back to the managed preset: advanced mode goes off with it, so
             // the Graphics page unlocks — one responsibility, one switch.
             rustudio_core::rustudio_settings::set_advanced_settings_enabled(false);
-            self.preset_applied = Some(rustudio_core::rustudio_settings::QualityPreset::Intelligent);
-            self.preset_at = Some(Instant::now());
+            self.apply_preset(rustudio_core::rustudio_settings::QualityPreset::Intelligent);
             self.set_section(SECTION_GRAPHICS);
         }
         ui.add_space(8.0);
@@ -2294,6 +2370,135 @@ impl Dialog {
             self.confirm_reset = false;
         } else if cancel {
             self.confirm_reset = false;
+        }
+    }
+
+    /// The compatibility modal: the device (by driver class, or by live
+    /// frame-time telemetry) is not expected to hold this preset. The user
+    /// can still apply it — RForge warns, it does not forbid.
+    fn preset_warn_modal(&mut self, ctx: &egui::Context) {
+        use rustudio_core::i18n::t;
+        let Some((preset, warn)) = self.preset_warn else { return };
+        let mut cancel = false;
+        let mut apply = false;
+        crate::ui_bounds::modal(ctx, egui::Id::new("studio_settings_preset_warn")).show(ctx, |ui| {
+            ui.set_width((crate::ui_bounds::window_rect(ctx).width() - 72.0).min(400.0));
+            ui.vertical(|ui| {
+                // Wrapped (not a plain horizontal): the title must break onto
+                // the next line on narrow phones, never clip.
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing.x = 12.0;
+                    let (ic, _) = ui.allocate_exact_size(Vec2::splat(40.0), Sense::hover());
+                    ui.painter().circle_filled(ic.center(), 20.0, Color32::from_rgba_unmultiplied(0xd9, 0x8a, 0x5a, 0x24));
+                    rustudio_engine::ti::paint(ui.painter(), ic.shrink(8.0), "alert-triangle", WARN);
+                    ui.add_space(2.0);
+                    ui.label(
+                        egui::RichText::new(t("This preset may be too heavy for this device"))
+                            .font(crate::display::extrabold(15.0))
+                            .color(TEXT),
+                    );
+                });
+                ui.add_space(8.0);
+                let body = match warn {
+                    PresetWarn::WeakGpu => t("Your GPU was detected as limited (software rendering, OpenGL ES, PowerVR, older Intel, or downlevel limits). This preset pins a fixed, demanding quality level and may not hold a smooth frame rate. Intelligent adapts itself, and Ultra Low and Low are built for this hardware."),
+                    PresetWarn::AtLimit => t("Your device is at its frame-rate limit right now (reduced 3D resolution or a lowered automatic level). This preset pins higher fixed settings at full render resolution and may not hold a smooth frame rate."),
+                };
+                ui.label(egui::RichText::new(body).font(crate::display::medium(11.5)).color(MUTED));
+                // The preset this is about, as a chip.
+                if let Some(def) = PRESET_CARDS.iter().find(|d| d.preset == preset) {
+                    ui.add_space(10.0);
+                    let name = t(def.name_key).into_owned();
+                    let font = crate::display::bold(11.0);
+                    let tw = ui.fonts_mut(|f| f.layout_no_wrap(name.clone(), font.clone(), ACCENT_HI).size().x);
+                    let cw = tw + 48.0;
+                    let (r, _) = ui.allocate_exact_size(Vec2::new(cw, 26.0), Sense::hover());
+                    let p = ui.painter().clone();
+                    p.rect_filled(r, egui::CornerRadius::same(13), Color32::from_rgba_unmultiplied(0xb9, 0xb5, 0xec, 0x1c));
+                    rustudio_engine::ti::paint(&p, Rect::from_center_size(Pos2::new(r.min.x + 14.0, r.center().y), Vec2::splat(13.0)), def.icon, ACCENT_HI);
+                    p.text(Pos2::new(r.min.x + 25.0, r.center().y), egui::Align2::LEFT_CENTER, name, font, ACCENT_HI);
+                }
+                ui.add_space(14.0);
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 10.0;
+                    if ghost_button_warn(ui, &t("Cancel"), 110.0) {
+                        cancel = true;
+                    }
+                    let w = ui.available_width().max(140.0);
+                    if warn_accent_button(ui, &t("Apply anyway"), w) {
+                        apply = true;
+                    }
+                });
+            });
+        });
+        if apply {
+            self.apply_preset(preset);
+            self.preset_warn = None;
+        } else if cancel {
+            self.preset_warn = None;
+        }
+    }
+
+    /// The graphics-changes prompt: the preset is already saved to disk; a
+    /// restart applies it everywhere. "Later" just closes — the settings
+    /// store flushed on apply, so the choice persists either way.
+    fn restart_prompt_modal(&mut self, ctx: &egui::Context) {
+        use rustudio_core::i18n::t;
+        let Some(preset) = self.restart_prompt else { return };
+        let mut later = false;
+        let mut restart = false;
+        crate::ui_bounds::modal(ctx, egui::Id::new("studio_settings_preset_restart")).show(ctx, |ui| {
+            ui.set_width((crate::ui_bounds::window_rect(ctx).width() - 72.0).min(400.0));
+            ui.vertical(|ui| {
+                // Wrapped (not a plain horizontal): the title must break onto
+                // the next line on narrow phones, never clip.
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing.x = 12.0;
+                    let (ic, _) = ui.allocate_exact_size(Vec2::splat(40.0), Sense::hover());
+                    ui.painter().circle_filled(ic.center(), 20.0, Color32::from_rgba_unmultiplied(0xb9, 0xb5, 0xec, 0x1c));
+                    rustudio_engine::ti::paint(ui.painter(), ic.shrink(9.0), "reload", ACCENT_HI);
+                    ui.add_space(2.0);
+                    ui.label(
+                        egui::RichText::new(t("Restart required"))
+                            .font(crate::display::extrabold(16.0))
+                            .color(TEXT),
+                    );
+                });
+                ui.add_space(8.0);
+                ui.label(
+                    egui::RichText::new(t("Graphics settings were saved. Restart RForge to fully apply them."))
+                        .font(crate::display::medium(11.5))
+                        .color(MUTED),
+                );
+                if let Some(def) = PRESET_CARDS.iter().find(|d| d.preset == preset) {
+                    ui.add_space(10.0);
+                    let name = t(def.name_key).into_owned();
+                    let font = crate::display::bold(11.0);
+                    let tw = ui.fonts_mut(|f| f.layout_no_wrap(name.clone(), font.clone(), ACCENT_HI).size().x);
+                    let cw = tw + 48.0;
+                    let (r, _) = ui.allocate_exact_size(Vec2::new(cw, 26.0), Sense::hover());
+                    let p = ui.painter().clone();
+                    p.rect_filled(r, egui::CornerRadius::same(13), Color32::from_rgba_unmultiplied(0xb9, 0xb5, 0xec, 0x1c));
+                    rustudio_engine::ti::paint(&p, Rect::from_center_size(Pos2::new(r.min.x + 14.0, r.center().y), Vec2::splat(13.0)), def.icon, ACCENT_HI);
+                    p.text(Pos2::new(r.min.x + 25.0, r.center().y), egui::Align2::LEFT_CENTER, name, font, ACCENT_HI);
+                }
+                ui.add_space(14.0);
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 10.0;
+                    if ghost_button_warn(ui, &t("Later"), 110.0) {
+                        later = true;
+                    }
+                    let w = ui.available_width().max(140.0);
+                    if warn_accent_button(ui, &t("Restart now"), w) {
+                        restart = true;
+                    }
+                });
+            });
+        });
+        if restart {
+            self.restart_requested = true;
+            self.restart_prompt = None;
+        } else if later {
+            self.restart_prompt = None;
         }
     }
 

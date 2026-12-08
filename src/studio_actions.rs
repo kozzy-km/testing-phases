@@ -1577,6 +1577,13 @@ impl Editor {
             crate::studio_settings::set_live([instances, players, models, 0]);
         }
         self.ui.studio_settings.ui(ctx);
+        // The settings window asked for a restart (the graphics-changes
+        // prompt, "Restart now"): the app owns the restart, it resumes the
+        // current place — or the live Team Create session — in a fresh
+        // process.
+        if self.ui.studio_settings.take_restart_request() {
+            self.request(PendingAction::Restart);
+        }
         crate::studio_settings::tick();
         rustudio_core::rustudio_settings::tick();
     }
