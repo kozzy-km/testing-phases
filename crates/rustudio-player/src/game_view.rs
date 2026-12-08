@@ -2222,6 +2222,7 @@ impl Game {
         // quality profile (the profile only fills gaps), so Ultra Low — which
         // pins grass off — can really shed the blades on capable GPUs.
         let detail = if rustudio_core::rustudio_settings::performance_choice("grass") == 2 { 2 } else { detail };
+        let radius_scale = if detail == 1 { 0.5 } else { 1.0 };
         let on = detail != 2 && matches!(self.doc.prop(terrain, "Decoration"), Some(Variant::Bool(true)));
         let length = match self.doc.prop(terrain, "GrassLength") {
             Some(Variant::Float32(f)) => f,
