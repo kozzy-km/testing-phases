@@ -1013,6 +1013,35 @@ fn waiting_arm(ed: &Editor) -> Option<&'static str> {
     None
 }
 
+/// Dev Log aid for the other way the app can end up pinned: an *interactive*
+/// arm that never lets go (a touch or key that never got its release event on
+/// a device with flaky input). If the interactive arm holds for a long stretch
+/// of frames, say so once instead of burning 60 fps silently.
+fn interactive_held_note(active: bool) {
+    thread_local! {
+        static HELD: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+        static SAID: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+    HELD.with(|h| {
+        if active {
+            let n = h.get().saturating_add(1);
+            h.set(n);
+            if n == 900 {
+                SAID.with(|s| {
+                    if !s.replace(true) {
+                        log::info!(
+                            "UI finish_frame awake: interactive arm held for >=900 frames — if nothing is being touched, a pointer/key event is stuck"
+                        );
+                    }
+                });
+            }
+        } else {
+            h.set(0);
+            SAID.with(|s| s.set(false));
+        }
+    });
+}
+
 fn awake_arm_note(arm: &'static str) {
     static SEEN: std::sync::Mutex<[bool; 6]> = std::sync::Mutex::new([false; 6]);
     const ARMS: [&str; 6] = [
@@ -6957,11 +6986,14 @@ impl RustudioApp {
             || ed.game.account.busy()
             || ed.asset_picker.busy();
         if interactive {
+            interactive_held_note(true);
             ctx.request_repaint();
         } else if let Some(arm) = waiting_arm(ed) {
+            interactive_held_note(false);
             awake_arm_note(arm);
             ctx.request_repaint_after(std::time::Duration::from_millis(150));
         } else if ed.fps >= 0.5 {
+            interactive_held_note(false);
             // Probe frames (docs/PERF_AUDIT.md §19): the idle edit viewport
             // never paints fast enough to teach the resolution governor
             // anything — its floor used to stay wherever it landed. Wake on a
