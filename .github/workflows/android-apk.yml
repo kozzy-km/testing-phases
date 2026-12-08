@@ -23,7 +23,11 @@ jobs:
   android-checks:
     name: Android Checks
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    # The first step compiles the full `rustudio` crate in test mode; on a
+    # cold cache (any branch with source changes) that alone ran past 30m
+    # on the hosted runner and the job was killed mid-compile. 60m leaves
+    # headroom without weakening what is checked.
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
 
