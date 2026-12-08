@@ -790,10 +790,6 @@ pub struct Dialog {
     pub show_inactive: bool,
     /// The Dev Log page's own state (console filters, active tab).
     dev_log: crate::dev_log_panel::DevLogPanel,
-    /// The advanced-settings warning was acknowledged (this visit).
-    advanced_ack: bool,
-    /// The advanced-settings warning popup is up.
-    advanced_warn: bool,
     /// The language picker popup is up.
     lang_open: bool,
     /// When the last preset was applied (the toast plays off this).
@@ -826,8 +822,6 @@ impl Default for Dialog {
             reveal: None,
             show_inactive: false,
             dev_log: crate::dev_log_panel::DevLogPanel::default(),
-            advanced_ack: false,
-            advanced_warn: false,
             lang_open: false,
             preset_at: None,
             preset_applied: None,
@@ -1278,15 +1272,13 @@ impl Dialog {
     /// "Studio?speed": searching for "speed"; "rustudio", "themes", "performance",
     /// "controls", "plugins", "general"). The common sections are "graphics",
     /// "interface" and "controls"; "advanced" lands on the expert pages.
-    /// Any programmatic open counts as an informed navigation, so the
-    /// advanced warning stays bypassed.
+    /// A programmatic jump only navigates — expert mode itself is gated by the
+    /// enable toggle on the Advanced page, never by how we got there.
     pub fn open_at(&mut self, page: &str, fill: bool) {
         self.open = true;
         self.fill = fill;
         self.opened_at = Instant::now();
         self.page_at = Instant::now();
-        self.advanced_ack = true;
-        self.advanced_warn = false;
         self.lang_open = false;
         let (page, query) = page.split_once('?').unwrap_or((page, ""));
         self.search = query.to_string();
@@ -1395,8 +1387,6 @@ impl Dialog {
         if live && close {
             self.open = false;
             self.editing = None;
-            self.advanced_ack = false;
-            self.advanced_warn = false;
             self.lang_open = false;
             self.search.clear();
             flush();
@@ -1414,8 +1404,14 @@ impl Dialog {
         let full = ui.available_rect_before_wrap();
         ui.allocate_rect(full, Sense::hover());
         let enter = if anim { crate::motion::ease_out(crate::motion::progress(open_elapsed, 0.55)) } else { 1.0 };
-        let page_enter = if anim { crate::motion::ease_out(crate::motion::progress(page_elapsed, 0.28)) } else { 1.0 };
-        if anim && page_elapsed < 0.32 {
+        // Tab transition: a 0.34s fade + rise (out-cubic). `progress` already
+        // eases; the old extra ease_out double-curved it and 0.28s read as a
+        // flicker, not a motion. The clip rect below keeps the rising page
+        // from painting over the rail or the header.
+        let page_dur = 0.34;
+        let page_enter = if anim { crate::motion::progress(page_elapsed, page_dur) } else { 1.0 };
+        let page_dy = (1.0 - page_enter) * 22.0;
+        if anim && page_elapsed < page_dur + 0.02 {
             ui.ctx().request_repaint();
         }
 
@@ -1489,12 +1485,11 @@ impl Dialog {
         ry += 9.0;
         p.hline(rail.min.x + 14.0..=rail.max.x - 14.0, ry, egui::Stroke::new(1.0, LINE));
         ry += 9.0;
-        if rail_button(ui, rail, next(&mut ry), item_h, labeled, "advanced", "adjustments-alt", &t("Advanced"), adv, !self.advanced_ack) {
-            if self.advanced_ack {
-                self.set_section(0);
-            } else {
-                self.advanced_warn = true;
-            }
+        let adv_enabled = rustudio_core::rustudio_settings::advanced_settings_enabled();
+        if rail_button(ui, rail, next(&mut ry), item_h, labeled, "advanced", "adjustments-alt", &t("Advanced"), adv, !adv_enabled) {
+            // The warning lives on the page, right above the enable toggle —
+            // navigating is always safe, enabling is the deliberate act.
+            self.set_section(0);
         }
         if rail_button(ui, rail, next(&mut ry), item_h, labeled, "devlog", "terminal", &t("Dev Log"), is_devlog, false) {
             self.set_section(RUSTUDIO_DEVLOG_PAGE);
@@ -1502,7 +1497,8 @@ impl Dialog {
 
         // ---------------- content ----------------
         let content = Rect::from_min_max(Pos2::new(rail.max.x + 10.0, rail_top), Pos2::new(full.max.x - 10.0, full.max.y - 10.0));
-        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(content).layout(egui::Layout::top_down(egui::Align::Min)));
+        let slide = content.translate(Vec2::new(0.0, page_dy));
+        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(slide).layout(egui::Layout::top_down(egui::Align::Min)));
         child.set_clip_rect(content);
         child.multiply_opacity(enter * page_enter);
         match self.page {
@@ -1546,61 +1542,6 @@ impl Dialog {
         }
 
         // ---------------- overlays ----------------
-        if self.advanced_warn {
-            let mut leave = false;
-            let mut enter_adv = false;
-            crate::ui_bounds::modal(ui.ctx(), egui::Id::new("settings_advanced_warn")).show(ui.ctx(), |ui| {
-                ui.set_width((full.width() - 56.0).min(430.0));
-                ui.vertical_centered(|ui| {
-                    ui.add_space(6.0);
-                    let (dr, _) = ui.allocate_exact_size(Vec2::splat(62.0), Sense::hover());
-                    let dp = ui.painter().clone();
-                    dp.circle_filled(dr.center(), 31.0, Color32::from_rgba_unmultiplied(0xf2, 0xc1, 0x6d, 0x28));
-                    rustudio_engine::ti::paint(&dp, dr.shrink(10.0), "alert-triangle", WARN);
-                    ui.add_space(10.0);
-                    ui.label(egui::RichText::new(t("Advanced settings")).font(crate::display::extrabold(17.0)).color(TEXT).line_height(Some(22.0)));
-                    ui.add_space(6.0);
-                    ui.label(
-                        egui::RichText::new(t("Touching these options can significantly affect Studio's performance and your device's battery."))
-                            .font(crate::display::medium(11.5))
-                            .color(MUTED),
-                    );
-                    ui.add_space(6.0);
-                    // The recommendation, spelled out: Inteligente.
-                    ui.horizontal(|ui| {
-                        let pill_w = 150.0;
-                        let (pr, _) = ui.allocate_exact_size(Vec2::new(pill_w, 26.0), Sense::hover());
-                        let pp = ui.painter().clone();
-                        pp.rect_filled(pr, egui::CornerRadius::same(13), Color32::from_rgba_unmultiplied(0xb9, 0xb5, 0xec, 0x1f));
-                        pp.rect_stroke(pr, egui::CornerRadius::same(13), egui::Stroke::new(1.0, Color32::from_rgba_unmultiplied(0xb9, 0xb5, 0xec, 0x55)), egui::StrokeKind::Inside);
-                        rustudio_engine::ti::paint(&pp, Rect::from_center_size(Pos2::new(pr.min.x + 14.0, pr.center().y), Vec2::splat(13.0)), "sparkles", ACCENT_HI);
-                        pp.text(Pos2::new(pr.min.x + 25.0, pr.center().y), egui::Align2::LEFT_CENTER, t("Intelligent"), crate::display::bold(11.0), ACCENT_HI);
-                        ui.add_space(4.0);
-                        ui.label(egui::RichText::new(t("Recommended")).font(crate::display::medium(9.5)).color(FAINT));
-                    });
-                    ui.add_space(14.0);
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 10.0;
-                        if ghost_button_warn(ui, &t("Go back"), 116.0) {
-                            leave = true;
-                        }
-                        let w = (ui.available_width()).max(150.0);
-                        if warn_accent_button(ui, &t("I understand, continue"), w) {
-                            enter_adv = true;
-                        }
-                    });
-                    ui.add_space(4.0);
-                });
-            });
-            if leave {
-                self.advanced_warn = false;
-            }
-            if enter_adv {
-                self.advanced_warn = false;
-                self.advanced_ack = true;
-                self.set_section(0);
-            }
-        }
         if self.lang_open {
             let mut picked = None;
             let mut dismiss = false;
@@ -1681,6 +1622,11 @@ impl Dialog {
             egui::ScrollArea::vertical().id_salt("section_graphics").show(ui, |ui| {
                 let w = ui.available_width();
                 let active = rs::active_quality_preset();
+                // Expert mode is on: the preset cards and the overlay switch go
+                // read-only (dimmed, clicks ignored) so managed and raw control
+                // never fight over the same knobs. The header stays readable.
+                let locked = rs::advanced_settings_enabled();
+                let lock_opa = ui.opacity();
                 ui.add_space(2.0);
                 // Eyebrow + active-preset pill, then the title and its sub.
                 ui.horizontal(|ui| {
@@ -1707,18 +1653,24 @@ impl Dialog {
                 ui.label(egui::RichText::new(t("Graphics")).font(crate::display::extrabold(27.0)).color(TEXT).line_height(Some(30.0)));
                 ui.label(egui::RichText::new(t("Pick a preset — RForge handles the rest.")).font(crate::display::medium(11.5)).color(MUTED));
                 ui.add_space(12.0);
+                if locked {
+                    ui.multiply_opacity(0.42);
+                }
                 for def in PRESET_CARDS {
                     let selected = active == Some(def.preset);
-                    if preset_card(ui, def, selected, w) {
+                    if !locked && preset_card(ui, def, selected, w) {
                         rs::apply_quality_preset(def.preset);
                         self.preset_applied = Some(def.preset);
                         self.preset_at = Some(Instant::now());
                         ui.ctx().request_repaint();
+                    } else if locked {
+                        // Draw the card dimmed; its click goes nowhere.
+                        let _ = preset_card(ui, def, selected, w);
                     }
                     ui.add_space(9.0);
                 }
                 ui.add_space(2.0);
-                if toggle_row(
+                if !locked && toggle_row(
                     ui,
                     "perf_overlay",
                     "bolt",
@@ -1727,8 +1679,52 @@ impl Dialog {
                     rs::perf_overlay_enabled(),
                 ) {
                     rs::set_perf_overlay_enabled(!rs::perf_overlay_enabled());
+                } else if locked {
+                    let _ = toggle_row(
+                        ui,
+                        "perf_overlay",
+                        "bolt",
+                        &t("Performance overlay"),
+                        &t("FPS, frame-time and GPU info, top-left of the viewport"),
+                        rs::perf_overlay_enabled(),
+                    );
+                }
+                if locked {
+                    ui.set_opacity(lock_opa);
                 }
                 ui.add_space(14.0);
+                if locked {
+                    // The locked notice: what is happening and where the switch is.
+                    let note = t("Advanced settings are on, and the Graphics page is locked until they are turned off.").into_owned();
+                    let nf = crate::display::medium(10.5);
+                    let bw = 132.0;
+                    let nw = (w - 96.0 - bw - 10.0).max(120.0);
+                    let mut job = egui::text::LayoutJob {
+                        wrap: egui::text::TextWrapping::wrap_at_width(nw),
+                        ..Default::default()
+                    };
+                    job.append(
+                        &note,
+                        0.0,
+                        egui::TextFormat { font_id: nf, color: MUTED, ..Default::default() },
+                    );
+                    let g = ui.fonts_mut(|f| f.layout_job(job));
+                    let gh = g.size().y;
+                    let hh = gh.max(30.0) + 4.0;
+                    let (nr, _) = ui.allocate_exact_size(Vec2::new(w, hh), Sense::hover());
+                    let p = ui.painter().clone();
+                    rustudio_engine::ti::paint(&p, Rect::from_center_size(Pos2::new(nr.min.x + 12.0, nr.center().y), Vec2::splat(16.0)), "lock", FAINT);
+                    p.galley(Pos2::new(nr.min.x + 28.0, nr.center().y - gh / 2.0), g, MUTED);
+                    let br = Rect::from_center_size(Pos2::new(nr.max.x - bw / 2.0, nr.center().y), Vec2::new(bw, 30.0));
+                    let bresp = ui.interact(br, egui::Id::new("graphics_locked_open_advanced"), Sense::click());
+                    let bhov = crate::motion::hover(ui.ctx(), bresp.id.with("hov"), bresp.hovered());
+                    p.rect_filled(br, egui::CornerRadius::same(15), crate::motion::fade(CARD_HI, 0.4 + 0.6 * bhov));
+                    p.rect_stroke(br, egui::CornerRadius::same(15), egui::Stroke::new(1.0, LINE), egui::StrokeKind::Inside);
+                    p.text(br.center(), egui::Align2::CENTER_CENTER, t("Advanced"), crate::display::bold(11.0), TEXT);
+                    if bresp.clicked() {
+                        self.set_section(0);
+                    }
+                } else {
                 // The quiet exit to the expert room.
                 let hint = t("For full control, tap").into_owned();
                 ui.horizontal(|ui| {
@@ -1750,13 +1746,10 @@ impl Dialog {
                     rustudio_engine::ti::paint(&p, Rect::from_center_size(Pos2::new(r.min.x + 13.0, r.center().y), Vec2::splat(12.0)), "adjustments-alt", WARN);
                     p.text(Pos2::new(r.min.x + 25.0, r.center().y), egui::Align2::LEFT_CENTER, btxt, bf, WARN);
                     if resp.clicked() {
-                        if self.advanced_ack {
-                            self.set_section(0);
-                        } else {
-                            self.advanced_warn = true;
-                        }
+                        self.set_section(0);
                     }
                 });
+                }
                 ui.add_space(10.0);
             });
         });
@@ -1939,12 +1932,13 @@ impl Dialog {
                 // The touchpad cluster: dimmed (but visible) while the master
                 // switch is off.
                 let dim = if master { 1.0 } else { 0.42 };
-                let rect = ui.available_rect_before_wrap();
-                let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(egui::Layout::top_down(egui::Align::Min)));
-                child.set_clip_rect(rect);
+                // Scope instead of allocate_ui_with_layout: only the height the
+                // cluster actually uses is reserved, so the joystick row below
+                // keeps its place.
+                ui.scope(|child| {
                 child.multiply_opacity(dim);
-                section_label(&mut child, &t("Virtual mouse sensitivity"));
-                child.add_space(2.0);
+                section_label(child, &t("Virtual mouse sensitivity"));
+                child.add_space(6.0);
                 child.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing.x = 8.0;
                     for &(id, label) in SENSITIVITIES {
@@ -2039,6 +2033,7 @@ impl Dialog {
                         rs::set_virtual_mouse_opacity_pct((pct + 5).min(100));
                     }
                 }
+                });
                 ui.add_space(14.0);
                 // Joystick — the other thumb.
                 if toggle_row(
@@ -2078,6 +2073,7 @@ impl Dialog {
 
     fn advanced_page(&mut self, ui: &mut egui::Ui) {
         use rustudio_core::i18n::t;
+        use rustudio_core::rustudio_settings as rs;
         let w = ui.available_width();
         // --- The standing warning: what this room is ---
         let wide_banner = w >= 600.0;
@@ -2133,100 +2129,136 @@ impl Dialog {
         p.text(Pos2::new(bb.min.x + 26.0, bb.center().y), egui::Align2::LEFT_CENTER, bb_text, bb_font, ACCENT_HI);
         if bb_resp.clicked() {
             rustudio_core::rustudio_settings::apply_quality_preset(rustudio_core::rustudio_settings::QualityPreset::Intelligent);
+            // Back to the managed preset: advanced mode goes off with it, so
+            // the Graphics page unlocks — one responsibility, one switch.
+            rustudio_core::rustudio_settings::set_advanced_settings_enabled(false);
             self.preset_applied = Some(rustudio_core::rustudio_settings::QualityPreset::Intelligent);
             self.preset_at = Some(Instant::now());
             self.set_section(SECTION_GRAPHICS);
         }
         ui.add_space(8.0);
-        // --- Sub-navigation chips (Studio pages + the rustudio pages + Themes) ---
-        const CHIP_PAGES: &[(usize, &str)] = &[
-            (0, "Studio"),
-            (1, "Selection"),
-            (2, "Script Editor"),
-            (3, "Diagnostics"),
-            (4, "Network"),
-            (5, "Physics"),
-            (6, "Rendering"),
-            (RUSTUDIO_THEMES_PAGE, "Themes"),
-            (RUSTUDIO_PERF_PAGE, "Performance"),
-            (RUSTUDIO_CONTROLS_PAGE, "Controls & Input"),
-            (RUSTUDIO_PLUGINS_PAGE, "Plugins & Tools"),
-            (RUSTUDIO_GENERAL_PAGE, "General & Sync"),
-        ];
-        egui::ScrollArea::horizontal().id_salt("advanced_chips").max_height(40.0).show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 6.0;
-                for &(i, key) in CHIP_PAGES {
-                    let label = t(key).into_owned();
-                    let font = crate::display::semibold(11.5);
-                    let tw = ui.fonts_mut(|f| f.layout_no_wrap(label.clone(), font.clone(), TEXT).size().x);
-                    let (r, resp) = ui.allocate_exact_size(Vec2::new(tw + 26.0, 32.0), Sense::click());
-                    self.hits.push((Hit::Page(i), r));
-                    let sel = self.page == i;
-                    let p = ui.painter().clone();
-                    let hov = crate::motion::hover(ui.ctx(), resp.id.with("hov"), resp.hovered());
-                    if sel {
-                        p.rect_filled(r, egui::CornerRadius::same(16), ACCENT);
-                    } else {
-                        p.rect_filled(r, egui::CornerRadius::same(16), crate::motion::mix(CARD, CARD_HI, hov));
-                        p.rect_stroke(r, egui::CornerRadius::same(16), egui::Stroke::new(1.0, LINE), egui::StrokeKind::Inside);
-                    }
-                    p.text(r.center(), egui::Align2::CENTER_CENTER, label, font, if sel { ON_ACCENT } else { TEXT });
-                    if resp.clicked() && !sel {
-                        self.set_section(i);
-                    }
-                }
-            });
-        });
+        // --- The responsibility toggle: expert mode is opt-in, and this is the
+        //     switch. Off: everything below locks. On: the Graphics page does.
+        let adv_on = rs::advanced_settings_enabled();
+        if toggle_row(
+            ui,
+            "advanced_enabled",
+            "adjustments-alt",
+            &t("Advanced settings"),
+            &t("Accept the responsibility and unlock expert controls"),
+            adv_on,
+        ) {
+            rs::set_advanced_settings_enabled(!adv_on);
+            ui.ctx().request_repaint();
+        }
         ui.add_space(6.0);
-        // --- Search (the expert filter) + Show all, one row ---
-        let row_h = 38.0;
-        let (row_r, _) = ui.allocate_exact_size(Vec2::new(w, row_h), Sense::hover());
-        let sr = Rect::from_min_size(Pos2::new(row_r.min.x, row_r.min.y + 2.0), Vec2::new((w - 156.0).max(140.0), 34.0));
-        let p = ui.painter().clone();
-        p.rect_filled(sr, egui::CornerRadius::same(10), CARD);
-        p.rect_stroke(sr, egui::CornerRadius::same(10), egui::Stroke::new(1.0, LINE), egui::StrokeKind::Inside);
-        rustudio_engine::ti::paint(&p, Rect::from_center_size(Pos2::new(sr.min.x + 15.0, sr.center().y), Vec2::splat(14.0)), "search", FAINT);
-        let te = Rect::from_min_max(Pos2::new(sr.min.x + 29.0, sr.min.y + 4.0), Pos2::new(sr.max.x - 26.0, sr.max.y - 4.0));
-        let mut search = self.search.clone();
-        ui.put(
-            te,
-            egui::TextEdit::singleline(&mut search)
-                .id(egui::Id::new("studio_settings_search"))
-                .hint_text(egui::RichText::new(t("Search settings...")).color(FAINT))
-                .frame(egui::Frame::NONE)
-                .font(FontId::proportional(FONT))
-                .text_color(TEXT),
-        );
-        if !search.is_empty() {
-            let xr = Rect::from_center_size(Pos2::new(sr.max.x - 14.0, sr.center().y), Vec2::splat(14.0));
-            let x = ui.interact(xr, egui::Id::new("studio_settings_search_x"), Sense::click());
-            rustudio_engine::ti::paint(&p, xr, "x", if x.hovered() { TEXT } else { FAINT });
-            if x.clicked() {
-                search.clear();
+        if adv_on {
+            // --- Sub-navigation chips (Studio pages + the rustudio pages + Themes) ---
+            const CHIP_PAGES: &[(usize, &str)] = &[
+                (0, "Studio"),
+                (1, "Selection"),
+                (2, "Script Editor"),
+                (3, "Diagnostics"),
+                (4, "Network"),
+                (5, "Physics"),
+                (6, "Rendering"),
+                (RUSTUDIO_THEMES_PAGE, "Themes"),
+                (RUSTUDIO_PERF_PAGE, "Performance"),
+                (RUSTUDIO_CONTROLS_PAGE, "Controls & Input"),
+                (RUSTUDIO_PLUGINS_PAGE, "Plugins & Tools"),
+                (RUSTUDIO_GENERAL_PAGE, "General & Sync"),
+            ];
+            egui::ScrollArea::horizontal().id_salt("advanced_chips").max_height(40.0).show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    for &(i, key) in CHIP_PAGES {
+                        let label = t(key).into_owned();
+                        let font = crate::display::semibold(11.5);
+                        let tw = ui.fonts_mut(|f| f.layout_no_wrap(label.clone(), font.clone(), TEXT).size().x);
+                        let (r, resp) = ui.allocate_exact_size(Vec2::new(tw + 26.0, 32.0), Sense::click());
+                        self.hits.push((Hit::Page(i), r));
+                        let sel = self.page == i;
+                        let p = ui.painter().clone();
+                        let hov = crate::motion::hover(ui.ctx(), resp.id.with("hov"), resp.hovered());
+                        if sel {
+                            p.rect_filled(r, egui::CornerRadius::same(16), ACCENT);
+                        } else {
+                            p.rect_filled(r, egui::CornerRadius::same(16), crate::motion::mix(CARD, CARD_HI, hov));
+                            p.rect_stroke(r, egui::CornerRadius::same(16), egui::Stroke::new(1.0, LINE), egui::StrokeKind::Inside);
+                        }
+                        p.text(r.center(), egui::Align2::CENTER_CENTER, label, font, if sel { ON_ACCENT } else { TEXT });
+                        if resp.clicked() && !sel {
+                            self.set_section(i);
+                        }
+                    }
+                });
+            });
+            ui.add_space(6.0);
+            // --- Search (the expert filter) + Show all, one row ---
+            let row_h = 38.0;
+            let (row_r, _) = ui.allocate_exact_size(Vec2::new(w, row_h), Sense::hover());
+            let sr = Rect::from_min_size(Pos2::new(row_r.min.x, row_r.min.y + 2.0), Vec2::new((w - 156.0).max(140.0), 34.0));
+            let p = ui.painter().clone();
+            p.rect_filled(sr, egui::CornerRadius::same(10), CARD);
+            p.rect_stroke(sr, egui::CornerRadius::same(10), egui::Stroke::new(1.0, LINE), egui::StrokeKind::Inside);
+            rustudio_engine::ti::paint(&p, Rect::from_center_size(Pos2::new(sr.min.x + 15.0, sr.center().y), Vec2::splat(14.0)), "search", FAINT);
+            let te = Rect::from_min_max(Pos2::new(sr.min.x + 29.0, sr.min.y + 4.0), Pos2::new(sr.max.x - 26.0, sr.max.y - 4.0));
+            let mut search = self.search.clone();
+            ui.put(
+                te,
+                egui::TextEdit::singleline(&mut search)
+                    .id(egui::Id::new("studio_settings_search"))
+                    .hint_text(egui::RichText::new(t("Search settings...")).color(FAINT))
+                    .frame(egui::Frame::NONE)
+                    .font(FontId::proportional(FONT))
+                    .text_color(TEXT),
+            );
+            if !search.is_empty() {
+                let xr = Rect::from_center_size(Pos2::new(sr.max.x - 14.0, sr.center().y), Vec2::splat(14.0));
+                let x = ui.interact(xr, egui::Id::new("studio_settings_search_x"), Sense::click());
+                rustudio_engine::ti::paint(&p, xr, "x", if x.hovered() { TEXT } else { FAINT });
+                if x.clicked() {
+                    search.clear();
+                }
             }
+            if search != self.search {
+                self.search = search;
+                self.editing = None;
+            }
+            let toggle_r = Rect::from_min_max(Pos2::new(sr.max.x + 10.0, row_r.min.y), Pos2::new(row_r.max.x, row_r.max.y));
+            ui.put(
+                toggle_r,
+                egui::Checkbox::new(
+                    &mut self.show_inactive,
+                    egui::RichText::new(t("Show all (Luau settings())")).size(9.5).color(MUTED),
+                ),
+            );
+            ui.add_space(2.0);
+            // --- The expert rows ---
+            let mut area = egui::ScrollArea::vertical()
+                .id_salt(("studio_settings_grid", self.page, self.search.clone()))
+                .auto_shrink([false, false]);
+            if let Some(y) = self.scroll_to.take() {
+                area = area.vertical_scroll_offset(y);
+            }
+            area.show(ui, |ui| self.grid(ui));
+        } else {
+            // Locked teaser — the toggle above is the only key.
+            let (tr, _) = ui.allocate_exact_size(Vec2::new(w, 190.0), Sense::hover());
+            let p = ui.painter().clone();
+            p.rect_filled(tr, egui::CornerRadius::same(16), CARD);
+            p.rect_stroke(tr, egui::CornerRadius::same(16), egui::Stroke::new(1.0, LINE), egui::StrokeKind::Inside);
+            let disc = Rect::from_center_size(Pos2::new(tr.center().x, tr.min.y + 62.0), Vec2::splat(56.0));
+            p.circle_filled(disc.center(), 28.0, CARD_HI);
+            rustudio_engine::ti::paint(&p, disc.shrink(12.0), "lock", MUTED);
+            p.text(
+                Pos2::new(tr.center().x, tr.min.y + 118.0),
+                egui::Align2::CENTER_CENTER,
+                t("Enable Advanced settings above to unlock expert controls."),
+                crate::display::medium(11.5),
+                MUTED,
+            );
         }
-        if search != self.search {
-            self.search = search;
-            self.editing = None;
-        }
-        let toggle_r = Rect::from_min_max(Pos2::new(sr.max.x + 10.0, row_r.min.y), Pos2::new(row_r.max.x, row_r.max.y));
-        ui.put(
-            toggle_r,
-            egui::Checkbox::new(
-                &mut self.show_inactive,
-                egui::RichText::new(t("Show all (Luau settings())")).size(9.5).color(MUTED),
-            ),
-        );
-        ui.add_space(2.0);
-        // --- The expert rows ---
-        let mut area = egui::ScrollArea::vertical()
-            .id_salt(("studio_settings_grid", self.page, self.search.clone()))
-            .auto_shrink([false, false]);
-        if let Some(y) = self.scroll_to.take() {
-            area = area.vertical_scroll_offset(y);
-        }
-        area.show(ui, |ui| self.grid(ui));
     }
 
     fn reset_confirm(&mut self, ctx: &egui::Context) {

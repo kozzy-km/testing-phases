@@ -431,6 +431,11 @@ register_rforge_labels(add)
 from rforge_settings_descs import register as register_rforge_descs
 register_rforge_descs(add)
 
+# ---- Settings: Advanced (expert) lock ----
+add("Accept the responsibility and unlock expert controls","Acepta la responsabilidad y desbloquea los controles de experto","Aceite a responsabilidade e desbloqueie os controles de especialista","Acceptez la responsabilité et déverrouillez les contrôles expert","Übernehmen Sie die Verantwortung und schalten Sie die Expertensteuerung frei","Accetta la responsabilità e sblocca i controlli esperti","Примите ответственность и разблокируйте экспертные настройки","責任を受け入れてエキスパート向けコントロールを有効化","책임을 수락하고 전문가용 컨트롤 잠금 해제","接受责任并解锁专家级控制项")
+add("Advanced settings are on, and the Graphics page is locked until they are turned off.","Los ajustes avanzados están activados — la página Gráficos queda bloqueada hasta que los desactives.","As configurações avançadas estão ativas — a página de gráficos fica bloqueada até que sejam desativadas.","Les paramètres avancés sont activés — la page Graphismes est verrouillée tant qu'ils ne sont pas désactivés.","Erweiterte Einstellungen sind aktiv, die Grafikseite bleibt gesperrt, bis sie deaktiviert werden.","Le impostazioni avanzate sono attive — la pagina Grafica è bloccata finché non vengono disattivate.","Дополнительные настройки включены, вкладка «Графика» заблокирована, пока они не будут отключены.","詳細設定が有効です — 無効になるまでグラフィックスページはロックされます。","고급 설정이 켜져 있으며, 끌 때까지 그래픽 페이지가 잠깁니다.","高级设置已启用——在关闭之前，“图形”页面将保持锁定。")
+add("Enable Advanced settings above to unlock expert controls.","Activa los ajustes avanzados aquí arriba para desbloquear los controles de experto.","Ative as configurações avançadas acima para desbloquear os controles de especialista.","Activez les paramètres avancés ci-dessus pour déverrouiller les contrôles expert.","Aktivieren Sie oben die erweiterten Einstellungen, um die Expertensteuerung freizuschalten.","Attiva le impostazioni avanzate qui sopra per sbloccare i controlli esperti.","Включите дополнительные настройки выше, чтобы разблокировать экспертные элементы управления.","上の『詳細設定』をオンにして、エキスパート向けコントロールを有効化してください。","위의 고급 설정을 켜서 전문가용 컨트롤을 잠금 해제하세요.","打开上方的高级设置即可解锁专家级控制项。")
+
 # ---- Emit sorted Rust table ----
 keys = sorted(T.keys())
 assert keys == sorted(set(keys)), "keys must be unique"
