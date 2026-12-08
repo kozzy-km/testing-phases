@@ -2634,13 +2634,18 @@ mod tests {
         assert_eq!(value_of(QualityPreset::Medium, "adaptive_res"), Some("off"));
         assert_eq!(value_of(QualityPreset::High, "quality"), Some("high"));
         assert_eq!(value_of(QualityPreset::High, "adaptive_res"), Some("off"));
-        // Only Intelligent may be automatic.
+        // Only Intelligent stays on the governor (unpinned, the factory
+        // default). Every explicit preset pins a fixed level.
         for p in QUALITY_PRESETS.iter().copied() {
-            let auto = preset_values(p)
-                .iter()
-                .zip(PRESET_KEYS)
-                .any(|(v, &k)| k == "quality" && *v == Some("automatic"));
-            assert_eq!(auto, p == QualityPreset::Intelligent, "{p:?} pins automatic");
+            let q = value_of(p, "quality");
+            if p == QualityPreset::Intelligent {
+                assert_eq!(q, None);
+            } else {
+                assert!(
+                    matches!(q, Some("low" | "medium" | "high")),
+                    "{p:?} does not pin a fixed level"
+                );
+            }
         }
         // The i18n keys are unique and non-empty.
         let mut keys: Vec<_> = QUALITY_PRESETS.iter().map(|&p| quality_preset_name_key(p)).collect();
