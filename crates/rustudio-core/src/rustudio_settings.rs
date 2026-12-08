@@ -2635,12 +2635,12 @@ mod tests {
         assert_eq!(value_of(QualityPreset::High, "quality"), Some("high"));
         assert_eq!(value_of(QualityPreset::High, "adaptive_res"), Some("off"));
         // Only Intelligent may be automatic.
-        for p in QUALITY_PRESETS {
+        for p in QUALITY_PRESETS.iter().copied() {
             let auto = preset_values(p)
                 .iter()
                 .zip(PRESET_KEYS)
                 .any(|(v, &k)| k == "quality" && *v == Some("automatic"));
-            assert_eq!(auto, *p == QualityPreset::Intelligent, "{p:?} pins automatic");
+            assert_eq!(auto, p == QualityPreset::Intelligent, "{p:?} pins automatic");
         }
         // The i18n keys are unique and non-empty.
         let mut keys: Vec<_> = QUALITY_PRESETS.iter().map(|&p| quality_preset_name_key(p)).collect();
