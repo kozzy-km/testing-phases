@@ -554,6 +554,13 @@ jobs:
       # chrome heights. All three are host-testable and guard the fixes for
       # "the keyboard shrank my window" and "windows have no exit animation".
       - name: Bounds, exit and layout motion unit tests
+        # These nine filters are trivially fast on main (~3s). On this branch
+        # both twin runs (push and PR) stalled inside this step with no output
+        # until the whole job hit its 90m cap. Cap the step itself: a hang then
+        # fails the step (job is marked failed, not killed at the cap) and the
+        # `Annotate window/list motion failures` step below dumps the cargo
+        # logs as annotations, so the stalling command becomes visible.
+        timeout-minutes: 20
         env:
           CARGO_PROFILE_TEST_DEBUG: 0
           CARGO_INCREMENTAL: 0
