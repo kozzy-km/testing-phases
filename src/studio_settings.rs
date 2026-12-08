@@ -1935,7 +1935,7 @@ impl Dialog {
                 // Scope instead of allocate_ui_with_layout: only the height the
                 // cluster actually uses is reserved, so the joystick row below
                 // keeps its place.
-                ui.scope(|child| {
+                ui.scope(|mut child| {
                 child.multiply_opacity(dim);
                 section_label(child, &t("Virtual mouse sensitivity"));
                 child.add_space(6.0);
