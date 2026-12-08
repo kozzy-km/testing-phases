@@ -19,7 +19,7 @@
 
 use super::*;
 use rustc_hash::FxHashMap;
-use std::cell::{Cell, RefCell};
+use std::cell::Cell;
 use std::sync::LazyLock;
 
 // ------------------------------------------------------------- atoms
@@ -293,14 +293,18 @@ pub(super) fn method_route(class: rbx_dom_weak::Ustr, name: &str) -> MethodRoute
 
 const ROUTE_SLOTS: usize = 64;
 
+// The per-thread direct-mapped and one-entry caches stay thread-local:
+// they are `Cell`s, one slot or one entry each, and per-thread is what
+// makes them a single load on the hot path. The maps go process-global
+// (was a thread_local to stay off `pthread_key_create`); they hold no
+// pointers that are not stable for the process.
+static BY_ATOM: std::sync::OnceLock<std::sync::Mutex<FxHashMap<(usize, i32), Route>>> = std::sync::OnceLock::new();
+static BY_NAME: std::sync::OnceLock<std::sync::Mutex<FxHashMap<usize, FxHashMap<Box<str>, Route>>>> = std::sync::OnceLock::new();
+static ISA: std::sync::OnceLock<std::sync::Mutex<FxHashMap<(usize, i32), bool>>> = std::sync::OnceLock::new();
+static TRAVERSAL_ROUTES: std::sync::OnceLock<std::sync::Mutex<FxHashMap<rbx_dom_weak::Ustr, TraversalRoutes>>> = std::sync::OnceLock::new();
 thread_local! {
     static RECENT: [Cell<Option<(usize, i32, Route)>>; ROUTE_SLOTS] = const { [const { Cell::new(None) }; ROUTE_SLOTS] };
-    static BY_ATOM: RefCell<FxHashMap<(usize, i32), Route>> = RefCell::new(FxHashMap::default());
-    static BY_NAME: RefCell<FxHashMap<usize, FxHashMap<Box<str>, Route>>> = RefCell::new(FxHashMap::default());
-    static ISA: RefCell<FxHashMap<(usize, i32), bool>> = RefCell::new(FxHashMap::default());
     static LAST_ISA: Cell<Option<(rbx_dom_weak::Ustr, i32, bool)>> = const { Cell::new(None) };
-    static TRAVERSAL_ROUTES: RefCell<FxHashMap<rbx_dom_weak::Ustr, TraversalRoutes>> =
-        RefCell::new(FxHashMap::default());
     static LAST_TRAVERSAL: Cell<Option<(rbx_dom_weak::Ustr, TraversalRoutes)>> = const { Cell::new(None) };
 }
 
@@ -317,9 +321,9 @@ pub(super) fn is_a(class: rbx_dom_weak::Ustr, base: &str, base_atom: i32) -> boo
             }
         }
         let key = (class.as_str().as_ptr() as usize, base_atom);
-        let result = ISA.with(|cache| {
-            *cache.borrow_mut().entry(key).or_insert_with(|| doc::is_a(class.as_str(), base))
-        });
+        let result = *ISA.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner())
+            .entry(key)
+            .or_insert_with(|| doc::is_a(class.as_str(), base));
         last.set(Some((class, base_atom, result)));
         result
     })
@@ -340,8 +344,9 @@ fn traversal_routes(class: rbx_dom_weak::Ustr) -> TraversalRoutes {
                 return flags;
             }
         }
-        let flags = TRAVERSAL_ROUTES.with(|cache| {
-            *cache.borrow_mut().entry(class).or_insert_with(|| {
+        let flags = *TRAVERSAL_ROUTES.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner())
+            .entry(class)
+            .or_insert_with(|| {
                 let core = |name: &str| {
                     let atom = ATOMS.by_name.get(name.as_bytes()).copied().unwrap_or(-1);
                     let rt = route(class, name, i32::from(atom));
@@ -352,8 +357,7 @@ fn traversal_routes(class: rbx_dom_weak::Ustr) -> TraversalRoutes {
                         && !rt.overridable
                 };
                 TraversalRoutes { is_a: core("IsA"), get_children: core("GetChildren") }
-            })
-        });
+            });
         last.set(Some((class, flags)));
         flags
     })
@@ -366,7 +370,7 @@ pub(super) fn route(class: rbx_dom_weak::Ustr, key: &str, atom: i32) -> Route {
     if atom >= 0 {
         // A direct-mapped cache in front of the map: a script's loop reads
         // and writes a few members of a few classes (bone posing: CFrame /
-        // Transform of Bone and Motor6D), each lookup otherwise a RefCell
+        // Transform of Bone and Motor6D), each lookup otherwise a mutex
         // borrow and a hash probe.
         let slot = ((cid >> 4) ^ (atom as usize).wrapping_mul(0x9E37)) & (ROUTE_SLOTS - 1);
         if let Some(r) = RECENT.with(|c| match c[slot].get() {
@@ -375,22 +379,30 @@ pub(super) fn route(class: rbx_dom_weak::Ustr, key: &str, atom: i32) -> Route {
         }) {
             return r;
         }
-        let r = match BY_ATOM.with(|m| m.borrow().get(&(cid, atom)).copied()) {
+        // Scope the lock to the lookup itself: the scrutinee of a `match`
+        // keeps its temporaries alive for the whole match expression, so a
+        // lock taken here would still be held across `compute()` and would
+        // deadlock the re-lock below on the same thread.
+        let cached = {
+            let guard = BY_ATOM.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner());
+            guard.get(&(cid, atom)).copied()
+        };
+        let r = match cached {
             Some(r) => r,
             None => {
                 let r = compute(class, key);
-                BY_ATOM.with(|m| m.borrow_mut().insert((cid, atom), r));
+                BY_ATOM.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner()).insert((cid, atom), r);
                 r
             }
         };
         RECENT.with(|c| c[slot].set(Some((cid, atom, r))));
         return r;
     }
-    if let Some(r) = BY_NAME.with(|m| m.borrow().get(&cid).and_then(|t| t.get(key).copied())) {
+    if let Some(r) = BY_NAME.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner()).get(&cid).and_then(|t| t.get(key).copied()) {
         return r;
     }
     let r = compute(class, key);
-    BY_NAME.with(|m| m.borrow_mut().entry(cid).or_default().insert(key.into(), r));
+    BY_NAME.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner()).entry(cid).or_default().insert(key.into(), r);
     r
 }
 

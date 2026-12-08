@@ -702,7 +702,8 @@ fn state() -> &'static RwLock<ThemeState> {
 
 /// Returns the active `ThemePalette` (zero heap allocations).
 pub fn current() -> ThemePalette {
-    state().read().unwrap().palette
+    let pal = state().read().unwrap().palette;
+    pal
 }
 
 /// Returns true if the active theme uses light polarity.

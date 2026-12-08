@@ -212,13 +212,16 @@ mod tests {
 
 use std::cell::RefCell;
 
+/// Open asset-id pickers: (prompt, asset type, text typed). Process-global
+/// (was a thread_local to stay off `pthread_key_create`); the plugin host and
+/// the UI that draws these run on the UI thread.
+static PICKERS: std::sync::Mutex<Vec<(u64, String, String)>> = std::sync::Mutex::new(Vec::new());
+/// Open Asset Configuration windows (SaveSelectedToRoblox).
+static CONFIGS: std::sync::Mutex<Vec<AssetConfig>> = std::sync::Mutex::new(Vec::new());
 thread_local! {
-    /// Open asset-id pickers: (prompt, asset type, text typed).
-    static PICKERS: RefCell<Vec<(u64, String, String)>> = const { RefCell::new(Vec::new()) };
-    /// Open Asset Configuration windows (SaveSelectedToRoblox).
-    static CONFIGS: RefCell<Vec<AssetConfig>> = const { RefCell::new(Vec::new()) };
     /// Android: the file dialogs open, rustudio's own picker drawn by `ui`
-    /// (rfd has no backend there, file_dialog.rs).
+    /// (rfd has no backend there, file_dialog.rs). Kept per-thread: `Picker`
+    /// is drawn on the UI thread and is not known to be `Send`.
     #[cfg(target_os = "android")]
     static FILE_PICKS: RefCell<Vec<(u64, crate::android::storage::Picker, Option<ObjJob>)>> = const { RefCell::new(Vec::new()) };
 }
@@ -257,9 +260,10 @@ pub fn model_upload(title: &str, description: &str, user_id: u64) -> (&'static s
 /// The Asset Configuration windows: Save uploads the selection on a worker
 /// thread (only from a person's click: harness answers never upload).
 fn asset_config_ui(ctx: &egui::Context, doc: &rustudio_core::doc::Document) {
-    CONFIGS.with(|c| {
+    {
+        let mut c = CONFIGS.lock().unwrap_or_else(|e| e.into_inner());
         let mut close = Vec::new();
-        for cfg in c.borrow_mut().iter_mut() {
+        for cfg in c.iter_mut() {
             if !with(|s| s.open.iter().any(|o| o.id == cfg.id)) && cfg.status.is_none() {
                 close.push(cfg.id);
                 continue;
@@ -322,8 +326,8 @@ fn asset_config_ui(ctx: &egui::Context, doc: &rustudio_core::doc::Document) {
                     });
                 });
         }
-        c.borrow_mut().retain(|x| !close.contains(&x.id));
-    });
+        c.retain(|x| !close.contains(&x.id));
+    }
 }
 
 /// The upload itself (multipart `request` + `fileContent`, then the
@@ -382,10 +386,9 @@ pub fn ui(ctx: &egui::Context, doc: &rustudio_core::doc::Document) {
                 let job = ObjJob(obj_text(doc, &refs));
                 spawn(ctx, id, d, Pick::Save, Some(job));
             }
-            PromptKind::ExistingAssetId { asset_type } => PICKERS.with(|p| p.borrow_mut().push((id, asset_type, String::new()))),
-            PromptKind::SaveToRoblox { name } => CONFIGS.with(|c| {
-                c.borrow_mut().push(AssetConfig { id, title: name, description: String::new(), sel: doc.selection.clone(), status: None })
-            }),
+            PromptKind::ExistingAssetId { asset_type } => PICKERS.lock().unwrap_or_else(|e| e.into_inner()).push((id, asset_type, String::new())),
+            PromptKind::SaveToRoblox { name } => CONFIGS.lock().unwrap_or_else(|e| e.into_inner())
+                .push(AssetConfig { id, title: name, description: String::new(), sel: doc.selection.clone(), status: None }),
         }
     }
     for url in std::mem::take(&mut *URLS.lock().unwrap_or_else(|e| e.into_inner())) {
@@ -413,9 +416,10 @@ pub fn ui(ctx: &egui::Context, doc: &rustudio_core::doc::Document) {
         picks.retain(|x| with(|s| s.open.iter().any(|o| o.id == x.0)));
     });
     asset_config_ui(ctx, doc);
-    PICKERS.with(|p| {
+    {
+        let mut p = PICKERS.lock().unwrap_or_else(|e| e.into_inner());
         let mut done = Vec::new();
-        for (id, ty, text) in p.borrow_mut().iter_mut() {
+        for (id, ty, text) in p.iter_mut() {
             egui::Window::new("Asset Configuration").constrain_to(crate::ui_bounds::window_rect(ctx))
                 .id(egui::Id::new(("plugin_asset_picker", *id)))
                 .order(egui::Order::Foreground)
@@ -438,12 +442,12 @@ pub fn ui(ctx: &egui::Context, doc: &rustudio_core::doc::Document) {
                 });
         }
         for (id, a) in done {
-            p.borrow_mut().retain(|x| x.0 != id);
+            p.retain(|x| x.0 != id);
             answer(id, a);
         }
         // (Answered by the harness meanwhile: the window goes.)
-        p.borrow_mut().retain(|x| with(|s| s.open.iter().any(|o| o.id == x.0)));
-    });
+        p.retain(|x| with(|s| s.open.iter().any(|o| o.id == x.0)));
+    }
 }
 
 enum Pick {

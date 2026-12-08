@@ -25,7 +25,6 @@
 //!   so their operation objects (TerrainIterate/Modify/WriteOperation) are
 //!   never reached by a script.
 
-use std::cell::RefCell;
 use std::collections::HashMap;
 
 use mlua::{Lua, MultiValue, Value};
@@ -82,10 +81,9 @@ fn block_share(b: u32) -> f32 {
     }
 }
 
-thread_local! {
-    /// (document id, terrain) → slot → (material, variant, colour).
-    static SLOTS: RefCell<HashMap<(u64, Ref), HashMap<i64, (u8, String, [f32; 3])>>> = RefCell::new(HashMap::new());
-}
+/// (document id, terrain) → slot → (material, variant, colour).
+/// Process-global (was a thread_local to stay off `pthread_key_create`).
+static SLOTS: std::sync::OnceLock<std::sync::Mutex<HashMap<(u64, Ref), HashMap<i64, (u8, String, [f32; 3])>>>> = std::sync::OnceLock::new();
 
 /// The voxels being edited this frame (with `pending = true`), else the saved
 /// grid (`pending = false`), matching runtime_ext so read-only calls do not
@@ -323,7 +321,7 @@ fn region_transform_call(lua: &Lua, name: &str, this: Ref, args: &MultiValue) ->
 
 fn slot_to_mat(lua: &Lua, this: Ref, slot: i64) -> mlua::Result<u8> {
     let doc_id = world(lua)?.d().id;
-    let custom = SLOTS.with(|s| s.borrow().get(&(doc_id, this)).and_then(|m| m.get(&slot)).map(|x| x.0));
+    let custom = SLOTS.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner()).get(&(doc_id, this)).and_then(|m| m.get(&slot)).map(|x| x.0);
     Ok(custom.unwrap_or_else(|| if (0..23).contains(&slot) { slot as u8 } else { terrain::material_index("Grass").unwrap_or(2) }))
 }
 
@@ -606,7 +604,7 @@ fn slot_call(lua: &Lua, name: &str, this: Ref, args: &MultiValue) -> mlua::Resul
     let doc_id = world(lua)?.d().id;
     match name {
         "GetMaterialSlot" => {
-            let set = SLOTS.with(|s| s.borrow().get(&(doc_id, this)).and_then(|m| m.get(&i)).cloned());
+            let set = SLOTS.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner()).get(&(doc_id, this)).and_then(|m| m.get(&i)).cloned();
             let (m, variant, color) = match set {
                 Some(x) => x,
                 None if i < 23 => {
@@ -657,23 +655,24 @@ fn slot_call(lua: &Lua, name: &str, this: Ref, args: &MultiValue) -> mlua::Resul
                 v => return Err(rt_err(format!("Unable to cast {} to string", v.type_name()))),
             };
             let color = ud::<LColor3>(&arg(args, 4)).ok_or_else(|| rt_err("Unable to cast value to Color3"))?.0;
-            SLOTS.with(|s| s.borrow_mut().entry((doc_id, this)).or_default().insert(i, (m, variant, color)));
+            SLOTS.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner()).entry((doc_id, this)).or_default().insert(i, (m, variant, color));
             none()
         }
         _ => {
             if i < 2 {
                 return Err(rt_err("Air and water slots cannot be reset"));
             }
-            SLOTS.with(|s| {
-                if let Some(m) = s.borrow_mut().get_mut(&(doc_id, this)) {
+            {
+                let mut s = SLOTS.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner());
+                if let Some(m) = s.get_mut(&(doc_id, this)) {
                     m.remove(&i);
                 }
-            });
+            }
             none()
         }
     }
 }
 
 pub(super) fn clear_doc(doc_id: u64) {
-    SLOTS.with(|m| m.borrow_mut().retain(|(d, _), _| *d != doc_id));
+    SLOTS.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner()).retain(|(d, _), _| *d != doc_id);
 }

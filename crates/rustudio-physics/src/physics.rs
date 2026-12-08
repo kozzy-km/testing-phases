@@ -226,18 +226,20 @@ fn head_mesh_mass(d: &Document, r: Ref, class: &str, s: Vec3, rho: f32) -> Optio
         return None;
     }
     let fid = enum_u32(d.prop(r, "CollisionFidelity")).unwrap_or(crate::collision::FIDELITY_DEFAULT);
-    thread_local! {
-        static CACHE: std::cell::RefCell<HashMap<(String, [u32; 3], u32), (f32, Vec3, Vec3)>> = Default::default();
-    }
+    static CACHE: std::sync::OnceLock<std::sync::Mutex<HashMap<(String, [u32; 3], u32), (f32, Vec3, Vec3)>>> =
+        std::sync::OnceLock::new();
     let key = (id.clone(), s.to_array().map(f32::to_bits), fid);
-    let unit = CACHE.with(|c| c.borrow().get(&key).copied()).or_else(|| {
+    let unit = {
+        let guard = CACHE.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner());
+        guard.get(&key).copied()
+    }.or_else(|| {
         let crate::collision::Lookup::Ready(h) = crate::collision::hulls(&id, fid) else { return None };
         let shape = crate::collision::shape_from_hulls(&h, s)?;
         let mp = shape.mass_properties(1.0);
         let pi = mp.principal_inertia();
         let com = mp.local_com;
         let v = (mp.mass(), Vec3::new(com.x, com.y, com.z), Vec3::new(pi.x, pi.y, pi.z));
-        CACHE.with(|c| c.borrow_mut().insert(key, v));
+        CACHE.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner()).insert(key, v);
         Some(v)
     })?;
     Some(PMass { mass: unit.0 * rho, com: unit.1, inertia: unit.2 * rho })
@@ -450,24 +452,23 @@ fn mesh_shape(sig: &Sig) -> Option<(rp::SharedShape, bool)> {
     type Key = (std::sync::Arc<str>, u32, [u32; 3], bool);
     // An interim shape (decomposition still running) is reused until the
     // decomposition is ready.
-    thread_local! {
-        static SHAPES: std::cell::RefCell<HashMap<Key, (rp::SharedShape, bool)>> = Default::default();
-    }
+    static SHAPES: std::sync::OnceLock<std::sync::Mutex<HashMap<Key, (rp::SharedShape, bool)>>> =
+        std::sync::OnceLock::new();
     let key: Key = (std::sync::Arc::clone(mesh_arc), sig.fidelity, sig.size.to_array().map(f32::to_bits), sig.anchored);
-    if let Some((s, pending)) = SHAPES.with(|m| m.borrow().get(&key).cloned()) {
+    if let Some((s, pending)) = SHAPES.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner()).get(&key).cloned() {
         if !pending || matches!(col::hulls(id, sig.fidelity), Lookup::Pending) {
             return Some((s, pending));
         }
     }
     let built = mesh_shape_uncached(sig, id);
     if let Some(b) = &built {
-        SHAPES.with(|m| {
-            let mut m = m.borrow_mut();
+        {
+            let mut m = SHAPES.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner());
             if m.len() > 50_000 {
                 m.clear();
             }
             m.insert(key, b.clone());
-        });
+        }
     }
     built
 }

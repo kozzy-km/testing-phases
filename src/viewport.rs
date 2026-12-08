@@ -174,12 +174,18 @@ struct GuiDragState {
     extras: Vec<GuiMultiDragItem>,
 }
 
-thread_local! {
-    static GUI_DRAG: std::cell::RefCell<Option<GuiDragState>> = const { std::cell::RefCell::new(None) };
+static GUI_DRAG: std::sync::OnceLock<std::sync::Mutex<Option<GuiDragState>>> = std::sync::OnceLock::new();
+
+/// Process-global storage for the active 2D GUI drag (was a thread_local to
+/// stay off `pthread_key_create`; the UI runs on one thread).
+fn gui_drag_lock() -> std::sync::MutexGuard<'static, Option<GuiDragState>> {
+    GUI_DRAG.get_or_init(|| std::sync::Mutex::new(None))
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
 }
 
 fn gui_drag_active() -> bool {
-    GUI_DRAG.with(|g| g.borrow().is_some())
+    gui_drag_lock().is_some()
 }
 
 fn gui_precise_pointer() -> bool {
@@ -368,10 +374,9 @@ impl Editor {
             key: RayDistKey,
             hit: Option<f32>,
         }
-        thread_local! {
-            static RAY_DIST_CACHE: std::cell::RefCell<Option<RayDistCache>> =
-                const { std::cell::RefCell::new(None) };
-        }
+        // Process-global cache (was a thread_local to stay off `pthread_key_create`).
+        // The viewport picks/terrain hover only from the UI thread.
+        static RAY_DIST_CACHE: std::sync::Mutex<Option<RayDistCache>> = std::sync::Mutex::new(None);
         let playing = self.game.is_playing();
         let key = RayDistKey {
             doc: self.game.doc.id,
@@ -381,9 +386,13 @@ impl Editor {
             dir: [ray.dir.x.to_bits(), ray.dir.y.to_bits(), ray.dir.z.to_bits()],
         };
         if !playing {
-            if let Some(hit) = RAY_DIST_CACHE.with(|c| {
-                c.borrow().as_ref().filter(|e| e.key == key).map(|e| e.hit)
-            }) {
+            if let Some(hit) = RAY_DIST_CACHE
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .as_ref()
+                .filter(|e| e.key == key)
+                .map(|e| e.hit)
+            {
                 return hit;
             }
         }
@@ -408,9 +417,7 @@ impl Editor {
         }
         let hit = best_t.is_finite().then_some(best_t);
         if !playing {
-            RAY_DIST_CACHE.with(|c| {
-                *c.borrow_mut() = Some(RayDistCache { key, hit });
-            });
+            *RAY_DIST_CACHE.lock().unwrap_or_else(|e| e.into_inner()) = Some(RayDistCache { key, hit });
         }
         hit
     }
@@ -2447,11 +2454,11 @@ impl Editor {
                     asset_ptr: usize,
                     asset_len: usize,
                 }
-                thread_local! {
-                    static SKINNED_OUTLINE_CACHE: std::cell::RefCell<
-                        Vec<(SkinnedOutlineKey, Option<(Vec3, Vec3)>, std::sync::Arc<IndexedTris>)>
-                    > = const { std::cell::RefCell::new(Vec::new()) };
-                }
+                // Process-global cache (was a thread_local to stay off
+                // `pthread_key_create`); the outline pass only runs on the UI thread.
+                static SKINNED_OUTLINE_CACHE: std::sync::Mutex<
+                    Vec<(SkinnedOutlineKey, Option<(Vec3, Vec3)>, std::sync::Arc<IndexedTris>)>
+                > = std::sync::Mutex::new(Vec::new());
                 let skey = SkinnedOutlineKey {
                     doc: self.game.doc.id,
                     tree: self.game.doc.tree_revision,
@@ -2461,22 +2468,26 @@ impl Editor {
                     asset_len: a.id.len(),
                 };
                 if !self.game.is_playing() {
-                    if let Some(hit) = SKINNED_OUTLINE_CACHE.with(|c| {
-                        c.borrow().iter().find(|(k, _, _)| *k == skey).map(|(_, b, t)| (*b, t.clone()))
-                    }) {
+                    if let Some(hit) = SKINNED_OUTLINE_CACHE
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .iter()
+                        .find(|(k, _, _)| *k == skey)
+                        .map(|(_, b, t)| (*b, t.clone()))
+                    {
                         return Some(hit);
                     }
                 }
                 let v = rustudio_render::skin::posed_triangles(&self.game.doc, *r, &a.id)?;
                 let entry = (triangle_bounds(&v), std::sync::Arc::new(IndexedTris::unshared(&v)));
                 if !self.game.is_playing() {
-                    SKINNED_OUTLINE_CACHE.with(|c| {
-                        let mut v = c.borrow_mut();
+                    {
+                        let mut v = SKINNED_OUTLINE_CACHE.lock().unwrap_or_else(|e| e.into_inner());
                         if v.len() >= 32 {
                             v.remove(0);
                         }
                         v.push((skey, entry.0, entry.1.clone()));
-                    });
+                    }
                 }
                 Some(entry)
             });
@@ -2533,36 +2544,32 @@ impl Editor {
         }
     }
 
-    fn cached_rig_overlay_joints(&self, rig_r: Ref) -> std::rc::Rc<Vec<(Ref, Ref, Vec3)>> {
-        thread_local! {
-            static RIG_OVERLAY_CACHE: std::cell::RefCell<
-                Option<((u64, u64, Ref), std::rc::Rc<Vec<(Ref, Ref, Vec3)>>)>
-            > = const { std::cell::RefCell::new(None) };
-        }
+    fn cached_rig_overlay_joints(&self, rig_r: Ref) -> std::sync::Arc<Vec<(Ref, Ref, Vec3)>> {
+        static RIG_OVERLAY_CACHE: std::sync::Mutex<
+            Option<((u64, u64, Ref), std::sync::Arc<Vec<(Ref, Ref, Vec3)>>)>,
+        > = std::sync::Mutex::new(None);
         let key = (self.game.doc.id, self.game.doc.tree_revision, rig_r);
-        RIG_OVERLAY_CACHE.with(|c| {
-            let mut borrow = c.borrow_mut();
-            if let Some((k, v)) = borrow.as_ref() {
-                if *k == key {
-                    return v.clone();
-                }
+        let mut borrow = RIG_OVERLAY_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((k, v)) = borrow.as_ref() {
+            if *k == key {
+                return v.clone();
             }
-            let rig = rustudio_engine::rig::Rig::read(&self.game.doc, rig_r);
-            let list: Vec<(Ref, Ref, Vec3)> = rig
-                .joints
-                .iter()
-                .filter(|j| {
-                    self.game
-                        .doc
-                        .class_of(j.motor)
-                        .is_some_and(|cl| matches!(cl.as_str(), "Motor6D" | "AnimationConstraint"))
-                })
-                .map(|j| (j.part0, j.part1, j.c0.pos))
-                .collect();
-            let rc = std::rc::Rc::new(list);
-            *borrow = Some((key, rc.clone()));
-            rc
-        })
+        }
+        let rig = rustudio_engine::rig::Rig::read(&self.game.doc, rig_r);
+        let list: Vec<(Ref, Ref, Vec3)> = rig
+            .joints
+            .iter()
+            .filter(|j| {
+                self.game
+                    .doc
+                    .class_of(j.motor)
+                    .is_some_and(|cl| matches!(cl.as_str(), "Motor6D" | "AnimationConstraint"))
+            })
+            .map(|j| (j.part0, j.part1, j.c0.pos))
+            .collect();
+        let rc = std::sync::Arc::new(list);
+        *borrow = Some((key, rc.clone()));
+        rc
     }
 
     /// Picks the nearest active rig joint pivot marker within screen-space hit radius (returns `joint.part1`).
@@ -4319,8 +4326,8 @@ impl Editor {
                             });
                         }
                     }
-                    GUI_DRAG.with(|g| {
-                        *g.borrow_mut() = Some(GuiDragState {
+                    {
+                        *gui_drag_lock() = Some(GuiDragState {
                             r,
                             handle,
                             start_pointer: p,
@@ -4336,7 +4343,7 @@ impl Editor {
                             snap_y: None,
                             extras,
                         });
-                    });
+                    }
                     return true;
                 }
             }
@@ -4360,7 +4367,7 @@ impl Editor {
             }
         }
 
-        let active = GUI_DRAG.with(|g| g.borrow().clone());
+        let active = gui_drag_lock().clone();
         if let Some(st) = active {
             if !self.game.doc.selection.contains(&st.r) {
                 self.finish_gui_2d_drag();
@@ -4661,13 +4668,11 @@ impl Editor {
                                 self.game.doc.set_prop_live(r, ustr("Position"), Variant::UDim2(new_pos));
                             }
                         }
-                        GUI_DRAG.with(|g| {
-                            if let Some(cur) = g.borrow_mut().as_mut() {
-                                cur.moved = true;
-                                cur.snap_x = snap_x;
-                                cur.snap_y = snap_y;
-                            }
-                        });
+                        if let Some(cur) = gui_drag_lock().as_mut() {
+                            cur.moved = true;
+                            cur.snap_x = snap_x;
+                            cur.snap_y = snap_y;
+                        }
                         ctx.request_repaint();
                     }
                 }
@@ -4683,7 +4688,7 @@ impl Editor {
     }
 
     pub(crate) fn finish_gui_2d_drag(&mut self) {
-        let Some(st) = GUI_DRAG.with(|g| g.borrow_mut().take()) else {
+        let Some(st) = gui_drag_lock().take() else {
             return;
         };
         let mut changes = Vec::new();
@@ -4757,7 +4762,7 @@ impl Editor {
         }
 
         // Smart alignment guide lines while moving or resizing.
-        let active_drag = GUI_DRAG.with(|g| g.borrow().clone());
+        let active_drag = gui_drag_lock().clone();
         if let Some(st) = active_drag.as_ref().filter(|s| s.moved) {
             let parent_col = pal.danger;
             let sib_col = pal.info;

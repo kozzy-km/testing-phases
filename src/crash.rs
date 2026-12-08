@@ -37,7 +37,9 @@ const DOWNLOADS_EXPORT_MARKER: &str = "=== Exported to Download/Rustudio/crashes
 const EXPORTED_DOWNLOADS_INDEX: &str = ".exported_downloads";
 
 /// Size of the pre-formatted static header buffer read by the async-signal-safe handler.
-const SIGNAL_HEADER_CAP: usize = 4096;
+/// Graphics line adds ~250 bytes over the pre-graphics header; keep the cap
+/// comfortably above that so device lines are not the ones truncated.
+const SIGNAL_HEADER_CAP: usize = 4608;
 
 /// Where crash reports live.
 ///
@@ -91,6 +93,11 @@ pub struct CrashContext {
     pub build_profile: String,
     pub device_info: DeviceInfo,
     pub gpu_info: String,
+    /// Graphics options plus the governors' live readings at crash time
+    /// (preset + knobs + Automatic level / resolution scale when driving).
+    /// Rebuilt at most once per second by `maybe_refresh_graphics` so the
+    /// pre-formatted signal header never holds minute-old governor values.
+    pub graphics_info: String,
     pub recent_logs: VecDeque<String>,
 }
 
@@ -233,13 +240,14 @@ impl CrashContext {
             },
             device_info: DeviceInfo::collect(),
             gpu_info: "Unknown (not yet initialized)".to_string(),
+            graphics_info: rustudio_core::rustudio_settings::graphics_report_line(),
             recent_logs: VecDeque::with_capacity(MAX_RECENT_LOGS),
         }
     }
 
     fn format_static_header(&self) -> String {
         format!(
-            "App: Rustudio {} ({})\nTarget: {}/{} ({})\nPID: {}\nGPU: {}\n{}\n",
+            "App: Rustudio {} ({})\nTarget: {}/{} ({})\nPID: {}\nGPU: {}\nGraphics: {}\n{}\n",
             self.app_version,
             self.git_commit,
             self.target_os,
@@ -247,6 +255,7 @@ impl CrashContext {
             self.build_profile,
             std::process::id(),
             self.gpu_info,
+            self.graphics_info,
             self.device_info.format_lines(),
         )
     }
@@ -398,11 +407,48 @@ pub fn recoverable<R>(f: impl FnOnce() -> R) -> std::thread::Result<R> {
     out
 }
 
+/// Rebuilds the graphics line and the signal header, at most once per second.
+/// Called from the frame loop: between calls the process behaves exactly as
+/// before, and the refresh only happens when governor values or settings may
+/// have moved. The header is what survives a black-screen crash, so it must
+/// not hold minute-old governor readings.
+pub fn maybe_refresh_graphics() {
+    static LAST: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+    let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    let now = std::time::Instant::now();
+    if let Some(t) = *last {
+        if now.duration_since(t) < std::time::Duration::from_secs(1) {
+            return;
+        }
+    }
+    *last = Some(now);
+    let info = rustudio_core::rustudio_settings::graphics_report_line();
+    // refresh_signal_header must run while CONTEXT is held (it serializes
+    // writers into the inactive slot), exactly like set_gpu_info does.
+    let mut ctx = context_mutex().lock().unwrap_or_else(|e| e.into_inner());
+    if ctx.graphics_info == info {
+        return;
+    }
+    ctx.graphics_info = info;
+    let hdr = ctx.format_static_header();
+    refresh_signal_header(&hdr);
+}
+
 /// Updates the GPU / Vulkan adapter info included in crash reports and the
 /// pre-formatted signal handler header.
 pub fn set_gpu_info(info: String) {
     let mut ctx = context_mutex().lock().unwrap_or_else(|e| e.into_inner());
     ctx.gpu_info = info;
+    let hdr = ctx.format_static_header();
+    refresh_signal_header(&hdr);
+}
+
+/// Updates the Graphics line (preset + knobs + governor readings) included in
+/// crash reports and the pre-formatted signal handler header. Called at
+/// startup and kept fresh by [`maybe_refresh_graphics`].
+pub fn set_graphics_info(info: String) {
+    let mut ctx = context_mutex().lock().unwrap_or_else(|e| e.into_inner());
+    ctx.graphics_info = info;
     let hdr = ctx.format_static_header();
     refresh_signal_header(&hdr);
 }

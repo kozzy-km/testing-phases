@@ -26,7 +26,6 @@
 //!   orthographic — rustudio behaves as the flag-on Studio: camera.rs
 //!   (projection, rays), render.rs (no sky), library.luau (rays / points).
 
-use std::cell::RefCell;
 use std::collections::HashMap;
 
 use glam::{Mat3, Quat, Vec3};
@@ -48,9 +47,8 @@ struct Interp {
     dur: f64,
 }
 
-thread_local! {
-    static INTERP: RefCell<HashMap<(u64, Ref), Interp>> = RefCell::new(HashMap::new());
-}
+/// Process-global (was a thread_local to stay off `pthread_key_create`).
+static INTERP: std::sync::OnceLock<std::sync::Mutex<HashMap<(u64, Ref), Interp>>> = std::sync::OnceLock::new();
 
 fn aspect(lua: &Lua, cam: Ref) -> mlua::Result<f32> {
     let w = world(lua)?;
@@ -147,12 +145,10 @@ pub fn call(lua: &Lua, name: &str, this: Ref, class: &str, args: &MultiValue) ->
             } else {
                 to
             };
-            INTERP.with(|m| {
-                m.borrow_mut().insert(
-                    (doc_id, this),
-                    Interp { from, to: target, focus_from, focus_to: focus, t: 0.0, dur },
-                )
-            });
+            INTERP.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner()).insert(
+                (doc_id, this),
+                Interp { from, to: target, focus_from, focus_to: focus, t: 0.0, dur },
+            );
             none()
         })(),
         _ => return None,
@@ -282,8 +278,8 @@ pub fn step(lua: &Lua, dt: f64) -> mlua::Result<()> {
         Err(_) => return Ok(()),
     };
     let mut moves: Vec<(Ref, Xform, Xform, bool)> = Vec::new();
-    INTERP.with(|m| {
-        let mut m = m.borrow_mut();
+    {
+        let mut m = INTERP.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner());
         m.retain(|(id, cam), it| {
             if *id != doc_id {
                 return true;
@@ -298,7 +294,7 @@ pub fn step(lua: &Lua, dt: f64) -> mlua::Result<()> {
             moves.push((*cam, cf, focus, done));
             !done
         });
-    });
+    }
     for (cam, cf, focus, done) in moves {
         if !world(lua)?.d().exists(cam) {
             continue;
@@ -382,5 +378,5 @@ mod tests {
 }
 
 pub(super) fn clear_doc(doc_id: u64) {
-    INTERP.with(|m| m.borrow_mut().retain(|(d, _), _| *d != doc_id));
+    INTERP.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner()).retain(|(d, _), _| *d != doc_id);
 }

@@ -1831,12 +1831,21 @@ fn humanoid_child(d: &Document, model: Ref) -> Option<Ref> {
         journal_pos: u64,
         map: rustc_hash::FxHashMap<Ref, (Option<Ref>, usize)>,
     }
-    thread_local! {
-        static MEMO: std::cell::RefCell<Memo> = Default::default();
-    }
+    // Process-global (was a thread_local to stay off `pthread_key_create`).
+    static MEMO: std::sync::OnceLock<std::sync::Mutex<Memo>> = std::sync::OnceLock::new();
     let children = d.dom.get_by_ref(model)?.children().len();
-    MEMO.with(|m| {
-        let mut m = m.borrow_mut();
+    {
+        let mut m = MEMO
+            .get_or_init(|| {
+                std::sync::Mutex::new(Memo {
+                    doc: 0,
+                    tree_revision: 0,
+                    journal_pos: 0,
+                    map: rustc_hash::FxHashMap::default(),
+                })
+            })
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         if m.doc != d.id || m.map.len() > 4096 {
             m.doc = d.id;
             m.map.clear();
@@ -1879,7 +1888,7 @@ fn humanoid_child(d: &Document, model: Ref) -> Option<Ref> {
         let h = d.find_child(model, "Humanoid");
         m.map.insert(model, (h, children));
         h
-    })
+    }
 }
 
 pub fn fire_humanoid_touched(rt: &crate::runtime::Runtime, a: Ref, b: Ref) {

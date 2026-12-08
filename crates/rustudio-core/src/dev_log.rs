@@ -425,6 +425,9 @@ pub fn report_text() -> String {
     for (k, v) in device_rows() {
         out.push_str(&format!("{k}: {v}\n"));
     }
+    out.push_str("\n-- Graphics --\n");
+    out.push_str(&crate::rustudio_settings::graphics_report_line());
+    out.push('\n');
     out.push_str("\n-- Memory --\n");
     let (rows, rss, rest) = mem_rows();
     out.push_str(&format!("Resident (RSS): {}\n", fmt_bytes(rss)));

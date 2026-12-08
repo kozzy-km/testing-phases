@@ -16,7 +16,6 @@
 //! section change cross-fades and slides, and cards arrive a few milliseconds
 //! apart. All of it is gated on `crate::motion`.
 
-use std::cell::RefCell;
 use std::time::Instant;
 
 use egui::{Context, Pos2, Rect};
@@ -102,41 +101,48 @@ struct Fx {
     search_at: Option<Instant>,
 }
 
-thread_local! {
-    static FX: RefCell<Fx> = RefCell::new(Fx::default());
+static FX: std::sync::OnceLock<std::sync::Mutex<Fx>> = std::sync::OnceLock::new();
+
+/// Process-global storage for the Start Page motion state (was a thread_local
+/// to stay off `pthread_key_create`; the UI runs on one thread and a poisoned
+/// lock just means a frame of stale animation, so it recovers instead of panicking).
+fn fx_lock() -> std::sync::MutexGuard<'static, Fx> {
+    FX.get_or_init(|| std::sync::Mutex::new(Fx::default()))
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
 }
 
 /// Publish this frame's metrics and return them.
 pub fn begin(ctx: &Context) -> Metrics {
     let m = Metrics::of(ctx.content_rect());
-    FX.with(|f| {
-        let mut f = f.borrow_mut();
+    {
+        let mut f = fx_lock();
         f.metrics = Some(m);
         f.card_n = 0;
         if f.born.is_none() {
             f.born = Some(Instant::now());
         }
-    });
+    };
     m
 }
 
 /// This frame's metrics, or a sane default if the page has not begun.
 pub fn metrics() -> Metrics {
-    FX.with(|f| f.borrow().metrics).unwrap_or_else(|| Metrics::of(Rect::from_min_size(Pos2::ZERO, egui::vec2(1000.0, 460.0))))
+    fx_lock().metrics.unwrap_or_else(|| Metrics::of(Rect::from_min_size(Pos2::ZERO, egui::vec2(1000.0, 460.0))))
 }
 
 /// Reset when the Start Page closes, so reopening replays the arrival.
 pub fn end() {
-    FX.with(|f| {
-        let mut f = f.borrow_mut();
+    {
+        let mut f = fx_lock();
         *f = Fx::default();
-    });
+    };
 }
 
 /// The height of the scroll viewport cards measure against, or a sensible
 /// default if unset. Stored in logical points; call before painting cards.
 pub fn set_edge_viewport(r: Rect) {
-    FX.with(|f| f.borrow_mut().edge_viewport = Some(r));
+    fx_lock().edge_viewport = Some(r);
 }
 
 fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
@@ -149,7 +155,7 @@ fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
 /// recede — main cards a touch larger than life, far cards a touch smaller
 /// and fainter. Returns `(scale, alpha)`; both are 1 near the middle.
 pub fn edge_depth(y: f32) -> (f32, f32) {
-    let view = FX.with(|f| f.borrow().edge_viewport);
+    let view = fx_lock().edge_viewport;
     let Some(v) = view else {
         return (1.0, 1.0);
     };
@@ -169,7 +175,7 @@ pub fn entrance(ctx: &Context, slot: u32) -> f32 {
     if !crate::motion::enabled() {
         return 1.0;
     }
-    let born = FX.with(|f| f.borrow().born);
+    let born = fx_lock().born;
     let Some(born) = born else {
         return 1.0;
     };
@@ -188,8 +194,8 @@ pub fn pop(ctx: &Context) -> f32 {
     if !crate::motion::enabled() {
         return 1.0;
     }
-    FX.with(|f| {
-        let mut f = f.borrow_mut();
+    {
+        let mut f = fx_lock();
         if f.pop_at.is_none() {
             f.pop_at = Some(Instant::now());
         }
@@ -203,7 +209,7 @@ pub fn pop(ctx: &Context) -> f32 {
             return 1.0;
         }
         crate::motion::spring(t)
-    })
+    }
 }
 
 /// The traveling accent pill behind the active bottom-bar tab.
@@ -215,8 +221,8 @@ pub fn pop(ctx: &Context) -> f32 {
 pub fn bar_pill(ctx: &Context, target: Option<Rect>) -> Option<Rect> {
     let anim = crate::motion::enabled();
     let dt = ctx.input(|i| i.stable_dt).clamp(0.0, 0.05);
-    FX.with(|f| {
-        let mut f = f.borrow_mut();
+    {
+        let mut f = fx_lock();
         let Some(t) = target else {
             // No active tab on screen (e.g. mid-transition): keep the pill
             // where it was so it does not jump when the tab comes back.
@@ -239,12 +245,12 @@ pub fn bar_pill(ctx: &Context, target: Option<Rect>) -> Option<Rect> {
         let r = Rect::from_min_size(Pos2::new(x, t.min.y), egui::vec2(f.pill_w, t.height()));
         f.pill_draw = Some(r);
         Some(r)
-    })
+    }
 }
 
 /// The pill rect to paint this frame, behind the tabs.
 pub fn pill_to_paint() -> Option<Rect> {
-    FX.with(|f| f.borrow().pill_draw)
+    fx_lock().pill_draw
 }
 
 /// Horizontal offset for the section body, after a section change.
@@ -257,15 +263,15 @@ pub fn pill_to_paint() -> Option<Rect> {
 /// tab no longer replays the whole arrival.
 pub fn section(ctx: &Context, key: &str) -> f32 {
     if !crate::motion::enabled() {
-        FX.with(|f| {
-            let mut f = f.borrow_mut();
+        {
+            let mut f = fx_lock();
             f.section = key.to_string();
             f.section_at = None;
-        });
+        };
         return 0.0;
     }
-    FX.with(|f| {
-        let mut f = f.borrow_mut();
+    {
+        let mut f = fx_lock();
         if f.section != key {
             f.section = key.to_string();
             f.section_at = Some(Instant::now());
@@ -280,7 +286,7 @@ pub fn section(ctx: &Context, key: &str) -> f32 {
             return 0.0;
         }
         12.0 * (1.0 - t)
-    })
+    }
 }
 
 /// Publish the current search query. Called every frame; when the trimmed
@@ -288,14 +294,14 @@ pub fn section(ctx: &Context, key: &str) -> f32 {
 /// instead of snapping from one filter to the next.
 pub fn search_changed(query: &str) {
     let key = query.trim().to_lowercase();
-    FX.with(|f| {
-        let mut f = f.borrow_mut();
+    {
+        let mut f = fx_lock();
         if f.search_key == key {
             return;
         }
         f.search_key = key;
         f.search_at = if crate::motion::enabled() { Some(Instant::now()) } else { None };
-    });
+    };
 }
 
 /// A card's "breathe" while the search filter changes: it dips smaller and
@@ -306,8 +312,8 @@ pub fn search_breathe(ctx: &Context, index: usize) -> f32 {
     if !crate::motion::enabled() {
         return 1.0;
     }
-    FX.with(|f| {
-        let f = f.borrow();
+    {
+        let f = fx_lock();
         let Some(at) = f.search_at else { return 1.0 };
         let elapsed = at.elapsed().as_secs_f32();
         if elapsed > 0.5 {
@@ -317,7 +323,7 @@ pub fn search_breathe(ctx: &Context, index: usize) -> f32 {
         let lead = (index as f32 * 0.016).min(0.15);
         let t = ((elapsed - lead) / 0.30).clamp(0.0, 1.0);
         0.58 + 0.42 * crate::motion::spring(t)
-    })
+    }
 }
 
 /// The next card's slot in this frame's cascade. Cards are drawn in order, so a
@@ -326,12 +332,12 @@ pub fn search_breathe(ctx: &Context, index: usize) -> f32 {
 /// The index is de-linearized a little (early cards lead, later cards
 /// follow in a tighter pack) so the wave reads organic, not metronomic.
 pub fn next_card() -> usize {
-    FX.with(|f| {
-        let mut f = f.borrow_mut();
+    {
+        let mut f = fx_lock();
         let i = f.card_n;
         f.card_n += 1;
         i
-    })
+    }
 }
 
 /// A card's arrival, staggered by its index so a grid cascades in.
@@ -343,8 +349,8 @@ pub fn card(ctx: &Context, index: usize) -> f32 {
     if !crate::motion::enabled() {
         return 1.0;
     }
-    FX.with(|f| {
-        let f = f.borrow();
+    {
+        let f = fx_lock();
         let Some(born) = f.born else { return 1.0 };
         // A slower, more deliberate wave; the last card settles by ~0.8s.
         let elapsed = born.elapsed().as_secs_f32();
@@ -356,7 +362,7 @@ pub fn card(ctx: &Context, index: usize) -> f32 {
         let lead = 0.34 * (eased_index as f32 / 11.0).clamp(0.0, 1.0);
         let t = ((elapsed - 0.05 - lead * 0.55) / 0.42).clamp(0.0, 1.0);
         crate::motion::spring(t)
-    })
+    }
 }
 
 #[cfg(test)]

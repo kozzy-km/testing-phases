@@ -469,12 +469,11 @@ struct PropPlan {
 }
 
 /// None when the class isn't in the reflection database (prop gives None).
-fn prop_plan(class: Ustr, key: Ustr) -> Option<std::rc::Rc<PropPlan>> {
-    thread_local! {
-        static PLANS: std::cell::RefCell<rustc_hash::FxHashMap<(Ustr, Ustr), Option<std::rc::Rc<PropPlan>>>> =
-            Default::default();
-    }
-    if let Some(p) = PLANS.with(|m| m.borrow().get(&(class, key)).cloned()) {
+fn prop_plan(class: Ustr, key: Ustr) -> Option<std::sync::Arc<PropPlan>> {
+    // Process-global (was a thread_local to stay off `pthread_key_create`).
+    static PLANS: std::sync::OnceLock<std::sync::Mutex<rustc_hash::FxHashMap<(Ustr, Ustr), Option<std::sync::Arc<PropPlan>>>>> =
+        std::sync::OnceLock::new();
+    if let Some(p) = PLANS.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner()).get(&(class, key)).cloned() {
         return p;
     }
     let name = key.as_str();
@@ -482,7 +481,7 @@ fn prop_plan(class: Ustr, key: Ustr) -> Option<std::rc::Rc<PropPlan>> {
         let db = db();
         let Some(c) = db.classes.get(class.as_str()) else {
             // Newer than the reflection database: only a measured default.
-            return Some(std::rc::Rc::new(PropPlan {
+            return Some(std::sync::Arc::new(PropPlan {
                 stored_as: None,
                 twin: None,
                 fixed: Some(studio_default(class.as_str(), name)?),
@@ -534,7 +533,7 @@ fn prop_plan(class: Ustr, key: Ustr) -> Option<std::rc::Rc<PropPlan>> {
             Some(ch) if ch.is_ascii_lowercase() => Some(ch.to_ascii_uppercase().to_string() + chars.as_str()),
             _ => None,
         };
-        Some(std::rc::Rc::new(PropPlan {
+        Some(std::sync::Arc::new(PropPlan {
             stored_as: stored_as.map(|s| ustr(&s)),
             twin: twin.map(ustr),
             fixed,
@@ -543,7 +542,7 @@ fn prop_plan(class: Ustr, key: Ustr) -> Option<std::rc::Rc<PropPlan>> {
             upper,
         }))
     })();
-    PLANS.with(|m| m.borrow_mut().insert((class, key), plan.clone()));
+    PLANS.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner()).insert((class, key), plan.clone());
     plan
 }
 
@@ -746,11 +745,9 @@ pub fn is_a(class: &str, base: &str) -> bool {
     // base first: interning both names for the key (two locked, hashed
     // lookups in the global string table) was the single largest cost of
     // a property read from Luau (Ustr::from: 10-14 % of a Play frame).
-    thread_local! {
-        static CACHE: std::cell::RefCell<rustc_hash::FxHashMap<Box<str>, rustc_hash::FxHashMap<Box<str>, bool>>> =
-            Default::default();
-    }
-    if let Some(v) = CACHE.with(|c| c.borrow().get(base).and_then(|m| m.get(class).copied())) {
+    static CACHE: std::sync::OnceLock<std::sync::Mutex<rustc_hash::FxHashMap<Box<str>, rustc_hash::FxHashMap<Box<str>, bool>>>> =
+        std::sync::OnceLock::new();
+    if let Some(v) = CACHE.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner()).get(base).and_then(|m| m.get(class).copied()) {
         return v;
     }
     let db = db();
@@ -760,7 +757,7 @@ pub fn is_a(class: &str, base: &str) -> bool {
         // ParticleEmitter2D…): the API dump's hierarchy.
         None => crate::api::get().is_some_and(|a| a.is_a(class, base)),
     };
-    CACHE.with(|c| c.borrow_mut().entry(base.into()).or_default().insert(class.into(), v));
+    CACHE.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner()).entry(base.into()).or_default().insert(class.into(), v);
     v
 }
 

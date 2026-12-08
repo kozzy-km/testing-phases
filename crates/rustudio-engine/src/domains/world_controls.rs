@@ -35,7 +35,6 @@
 //!   RootPart under Workspace. AirController.LinearImpulse reads back what
 //!   was written.
 
-use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use glam::{Vec2, Vec3};
@@ -78,13 +77,12 @@ struct State {
     staged: BTreeMap<String, Val>,
 }
 
-thread_local! {
-    static STATES: RefCell<HashMap<(u64, Ref), State>> = RefCell::new(HashMap::new());
-    /// (document, platform) → (humanoid, its SkateboardController if mounted).
-    static BOARDS: RefCell<HashMap<(u64, Ref), (Ref, Option<Ref>)>> = RefCell::new(HashMap::new());
-    /// (document, controller) → bound buttons → last held state.
-    static BUTTONS: RefCell<HashMap<(u64, Ref), HashMap<u32, bool>>> = RefCell::new(HashMap::new());
-}
+/// Process-global (was thread_locals to stay off `pthread_key_create`).
+static STATES: std::sync::OnceLock<std::sync::Mutex<HashMap<(u64, Ref), State>>> = std::sync::OnceLock::new();
+/// (document, platform) → (humanoid, its SkateboardController if mounted).
+static BOARDS: std::sync::OnceLock<std::sync::Mutex<HashMap<(u64, Ref), (Ref, Option<Ref>)>>> = std::sync::OnceLock::new();
+/// (document, controller) → bound buttons → last held state.
+static BUTTONS: std::sync::OnceLock<std::sync::Mutex<HashMap<(u64, Ref), HashMap<u32, bool>>>> = std::sync::OnceLock::new();
 
 fn kind_name(k: Kind) -> &'static str {
     match k {
@@ -183,17 +181,18 @@ pub fn call(lua: &Lua, name: &str, this: Ref, class: &str, args: &MultiValue) ->
                 }
                 let b = enum_of(&arg(args, 1), "Button").ok_or_else(|| missing(1))?;
                 let id = world(lua)?.d().id;
-                BUTTONS.with(|m| m.borrow_mut().entry((id, this)).or_default().insert(b, false));
+                BUTTONS.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner()).entry((id, this)).or_default().insert(b, false);
                 none()
             })(),
             "UnbindButton" => (|| {
                 let b = enum_of(&arg(args, 1), "Button").ok_or_else(|| missing(1))?;
                 let id = world(lua)?.d().id;
-                BUTTONS.with(|m| {
-                    if let Some(x) = m.borrow_mut().get_mut(&(id, this)) {
+                {
+                    let mut m = BUTTONS.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner());
+                    if let Some(x) = m.get_mut(&(id, this)) {
                         x.remove(&b);
                     }
-                });
+                }
                 none()
             })(),
             "GetButton" | "getButton" => (|| {
@@ -202,7 +201,7 @@ pub fn call(lua: &Lua, name: &str, this: Ref, class: &str, args: &MultiValue) ->
                     let w = world(lua)?;
                     (w.d().id, w.side == Side::Client && w.keys_down.contains(button_key(b)))
                 };
-                let bound = BUTTONS.with(|m| m.borrow().get(&(id, this)).is_some_and(|x| x.contains_key(&b)));
+                let bound = BUTTONS.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner()).get(&(id, this)).is_some_and(|x| x.contains_key(&b));
                 if !bound {
                     return Err(rt_err("Button has not been bound. Call BindButton first."));
                 }
@@ -233,7 +232,10 @@ pub fn call(lua: &Lua, name: &str, this: Ref, class: &str, args: &MultiValue) ->
 fn control_state(lua: &Lua, name: &str, this: Ref, args: &MultiValue) -> Option<mlua::Result<MultiValue>> {
     let id = world(lua).ok()?.d().id;
     let with = |f: &mut dyn FnMut(&mut State) -> mlua::Result<MultiValue>| {
-        STATES.with(|s| f(s.borrow_mut().entry((id, this)).or_default()))
+        {
+            let mut s = STATES.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner());
+            f(s.entry((id, this)).or_default())
+        }
     };
     let nums = |i: usize, d: f64| num_arg(args, i).unwrap_or(d);
     Some(match name {
@@ -295,12 +297,16 @@ fn control_state(lua: &Lua, name: &str, this: Ref, args: &MultiValue) -> Option<
             })
         })(),
         "GetState" => {
-            let m = STATES.with(|s| s.borrow().get(&(id, this)).map(|st| pick(st, &arg(args, 1), false))).unwrap_or_default();
+            let m = STATES.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner()).get(&(id, this)).map(|st| pick(st, &arg(args, 1), false)).unwrap_or_default();
             dict(lua, &m).map(Value::Table).and_then(one)
         }
         "GetChangedState" => {
             let (a, b) = STATES
-                .with(|s| s.borrow().get(&(id, this)).map(|st| (pick(st, &arg(args, 1), true), pick(st, &arg(args, 2), false))))
+                .get_or_init(Default::default)
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .get(&(id, this))
+                .map(|st| (pick(st, &arg(args, 1), true), pick(st, &arg(args, 2), false)))
                 .unwrap_or_default();
             let diff: BTreeMap<String, Val> =
                 b.into_iter().filter(|(k, v)| a.get(k) != Some(v)).collect();
@@ -327,7 +333,7 @@ pub fn prop_get(lua: &Lua, r: Ref, class: &str, key: &str) -> mlua::Result<Optio
         ("AirController", "LinearImpulse") => vec3(lua, v3p(world(lua)?.d(), r, key).unwrap_or(Vec3::ZERO))?,
         ("SkateboardPlatform", "Controller" | "ControllingHumanoid") => {
             let id = world(lua)?.d().id;
-            let b = BOARDS.with(|m| m.borrow().get(&(id, r)).copied());
+            let b = BOARDS.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner()).get(&(id, r)).copied();
             let v = match (key, b) {
                 ("Controller", Some((_, Some(c)))) => c,
                 ("ControllingHumanoid", Some((h, _))) => h,
@@ -425,7 +431,7 @@ fn skateboards(lua: &Lua) -> mlua::Result<()> {
         if boards.is_empty() {
             return Ok(());
         }
-        let taken: Vec<Ref> = BOARDS.with(|m| m.borrow().keys().filter(|(i, _)| *i == d.id).map(|(_, r)| *r).collect());
+        let taken: Vec<Ref> = BOARDS.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner()).keys().filter(|(i, _)| *i == d.id).map(|(_, r)| *r).collect();
         let mut v = Vec::new();
         for b in boards.iter().copied().filter(|b| !taken.contains(b) && d.exists(*b)) {
             let (Some(bx), Some(bs)) = (xf(d, b, "CFrame"), v3p(d, b, "Size")) else { continue };
@@ -452,7 +458,7 @@ fn skateboards(lua: &Lua) -> mlua::Result<()> {
     for (b, h, same_model) in mounts {
         let id = world(lua)?.d().id;
         let controller = if same_model { Some(crate::runtime::ext::create_any(lua, "SkateboardController")?) } else { None };
-        BOARDS.with(|m| m.borrow_mut().insert((id, b), (h, controller)));
+        BOARDS.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner()).insert((id, b), (h, controller));
         let was = matches!(world(lua)?.d().prop(h, "PlatformStand"), Some(Variant::Bool(true)));
         store_prop(lua, h, "PlatformStand", Variant::Bool(true))?;
         if !was {
@@ -481,14 +487,12 @@ pub fn step(lua: &Lua) -> mlua::Result<()> {
     let (id, live, keys, client) = {
         let w = world(lua)?;
         let d = w.d();
-        let live: HashSet<Ref> = STATES.with(|s| {
-            s.borrow().keys().filter(|(i, r)| *i == d.id && in_workspace(d, *r)).map(|(_, r)| *r).collect()
-        });
+        let live: HashSet<Ref> = STATES.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner()).keys().filter(|(i, r)| *i == d.id && in_workspace(d, *r)).map(|(_, r)| *r).collect();
         (d.id, live, w.keys_down.clone(), w.side == Side::Client)
     };
     let mut changed = Vec::new();
-    STATES.with(|s| {
-        let mut s = s.borrow_mut();
+    {
+        let mut s = STATES.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner());
         s.retain(|(i, r), _| *i != id || world(lua).is_ok_and(|w| w.d().exists(*r)));
         for r in &live {
             if let Some(st) = s.get_mut(&(id, *r)) {
@@ -501,10 +505,11 @@ pub fn step(lua: &Lua) -> mlua::Result<()> {
                 }
             }
         }
-    });
+    }
     let mut presses = Vec::new();
-    BUTTONS.with(|b| {
-        for ((i, r), m) in b.borrow_mut().iter_mut() {
+    {
+        let mut b = BUTTONS.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner());
+        for ((i, r), m) in b.iter_mut() {
             if *i != id {
                 continue;
             }
@@ -516,7 +521,7 @@ pub fn step(lua: &Lua) -> mlua::Result<()> {
                 }
             }
         }
-    });
+    }
     let mut w = world(lua)?;
     for r in changed {
         w.fire(r, "OnStateChanged", vec![]);
@@ -576,7 +581,7 @@ mod tests {
 }
 
 pub(super) fn clear_doc(doc_id: u64) {
-    STATES.with(|m| m.borrow_mut().retain(|(d, _), _| *d != doc_id));
-    BOARDS.with(|m| m.borrow_mut().retain(|(d, _), _| *d != doc_id));
-    BUTTONS.with(|m| m.borrow_mut().retain(|(d, _), _| *d != doc_id));
+    STATES.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner()).retain(|(d, _), _| *d != doc_id);
+    BOARDS.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner()).retain(|(d, _), _| *d != doc_id);
+    BUTTONS.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner()).retain(|(d, _), _| *d != doc_id);
 }

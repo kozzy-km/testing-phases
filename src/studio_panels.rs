@@ -513,12 +513,13 @@ impl Editor {
                     } else {
                         &[]
                     };
-                    thread_local! {
-                        static CACHE: std::cell::RefCell<InsertClassCache> =
-                            std::cell::RefCell::new(InsertClassCache::default());
-                    }
-                    CACHE.with(|cell| {
-                        let mut cache = cell.borrow_mut();
+                    static INSERT_CACHE: std::sync::OnceLock<std::sync::Mutex<InsertClassCache>> =
+                        std::sync::OnceLock::new();
+                    {
+                        let mut cache = INSERT_CACHE
+                            .get_or_init(|| std::sync::Mutex::new(InsertClassCache::default()))
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner());
                         let meta_len = meta.len();
                         let api_ready = api.is_some();
                         if !cache.initialized
@@ -531,7 +532,7 @@ impl Editor {
                             cache.meta_len = meta_len;
                             cache.api_ready = api_ready;
                             cache.initialized = true;
-                            // Two statements: `cache` is a RefMut, so its fields
+                            // Two statements: `cache` is a MutexGuard, so its fields
                             // cannot be borrowed separately in one expression.
                             let prev = cache.entries.clone();
                             cache.prev = prev;
@@ -682,7 +683,7 @@ impl Editor {
                                 }
                             });
                         pop.scroll = scroll.state.offset.y;
-                    });
+                    }
                 });
             });
         crate::exit_fx::handled(area.response.layer_id);

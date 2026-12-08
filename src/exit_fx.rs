@@ -31,7 +31,6 @@
 //!   surface that big is a full dialog, which animates through `window_fx`.
 //! * With **Interface animations off** nothing is snapshotted at all.
 
-use std::cell::RefCell;
 use std::collections::HashMap;
 use std::time::Instant;
 
@@ -73,21 +72,28 @@ struct State {
     handled: HashMap<LayerId, Instant>,
 }
 
-thread_local! {
-    static STATE: RefCell<State> = RefCell::new(State::default());
+static STATE: std::sync::OnceLock<std::sync::Mutex<State>> = std::sync::OnceLock::new();
+
+/// Process-global storage for the exit-animation state (was a thread_local to
+/// stay off `pthread_key_create`; the UI runs on one thread, and a poisoned
+/// lock just means "skip a frame of fading", so it resets instead of panicking).
+fn state() -> &'static std::sync::Mutex<State> {
+    STATE.get_or_init(|| std::sync::Mutex::new(State::default()))
+}
+
+fn state_lock() -> std::sync::MutexGuard<'static, State> {
+    state().lock().unwrap_or_else(|e| e.into_inner())
 }
 
 /// Declare that `layer_id` animates its own exit, so this module leaves it alone.
 /// Call it every frame the surface is drawn (the set is cleared each tick).
 pub fn handled(layer_id: LayerId) {
-    STATE.with(|s| {
-        s.borrow_mut().handled.insert(layer_id, Instant::now());
-    });
+    state_lock().handled.insert(layer_id, Instant::now());
 }
 
 /// How many surfaces are still fading out. A profiler counter (E1).
 pub fn ghost_count() -> usize {
-    STATE.with(|s| s.borrow().ghosts.len())
+    state_lock().ghosts.len()
 }
 
 /// True while another module owns this layer's exit.
@@ -102,19 +108,17 @@ pub fn tick(ctx: &Context) {
     // the snapshot (`ui_exit_fx_capture`) and the fade (`ui_exit_fx_fade`).
     let _p = rustudio_core::bench::scope("ui_exit_fx");
     if !crate::motion::enabled() {
-        STATE.with(|s| {
-            let mut s = s.borrow_mut();
-            s.seen.clear();
-            s.ghosts.clear();
-            s.handled.clear();
-        });
+        let mut s = state_lock();
+        s.seen.clear();
+        s.ghosts.clear();
+        s.handled.clear();
         return;
     }
 
     let _capture = rustudio_core::bench::scope("ui_exit_fx_capture");
     let visible = ctx.memory(|m| m.areas().visible_layer_ids());
-    let now: HashMap<LayerId, Seen> = STATE.with(|s| {
-        let mut guard = s.borrow_mut();
+    let now: HashMap<LayerId, Seen> = {
+        let mut guard = state_lock();
         let state = &mut *guard;
         // Disjoint field borrows, so the capture can *remove* each layer it
         // still sees (moving its `Vec` instead of cloning it) while `handled`
@@ -150,12 +154,18 @@ pub fn tick(ctx: &Context) {
             });
         }
         now
-    });
+    };
     drop(_capture);
 
     let ghost_layer = LayerId::new(GHOST_LAYER, egui::Id::new("rforge_exit_fx"));
-    let animating = STATE.with(|s| {
-        let mut state = s.borrow_mut();
+    // Collect the faded shapes under the state lock, but emit them after it
+    // drops: `ctx.graphics_mut` takes the context lock, and waiting for it
+    // while holding the state lock can wedge every other user of the process
+    // global — a sibling that wins the context lock and is itself blocked on
+    // this one. Nothing process-global is touched inside `graphics_mut`.
+    let paint: Option<Vec<(egui::Rect, egui::Shape)>> = {
+        let mut state = state_lock();
+        let state = &mut *state;
         // A layer that had shapes last frame and has none now has closed.
         let closed = closed_shapes(&state.seen, &now, &state.handled);
         let at = Instant::now();
@@ -167,23 +177,33 @@ pub fn tick(ctx: &Context) {
 
         state.ghosts.retain(|g| g.at.elapsed().as_secs_f32() < EXIT);
         if state.ghosts.is_empty() {
-            return false;
-        }
-        let _fade = rustudio_core::bench::scope("ui_exit_fx_fade");
-        ctx.graphics_mut(|g| {
-            let list = g.entry(ghost_layer);
+            None
+        } else {
+            let _fade = rustudio_core::bench::scope("ui_exit_fx_fade");
+            let mut paint = Vec::new();
             for ghost in &state.ghosts {
                 let t = crate::motion::ease_out(ghost.at.elapsed().as_secs_f32() / EXIT);
                 let a = 1.0 - t;
                 for cs in &ghost.shapes {
                     let mut shape = cs.shape.clone();
                     fade_shape(&mut shape, a);
-                    list.add(cs.clip_rect, shape);
+                    paint.push((cs.clip_rect, shape));
                 }
+            }
+            Some(paint)
+        }
+    };
+    let animating = if let Some(paint) = paint {
+        ctx.graphics_mut(|g| {
+            let list = g.entry(ghost_layer);
+            for (clip, shape) in paint {
+                list.add(clip, shape);
             }
         });
         true
-    });
+    } else {
+        false
+    };
     // Time-driven, so it has to ask for its own frames — but only while a ghost
     // is actually on screen, or an idle editor would repaint forever.
     if animating {
@@ -515,11 +535,9 @@ mod tests {
         let _pin = crate::motion::test_support::pin(false);
         let c = Context::default();
         tick(&c);
-        STATE.with(|s| {
-            let s = s.borrow();
-            assert!(s.seen.is_empty());
-            assert!(s.ghosts.is_empty());
-        });
+        let s = state_lock();
+        assert!(s.seen.is_empty());
+        assert!(s.ghosts.is_empty());
     }
 
     fn cs(shape: Shape) -> ClippedShape {

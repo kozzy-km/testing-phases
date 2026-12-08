@@ -6,7 +6,6 @@
 //! box, checkboxes, X Y Z number triples, the material grid (six across,
 //! a lit ball per material) and the full-width blue button.
 
-use std::cell::RefCell;
 use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::sync::{Mutex, OnceLock};
@@ -460,9 +459,7 @@ static BALL_CACHE: OnceLock<Mutex<BallCache>> = OnceLock::new();
 /// never hitch the UI thread on mobile.
 const MAX_BAKES_PER_FRAME: usize = 2;
 
-thread_local! {
-    static GRID_TEX_IDS: RefCell<Vec<Option<egui::TextureId>>> = const { RefCell::new(Vec::new()) };
-}
+static GRID_TEX_IDS: std::sync::Mutex<Vec<Option<egui::TextureId>>> = std::sync::Mutex::new(Vec::new());
 
 fn plain_ball_tex_id(ctx: &egui::Context, cache: &mut BallCache, m: u8) -> egui::TextureId {
     let col = rustudio_core::terrain::material_color(m);
@@ -558,8 +555,8 @@ pub fn material_grid(ui: &mut Ui, id: &str, items: &[u8], current: u8) -> Option
     let cell = 50.0;
     let cols = 6usize;
     let mut out = None;
-    GRID_TEX_IDS.with(|slot| {
-        let mut tex_ids = slot.borrow_mut();
+    {
+        let mut tex_ids = GRID_TEX_IDS.lock().unwrap_or_else(|e| e.into_inner());
         resolve_material_balls(ui.ctx(), items, &mut tex_ids);
         let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
         let radius = cell * 0.42;
@@ -586,7 +583,7 @@ pub fn material_grid(ui: &mut Ui, id: &str, items: &[u8], current: u8) -> Option
                 }
             }
         }
-    });
+    }
     out
 }
 

@@ -37,7 +37,6 @@
 //!   (player, part). MaxActivationDistance (32) from the character, as a
 //!   ClickDetector.
 
-use std::cell::RefCell;
 use std::collections::HashMap;
 
 use glam::{Mat3, Quat, Vec3};
@@ -68,9 +67,8 @@ struct Drag {
     frame: Xform,
 }
 
-thread_local! {
-    static DRAGS: RefCell<HashMap<u64, Drag>> = RefCell::new(HashMap::new());
-}
+/// Process-global (was a thread_local to stay off `pthread_key_create`).
+static DRAGS: std::sync::OnceLock<std::sync::Mutex<HashMap<u64, Drag>>> = std::sync::OnceLock::new();
 
 const IDENT: Xform = Xform { pos: Vec3::ZERO, rot: Mat3::IDENTITY };
 
@@ -205,7 +203,7 @@ pub fn start(lua: &Lua, part: Ref, player: Ref, ray: &LRay, view: Xform, hit: Ve
     }
     store_prop(lua, det, "DragFrame", Variant::CFrame(IDENT.to_cframe()))?;
     let id = world(lua)?.d().id;
-    DRAGS.with(|m| m.borrow_mut().insert(id, drag));
+    DRAGS.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner()).insert(id, drag);
     // Studio runs the motion (style function, constraint functions) for the
     // press itself: DragFrame is set when DragStart fires.
     apply_motion(lua, ray, view, mode)?;
@@ -253,7 +251,7 @@ fn trackball(o: Vec3, d: Vec3, c: Vec3, r: f32) -> Vec3 {
 /// Server: the cursor moved. Computes the new DragFrame, moves, fires.
 pub fn motion(lua: &Lua, ray: &LRay, view: Xform, mode: bool) -> mlua::Result<()> {
     let id = world(lua)?.d().id;
-    let Some(dr) = DRAGS.with(|m| m.borrow().get(&id).cloned()) else { return Ok(()) };
+    let Some(dr) = DRAGS.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner()).get(&id).cloned() else { return Ok(()) };
     if !apply_motion(lua, ray, view, mode)? {
         return Ok(());
     }
@@ -266,7 +264,7 @@ pub fn motion(lua: &Lua, ray: &LRay, view: Xform, mode: bool) -> mlua::Result<()
 /// a Scriptable detector has no style function (no motion, no event).
 fn apply_motion(lua: &Lua, ray: &LRay, view: Xform, mode: bool) -> mlua::Result<bool> {
     let id = world(lua)?.d().id;
-    let Some(dr) = DRAGS.with(|m| m.borrow().get(&id).cloned()) else { return Ok(false) };
+    let Some(dr) = DRAGS.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner()).get(&id).cloned() else { return Ok(false) };
     let o = ray.origin;
     let dir = ray.direction.normalize_or(Vec3::NEG_Z);
     let (style, s) = {
@@ -358,11 +356,12 @@ fn apply_motion(lua: &Lua, ray: &LRay, view: Xform, mode: bool) -> mlua::Result<
             }
         }
     }
-    DRAGS.with(|m| {
-        if let Some(e) = m.borrow_mut().get_mut(&id) {
+    {
+        let mut m = DRAGS.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(e) = m.get_mut(&id) {
             e.frame = frame;
         }
-    });
+    }
     store_prop(lua, dr.det, "DragFrame", Variant::CFrame(frame.to_cframe()))?;
     let goal = Xform { pos: dr.start_pivot.pos + frame.pos, rot: frame.rot * dr.start_pivot.rot };
     match response {
@@ -404,7 +403,7 @@ fn apply_motion(lua: &Lua, ray: &LRay, view: Xform, mode: bool) -> mlua::Result<
 /// Server: the button was released (or the detector went away).
 pub fn end(lua: &Lua) -> mlua::Result<()> {
     let id = world(lua)?.d().id;
-    let Some(dr) = DRAGS.with(|m| m.borrow_mut().remove(&id)) else { return Ok(()) };
+    let Some(dr) = DRAGS.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner()).remove(&id) else { return Ok(()) };
     rustudio_physics::physics::live::set_drag(id, dr.part, None);
     let exists = world(lua)?.d().exists(dr.part);
     if let (Some(was), true) = (dr.restore_anchor, exists) {
@@ -420,14 +419,14 @@ pub fn end(lua: &Lua) -> mlua::Result<()> {
 /// The detector being dragged on this document, if any.
 pub fn active(lua: &Lua) -> Option<Ref> {
     let id = world(lua).ok()?.d().id;
-    DRAGS.with(|m| m.borrow().get(&id).map(|d| d.det))
+    DRAGS.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner()).get(&id).map(|d| d.det)
 }
 
 /// Script: DragDetector:RestartDrag() — the drag starts again from where
 /// the pivot is now (new start pivot and reference, DragFrame identity).
 pub fn restart(lua: &Lua, det: Ref) -> mlua::Result<()> {
     let id = world(lua)?.d().id;
-    let Some(mut dr) = DRAGS.with(|m| m.borrow().get(&id).cloned()) else { return Ok(()) };
+    let Some(mut dr) = DRAGS.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner()).get(&id).cloned() else { return Ok(()) };
     if dr.det != det {
         return Ok(());
     }
@@ -441,12 +440,10 @@ pub fn restart(lua: &Lua, det: Ref) -> mlua::Result<()> {
         dr.frame = IDENT;
     }
     store_prop(lua, det, "DragFrame", Variant::CFrame(IDENT.to_cframe()))?;
-    DRAGS.with(|m| m.borrow_mut().insert(id, dr));
+    DRAGS.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner()).insert(id, dr);
     Ok(())
 }
 
 pub(super) fn clear_doc(doc_id: u64) {
-    DRAGS.with(|m| {
-        m.borrow_mut().remove(&doc_id);
-    });
+    DRAGS.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner()).remove(&doc_id);
 }

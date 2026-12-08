@@ -4123,11 +4123,8 @@ impl SurfaceSpec {
     /// same bit for bit as when it was worked out (only the camera tests
     /// run again; the same arithmetic, so the same result).
     fn place_kept(&self, d: &Document, cam: &Camera, geo: &mut Option<SurfaceGeo>) -> Option<(Target, [f32; 2], f32)> {
-        thread_local! {
-            static KEYS: (rbx_dom_weak::Ustr, rbx_dom_weak::Ustr) =
-                (rbx_dom_weak::ustr("CFrame"), rbx_dom_weak::ustr("Size"));
-        }
-        let (kc, ks) = KEYS.with(|k| *k);
+        static KEYS: std::sync::OnceLock<(rbx_dom_weak::Ustr, rbx_dom_weak::Ustr)> = std::sync::OnceLock::new();
+        let (kc, ks) = *KEYS.get_or_init(|| (rbx_dom_weak::ustr("CFrame"), rbx_dom_weak::ustr("Size")));
         let inst = d.dom.get_by_ref(self.host)?;
         let (Some(Variant::CFrame(cf)), Some(Variant::Vector3(size))) = (inst.properties.get(&kc), inst.properties.get(&ks)) else {
             *geo = None;

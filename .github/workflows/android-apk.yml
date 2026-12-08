@@ -23,7 +23,14 @@ jobs:
   android-checks:
     name: Android Checks
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    # The first step compiles the full `rustudio` crate (~360k LOC) in test
+    # mode; on the hosted runner that alone ran past 30m and past 46m on a
+    # cold local cache and the job was killed mid-compile. 90m leaves room,
+    # and building the local crate at opt-level 0 (test profile only) roughly
+    # halves codegen time without changing what the tests assert.
+    timeout-minutes: 90
+    env:
+      CARGO_PROFILE_TEST_OPT_LEVEL: "0"
     steps:
       - uses: actions/checkout@v4
 
@@ -547,6 +554,13 @@ jobs:
       # chrome heights. All three are host-testable and guard the fixes for
       # "the keyboard shrank my window" and "windows have no exit animation".
       - name: Bounds, exit and layout motion unit tests
+        # These nine filters are trivially fast on main (~3s). On this branch
+        # both twin runs (push and PR) stalled inside this step with no output
+        # until the whole job hit its 90m cap. Cap the step itself: a hang then
+        # fails the step (job is marked failed, not killed at the cap) and the
+        # `Annotate window/list motion failures` step below dumps the cargo
+        # logs as annotations, so the stalling command becomes visible.
+        timeout-minutes: 20
         env:
           CARGO_PROFILE_TEST_DEBUG: 0
           CARGO_INCREMENTAL: 0
@@ -560,7 +574,12 @@ jobs:
           # motion, so its hosted panel is not re-tessellated every frame.
           cargo test --locked --lib mobile_windows::tests::chrome_springs 2>&1 | tee /tmp/mobile-windows-motion.log
           cargo test --locked --lib mobile_windows::tests::a_moving_floating_pass 2>&1 | tee -a /tmp/mobile-windows-motion.log
-          cargo test --locked --lib panel_fx:: 2>&1 | tee /tmp/panel-fx.log
+          # Diagnostic: force one test thread for this filter. Does not weaken
+          # or change any assertion — it only serializes. Kept from fcb00a0:
+          # the wedge this filter chased turned out to be a same-thread
+          # std::Mutex self-deadlock in the tests themselves (a guard held
+          # across reset()), fixed in src/panel_fx.rs.
+          cargo test --locked --lib panel_fx:: -- --test-threads=1 2>&1 | tee /tmp/panel-fx.log
           # A floating panel is open, not closed: the set panel_fx diffs against
           # must count the in-app windows too, or every frame stacks another
           # fading ghost and the body never finishes its entrance.
@@ -604,6 +623,13 @@ jobs:
               print(f"::error file={m.group(3)},line={m.group(4)},col={m.group(5)}::{m.group(2)}")
           for m in re.finditer(r"panicked at ([^:]+):(\d+):\d+:\n(.+)", text):
               print(f"::error file={m.group(1)},line={m.group(2)}::{m.group(3).strip()}")
+          # A step-level timeout kills a hung command with no failing line at
+          # all: say which filter's log never saw "test result:", and quote the
+          # tail so the hanging invocation is identifiable from the annotations.
+          if "test result:" not in text:
+              print(f"::error::{sys.argv[1]}: no 'test result:' line — this cargo invocation did not finish (killed by the step timeout). Log tail:")
+              for line in text.splitlines()[-10:]:
+                  print(f"::error::| {line}")
           PYEOF
           done
 

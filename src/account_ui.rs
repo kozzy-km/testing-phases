@@ -98,35 +98,35 @@ pub use crate::account::SessionState;
 
 /// When the popover was opened, for its bubble entrance and row stagger.
 /// Reset whenever the popover is found closed, so each open replays it.
-thread_local! {
-    static POPOVER_AT: std::cell::Cell<Option<std::time::Instant>> = const { std::cell::Cell::new(None) };
-    /// When the popover started closing, for its collapse-back exit.
-    /// Set by [`begin_popover_close`]; cleared when the exit lands.
-    static POPOVER_CLOSING: std::cell::Cell<Option<std::time::Instant>> = const { std::cell::Cell::new(None) };
+static POPOVER_AT: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+/// When the popover started closing, for its collapse-back exit.
+/// Set by [`begin_popover_close`]; cleared when the exit lands.
+static POPOVER_CLOSING: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+
+fn popover_closing_now() -> Option<std::time::Instant> {
+    (*POPOVER_CLOSING.lock().unwrap_or_else(|e| e.into_inner())).map(|t| t)
 }
 
 /// Begin the popover's exit (if not already leaving): it collapses back
 /// into the account button over ~0.22 s — the mirror of its entrance.
 fn begin_popover_close() {
-    POPOVER_CLOSING.with(|c| {
-        if c.get().is_none() {
-            c.set(Some(std::time::Instant::now()));
-        }
-    });
+    let mut closing = POPOVER_CLOSING.lock().unwrap_or_else(|e| e.into_inner());
+    if closing.is_none() {
+        *closing = Some(std::time::Instant::now());
+    }
 }
 
 /// Seconds since the exit started, or `None` when not closing.
 fn popover_closing_elapsed() -> Option<f32> {
-    POPOVER_CLOSING.with(|c| c.get().map(|t| t.elapsed().as_secs_f32()))
+    popover_closing_now().map(|t| t.elapsed().as_secs_f32())
 }
 
 fn popover_elapsed(ctx: &egui::Context) -> Option<f32> {
-    POPOVER_AT.with(|c| {
-        if c.get().is_none() {
-            c.set(Some(std::time::Instant::now()));
-        }
-        c.get().map(|t| t.elapsed().as_secs_f32())
-    })
+    let mut at = POPOVER_AT.lock().unwrap_or_else(|e| e.into_inner());
+    if at.is_none() {
+        *at = Some(std::time::Instant::now());
+    }
+    at.map(|t| t.elapsed().as_secs_f32())
 }
 
 /// Per-block entrance for the popover's contents: a small stagger from the
@@ -157,7 +157,7 @@ impl Editor {
             }
         }
         if !self.game.account.open && popover_closing_elapsed().is_none() {
-            POPOVER_AT.with(|c| c.set(None));
+            *POPOVER_AT.lock().unwrap_or_else(|e| e.into_inner()) = None;
             // Any mid-flight bubble transform belongs to the closed popup now.
             ctx.set_transform_layer(
                 egui::LayerId::new(egui::Order::Foreground, egui::Id::new("account_popover")),
@@ -172,8 +172,8 @@ impl Editor {
             if finished {
                 self.game.account.success_at = None;
                 self.game.account.open = true;
-                POPOVER_AT.with(|c| c.set(None));
-                POPOVER_CLOSING.with(|c| c.set(None));
+                *POPOVER_AT.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                *POPOVER_CLOSING.lock().unwrap_or_else(|e| e.into_inner()) = None;
             }
         } else if self.game.account.open || popover_closing_elapsed().is_some() {
             self.account_popover(ctx);
@@ -187,7 +187,7 @@ impl Editor {
     pub(crate) fn toggle_account_popover(&mut self) {
         if popover_closing_elapsed().is_some() {
             // Tapped the button while it was leaving: call it back.
-            POPOVER_CLOSING.with(|c| c.set(None));
+            *POPOVER_CLOSING.lock().unwrap_or_else(|e| e.into_inner()) = None;
             return;
         }
         if self.game.account.open {
@@ -330,8 +330,8 @@ impl Editor {
         if let Some(t) = exit {
             if t >= 1.0 {
                 self.game.account.open = false;
-                POPOVER_CLOSING.with(|c| c.set(None));
-                POPOVER_AT.with(|c| c.set(None));
+                *POPOVER_CLOSING.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                *POPOVER_AT.lock().unwrap_or_else(|e| e.into_inner()) = None;
                 ctx.set_transform_layer(layer, egui::emath::TSTransform::IDENTITY);
                 // A browser sign-in that is waiting goes on behind the closed
                 // popup (the browser took the screen; a tap back here, or
