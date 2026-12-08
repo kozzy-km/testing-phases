@@ -25,6 +25,10 @@ const HISTORY: usize = 32;
 const PRIME_HISTORY: usize = 8;
 const PRIME_OVER_FRAMES: u16 = 4;
 const PRIME_FRAMES: u16 = 90;
+/// A fresh-scene window also shortens the post-resize settle from
+/// `RES_SETTLE` (45 frames — right for our own down-cuts, far too long while
+/// the device is sliding under a scene it just entered).
+const PRIME_SETTLE: u16 = 8;
 // The Windows stepped profile is 34 ms through level 13, then
 // ramps to the 19 ms endpoint at level 16.
 const TARGET_MS: [f32; LEVELS] = [
@@ -1071,6 +1075,7 @@ impl AdaptiveScale {
         self.under = 0;
         self.up_soft = 0;
         self.stalled_for = 0;
+        self.settle = 0;
         self.primed = PRIME_FRAMES;
     }
 
@@ -1157,7 +1162,14 @@ impl AdaptiveScale {
                 self.stalled_for = 0;
                 self.stalled = false;
             }
-            self.reset_window();
+            if priming {
+                // A scene change deserves a short re-measure, not the full
+                // post-resize pause: judge the new scene as soon as it has
+                // had a few frames to speak.
+                self.reset_window_settle(PRIME_SETTLE);
+            } else {
+                self.reset_window();
+            }
             return;
         }
         // A long interval is not a sample of the scene: an edit viewport that
@@ -2185,7 +2197,7 @@ mod tests {
         let mut warm = AdaptiveScale::new(true);
         warm.prime_for_scene();
         let warm_frames = frames_until_change(&mut warm, 25.0, 22.0, PX_LARGE, 400);
-        assert!(warm_frames.is_some_and(|f| f <= PRIME_HISTORY + PRIME_OVER_FRAMES as usize),
+        assert!(warm_frames.is_some_and(|f| f <= PRIME_SETTLE as usize + PRIME_HISTORY + PRIME_OVER_FRAMES as usize + 1),
             "primed reaction took {warm_frames:?}");
     }
 
