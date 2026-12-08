@@ -28,29 +28,27 @@ pub fn restore(lua:&Lua,category:u8)->mlua::Result<()>{
         mlua::ffi::lua_setmemcat(state,category as i32);
     })}
 }
-thread_local!{
-    /// Threads the GC destroyed, per VM (callbacks pointer), not yet
-    /// dropped from `Memory::active`.
-    static DEAD:std::cell::RefCell<Vec<(usize,usize)>>=const{std::cell::RefCell::new(Vec::new())};
-}
+/// Threads the GC destroyed, per VM (callbacks pointer), not yet
+/// dropped from `Memory::active`. Process-global (was a thread_local to
+/// stay off `pthread_key_create`); `try_lock` keeps the non-blocking
+/// contract of the GC-finalizer path.
+static DEAD:std::sync::Mutex<Vec<(usize,usize)>>=std::sync::Mutex::new(Vec::new());
 /// Luau's thread destruction (security::userthread): no Lua access there.
 pub fn thread_died(vm:usize,thread:usize){
-    let _ = DEAD.try_with(|d| {
-        if let Ok(mut d) = d.try_borrow_mut() {
-            if d.len() < 1 << 20 {
-                d.push((vm, thread));
-            }
+    if let Ok(mut d) = DEAD.try_lock() {
+        if d.len() < 1 << 20 {
+            d.push((vm, thread));
         }
-    });
+    }
 }
 /// Drops this VM's destroyed threads from the map (before a new thread can
 /// reuse an address).
 fn drain_dead(lua:&Lua){
-    if DEAD.with(|d|d.borrow().is_empty()){return}
+    if DEAD.lock().unwrap_or_else(|e| e.into_inner()).is_empty(){return}
     let vm=lua.app_data_ref::<Memory>().map_or(0,|m|m.vm);
     if vm==0{return}
-    let dead:Vec<usize>=DEAD.with(|d|{let mut d=d.borrow_mut();if d.is_empty(){return Vec::new()}
-        let mut mine=Vec::new();d.retain(|&(v,t)|if v==vm{mine.push(t);false}else{true});mine});
+    let dead:Vec<usize>={let mut d=DEAD.lock().unwrap_or_else(|e| e.into_inner());if d.is_empty(){Vec::new()}else{
+        let mut mine=Vec::new();d.retain(|&(v,t)|if v==vm{mine.push(t);false}else{true});mine}};
     if dead.is_empty(){return}
     if let Some(mut memory)=lua.app_data_mut::<Memory>(){for t in dead{memory.active.remove(&t);}}
 }

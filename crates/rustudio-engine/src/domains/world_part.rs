@@ -24,7 +24,6 @@
 //! its player under automatic ownership; loose assemblies go to the closest
 //! player within its simulation radius (`auto_owner`).
 
-use std::cell::RefCell;
 use std::collections::{HashMap, HashSet, VecDeque};
 
 use glam::{Mat3, Vec3};
@@ -341,10 +340,9 @@ fn pick_root(d: &Document, members: &[Ref]) -> (Ref, bool) {
     (best, false)
 }
 
-thread_local! {
-    /// Document id → its joint graph (server and client documents share a thread).
-    static GRAPHS: RefCell<Vec<(u64, Graph)>> = const { RefCell::new(Vec::new()) };
-}
+/// Document id → its joint graph (server and client documents share a thread).
+/// Process-global (was a thread_local to stay off `pthread_key_create`).
+static GRAPHS: std::sync::Mutex<Vec<(u64, Graph)>> = std::sync::Mutex::new(Vec::new());
 
 /// Properties that change which parts are joined, or which part is a root.
 fn structural_prop(name: &str) -> bool {
@@ -747,8 +745,8 @@ fn joint_class(class: &str) -> bool {
 /// change journal (built in full only the first time, or when the journal
 /// can't say what changed).
 pub fn with_graph<R>(d: &Document, f: impl FnOnce(&Graph) -> R) -> R {
-    GRAPHS.with(|gs| {
-        let mut gs = gs.borrow_mut();
+    {
+        let mut gs = GRAPHS.lock().unwrap_or_else(|e| e.into_inner());
         let marks = d.graph_marks();
         let i = match gs.iter().position(|(id, _)| *id == d.id) {
             Some(i) => {
@@ -777,7 +775,7 @@ pub fn with_graph<R>(d: &Document, f: impl FnOnce(&Graph) -> R) -> R {
             }
         };
         f(&gs[i].1)
-    })
+    }
 }
 
 /// RUSTUDIO_GRAPH_CHECK=1: compare every incremental update with a full build.
@@ -1145,27 +1143,25 @@ struct Owner {
     auto: bool,
 }
 
-thread_local! {
-    /// (document id, assembly root) → what SetNetworkOwner* last said.
-    static OWNERS: RefCell<HashMap<(u64, Ref), Owner>> = RefCell::new(HashMap::new());
-    /// (document id, model) → SetIdentityOrientation's rotation.
-    static IDENTITY: RefCell<HashMap<(u64, Ref), Mat3>> = RefCell::new(HashMap::new());
-}
+/// (document id, assembly root) → what SetNetworkOwner* last said.
+static OWNERS: std::sync::OnceLock<std::sync::Mutex<HashMap<(u64, Ref), Owner>>> = std::sync::OnceLock::new();
+/// (document id, model) → SetIdentityOrientation's rotation.
+static IDENTITY: std::sync::OnceLock<std::sync::Mutex<HashMap<(u64, Ref), Mat3>>> = std::sync::OnceLock::new();
 
 /// The assembly roots a script gave to a player with SetNetworkOwner (the
 /// client simulates them: physics_humanoid.rs `set_owned_movers`).
 pub fn player_owned_roots(doc_id: u64) -> Vec<Ref> {
-    OWNERS.with(|o| o.borrow().iter().filter(|((d, _), w)| *d == doc_id && !w.auto && w.player.is_some()).map(|((_, r), _)| *r).collect())
+    OWNERS.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner()).iter().filter(|((d, _), w)| *d == doc_id && !w.auto && w.player.is_some()).map(|((_, r), _)| *r).collect()
 }
 
 /// The assembly roots a script gave `player` (SetNetworkOwner(player)).
 pub fn player_owned_roots_of(doc_id: u64, player: Ref) -> Vec<Ref> {
-    OWNERS.with(|o| o.borrow().iter().filter(|((d, _), w)| *d == doc_id && !w.auto && w.player == player).map(|((_, r), _)| *r).collect())
+    OWNERS.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner()).iter().filter(|((d, _), w)| *d == doc_id && !w.auto && w.player == player).map(|((_, r), _)| *r).collect()
 }
 
 /// The assembly roots a script kept on the server with SetNetworkOwner(nil).
 pub fn server_owned_roots(doc_id: u64) -> Vec<Ref> {
-    OWNERS.with(|o| o.borrow().iter().filter(|((d, _), w)| *d == doc_id && !w.auto && w.player.is_none()).map(|((_, r), _)| *r).collect())
+    OWNERS.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner()).iter().filter(|((d, _), w)| *d == doc_id && !w.auto && w.player.is_none()).map(|((_, r), _)| *r).collect()
 }
 
 const NO_WS: &str = "Can only call Network Ownership API on a part that is descendent of Workspace";
@@ -1180,10 +1176,8 @@ fn ownership_check(d: &Document, r: Ref) -> Result<Ref, &'static str> {
     with_graph(d, |g| if g.grounded(d, r) { Err(NO_ANCHORED) } else { Ok(g.root(d, r)) })
 }
 
-thread_local! {
-    /// (document id, player) → the run time it was first seen with a character.
-    static JOINED: RefCell<HashMap<(u64, Ref), f64>> = RefCell::new(HashMap::new());
-}
+/// (document id, player) → the run time it was first seen with a character.
+static JOINED: std::sync::OnceLock<std::sync::Mutex<HashMap<(u64, Ref), f64>>> = std::sync::OnceLock::new();
 
 /// Automatic ownership (Studio, Play): each player simulates loose
 /// assemblies within its SimulationRadius of its character, the closest
@@ -1200,7 +1194,7 @@ fn auto_owner(w: &World, d: &Document, root: Ref) -> Option<Ref> {
         let Some(c) = refp(d, *p, "Character") else { continue };
         let Some(hrp) = d.dom.get_by_ref(c).and_then(|i| i.children().iter().copied().find(|k| d.dom.get_by_ref(*k).is_some_and(|x| x.name == "HumanoidRootPart"))) else { continue };
         let Some(hx) = xf(d, hrp, "CFrame") else { continue };
-        let since = JOINED.with(|j| *j.borrow_mut().entry((d.id, *p)).or_insert(now));
+        let since = *JOINED.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner()).entry((d.id, *p)).or_insert(now);
         let radius = ((now - since) * 4.0).min(1000.0) as f32;
         let dist = (hx.pos - at).length();
         if dist <= radius && best.is_none_or(|b| dist < b.0) {
@@ -1384,7 +1378,7 @@ pub fn call(lua: &Lua, name: &str, this: Ref, class: &str, args: &MultiValue) ->
                 let d = w.d();
                 let root = ownership_check(d, this).map_err(rt_err)?;
                 let player = if d.class_of(who).is_some_and(|c| c == "Player") { who } else { Ref::none() };
-                OWNERS.with(|o| o.borrow_mut().insert((d.id, root), Owner { player, auto: false }));
+                OWNERS.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner()).insert((d.id, root), Owner { player, auto: false });
                 none()
             })()
         }
@@ -1393,7 +1387,7 @@ pub fn call(lua: &Lua, name: &str, this: Ref, class: &str, args: &MultiValue) ->
                 let w = world(lua)?;
                 let d = w.d();
                 let root = ownership_check(d, this).map_err(rt_err)?;
-                OWNERS.with(|o| o.borrow_mut().insert((d.id, root), Owner { player: Ref::none(), auto: true }));
+                OWNERS.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner()).insert((d.id, root), Owner { player: Ref::none(), auto: true });
                 none()
             })()
         }
@@ -1403,7 +1397,7 @@ pub fn call(lua: &Lua, name: &str, this: Ref, class: &str, args: &MultiValue) ->
                     let w = world(lua)?;
                     let d = w.d();
                     let root = ownership_check(d, this).map_err(rt_err)?;
-                    let set = OWNERS.with(|o| o.borrow().get(&(d.id, root)).copied());
+                    let set = OWNERS.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner()).get(&(d.id, root)).copied();
                     let owner = match set {
                         Some(o) if !o.auto => o.player,
                         _ if in_dead_character(d, this) => Ref::none(),
@@ -1416,7 +1410,7 @@ pub fn call(lua: &Lua, name: &str, this: Ref, class: &str, args: &MultiValue) ->
                 if name == "GetNetworkOwner" {
                     inst_value(lua, owner).and_then(one)
                 } else {
-                    let auto = OWNERS.with(|o| o.borrow().get(&(doc_id, root)).is_none_or(|o| o.auto));
+                    let auto = OWNERS.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner()).get(&(doc_id, root)).is_none_or(|o| o.auto);
                     one(Value::Boolean(auto))
                 }
             })()
@@ -1456,13 +1450,13 @@ pub fn call(lua: &Lua, name: &str, this: Ref, class: &str, args: &MultiValue) ->
             let w = world(lua)?;
             let d = w.d();
             let rot = model_pivot(&w, this).rot;
-            IDENTITY.with(|m| m.borrow_mut().insert((d.id, this), rot));
+            IDENTITY.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner()).insert((d.id, this), rot);
             none()
         })(),
         "ResetOrientationToIdentity" if doc::is_a(class, "Model") => (|| {
             let (id, p) = {
                 let w = world(lua)?;
-                let id = IDENTITY.with(|m| m.borrow().get(&(w.d().id, this)).copied());
+                let id = IDENTITY.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner()).get(&(w.d().id, this)).copied();
                 (id, model_pivot(&w, this))
             };
             if let Some(rot) = id {
@@ -2108,8 +2102,8 @@ mod tests {
 }
 
 pub(super) fn clear_doc(doc_id: u64) {
-    GRAPHS.with(|m| m.borrow_mut().retain(|(d, _)| *d != doc_id));
-    OWNERS.with(|m| m.borrow_mut().retain(|(d, _), _| *d != doc_id));
-    IDENTITY.with(|m| m.borrow_mut().retain(|(d, _), _| *d != doc_id));
-    JOINED.with(|m| m.borrow_mut().retain(|(d, _), _| *d != doc_id));
+    GRAPHS.lock().unwrap_or_else(|e| e.into_inner()).retain(|(d, _)| *d != doc_id);
+    OWNERS.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner()).retain(|(d, _), _| *d != doc_id);
+    IDENTITY.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner()).retain(|(d, _), _| *d != doc_id);
+    JOINED.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner()).retain(|(d, _), _| *d != doc_id);
 }

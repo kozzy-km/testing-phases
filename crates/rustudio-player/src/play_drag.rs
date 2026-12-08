@@ -4,7 +4,6 @@
 //! same arguments (Studio 0.705: the client's events come before the
 //! server's). DragContinue goes out once per cursor move.
 
-use std::cell::RefCell;
 
 use super::*;
 use rustudio_engine::runtime::domains::world::drag;
@@ -19,13 +18,12 @@ struct Active {
     view: Xform,
 }
 
-thread_local! {
-    static ACTIVE: RefCell<Option<Active>> = const { RefCell::new(None) };
-}
+/// Process-global (was a thread_local to stay off `pthread_key_create`).
+static ACTIVE: std::sync::Mutex<Option<Active>> = std::sync::Mutex::new(None);
 
 /// Clears any active drag state when Play stops.
 pub(super) fn reset() {
-    ACTIVE.with(|a| *a.borrow_mut() = None);
+    *ACTIVE.lock().unwrap_or_else(|e| e.into_inner()) = None;
 }
 
 /// The face normal of `part`'s box nearest the point `p`.
@@ -95,20 +93,20 @@ impl Game {
     /// Mouse button 1 presses, moves and releases for DragDetectors.
     pub(super) fn drag_detectors(&mut self, buttons: &[(u8, bool)]) {
         let Some((player, pointer)) = self.play.as_ref().map(|s| (s.player, s.game.last_pointer)) else {
-            ACTIVE.with(|a| *a.borrow_mut() = None);
+            *ACTIVE.lock().unwrap_or_else(|e| e.into_inner()) = None;
             return;
         };
         let pressed = buttons.iter().any(|(b, d)| *b == 1 && *d);
         let released = buttons.iter().any(|(b, d)| *b == 1 && !*d);
         let mode = self.mode_key_down();
-        let active = ACTIVE.with(|a| *a.borrow());
+        let active = *ACTIVE.lock().unwrap_or_else(|e| e.into_inner());
         // A drag the server dropped (detector destroyed, session restarted).
         if let Some(a) = active {
             if !self.doc.exists(a.det) {
-                ACTIVE.with(|x| *x.borrow_mut() = None);
+                *ACTIVE.lock().unwrap_or_else(|e| e.into_inner()) = None;
             }
         }
-        let active = ACTIVE.with(|a| *a.borrow());
+        let active = *ACTIVE.lock().unwrap_or_else(|e| e.into_inner());
         match (active, pointer) {
             (None, Some(p)) if pressed => {
                 let Some((hit_ref, hit)) = p.hit else { return };
@@ -129,7 +127,7 @@ impl Game {
                 let started = self
                     .with_side(Side::Server, |rt, _, _| drag::start(&rt.lua, part, player, &ray, view, hit, normal, mode).ok().flatten())
                     .flatten();
-                ACTIVE.with(|a| *a.borrow_mut() = Some(Active { det, server: started.is_some(), part, last: (p.origin, p.dir), view }));
+                *ACTIVE.lock().unwrap_or_else(|e| e.into_inner()) = Some(Active { det, server: started.is_some(), part, last: (p.origin, p.dir), view });
             }
             (Some(a), p) => {
                 if let Some(p) = p {
@@ -143,7 +141,7 @@ impl Game {
                         if a.server {
                             self.with_side(Side::Server, |rt, _, _| drag::motion(&rt.lua, &ray, view, mode));
                         }
-                        ACTIVE.with(|x| *x.borrow_mut() = Some(Active { last: (p.origin, p.dir), view, ..a }));
+                        *ACTIVE.lock().unwrap_or_else(|e| e.into_inner()) = Some(Active { last: (p.origin, p.dir), view, ..a });
                     }
                 }
                 if released {
@@ -152,7 +150,7 @@ impl Game {
                     if a.server {
                         self.with_side(Side::Server, |rt, _, _| drag::end(&rt.lua));
                     }
-                    ACTIVE.with(|x| *x.borrow_mut() = None);
+                    *ACTIVE.lock().unwrap_or_else(|e| e.into_inner()) = None;
                     let _ = a.part;
                 }
             }

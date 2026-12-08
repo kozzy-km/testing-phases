@@ -1471,9 +1471,9 @@ fn query_parts(lua: &Lua) -> mlua::Result<std::rc::Rc<Vec<QPart>>> {
             let mut props: rustc_hash::FxHashMap<Ref, u8> = Default::default();
             // (Names compared as interned pointers: a frame of animation
             // writes is thousands of marks, most of other properties.)
-            thread_local!(static NAMES: [rbx_dom_weak::Ustr; 6] =
-                ["CFrame", "Size", "CanCollide", "CanQuery", "SmoothGrid", "Shape"].map(rbx_dom_weak::ustr));
-            let [n_cf, n_size, n_collide, n_query, n_smooth, n_shape] = NAMES.with(|k| *k);
+            static NAMES: std::sync::OnceLock<[rbx_dom_weak::Ustr; 6]> = std::sync::OnceLock::new();
+            let [n_cf, n_size, n_collide, n_query, n_smooth, n_shape] =
+                *NAMES.get_or_init(|| ["CFrame", "Size", "CanCollide", "CanQuery", "SmoothGrid", "Shape"].map(rbx_dom_weak::ustr));
             for mark in m {
                 match mark {
                     doc::Mark::Prop(r, name) => {
@@ -1528,9 +1528,9 @@ fn query_parts(lua: &Lua) -> mlua::Result<std::rc::Rc<Vec<QPart>>> {
                 };
                 // The instance once, names interned once (stored values;
                 // Document::prop for defaults).
-                thread_local!(static KEYS: [rbx_dom_weak::Ustr; 4] =
-                    ["CFrame", "Size", "CanCollide", "CanQuery"].map(rbx_dom_weak::ustr));
-                let [k_cf, k_size, k_collide, k_query] = KEYS.with(|k| *k);
+                static KEYS: std::sync::OnceLock<[rbx_dom_weak::Ustr; 4]> = std::sync::OnceLock::new();
+                let [k_cf, k_size, k_collide, k_query] =
+                    *KEYS.get_or_init(|| ["CFrame", "Size", "CanCollide", "CanQuery"].map(rbx_dom_weak::ustr));
                 let Some(inst) = d.dom.get_by_ref(r) else {
                     touched.insert(r);
                     continue;
@@ -2721,12 +2721,9 @@ fn terrain_chunk_tris(
     key: [i32; 3],
     water: bool,
 ) -> (std::rc::Rc<Vec<([Vec3; 3], [u8; 3])>>, Option<std::rc::Rc<Vec<[Vec3; 3]>>>) {
-    thread_local! {
-        static NONE: (std::rc::Rc<Vec<([Vec3; 3], [u8; 3])>>, std::rc::Rc<Vec<[Vec3; 3]>>) = Default::default();
-    }
     // Empty space (most of a long ray over a big map): nothing to mesh.
     if !v.chunk_near(key) {
-        return NONE.with(|(s, w)| (s.clone(), water.then(|| w.clone())));
+        return (std::rc::Rc::new(Vec::new()), water.then(|| std::rc::Rc::new(Vec::new())));
     }
     let solid = match lua.app_data_ref::<QueryCache>().and_then(|c| c.terrain_tris.get(&key).cloned()) {
         Some(t) => t,
@@ -2890,9 +2887,9 @@ impl TriIndex {
         if ta > tb {
             return None;
         }
-        thread_local!(static SEEN: std::cell::RefCell<(Vec<u32>, u32)> = const { std::cell::RefCell::new((Vec::new(), 0)) });
-        SEEN.with(|seen| {
-            let mut seen = seen.borrow_mut();
+        static SEEN: std::sync::Mutex<(Vec<u32>, u32)> = std::sync::Mutex::new((Vec::new(), 0));
+        {
+            let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
             let (stamps, gen) = &mut *seen;
             if stamps.len() < tris.len() {
                 stamps.resize(tris.len(), 0);
@@ -2939,7 +2936,7 @@ impl TriIndex {
                 t = end;
             }
             best
-        })
+        }
     }
 }
 

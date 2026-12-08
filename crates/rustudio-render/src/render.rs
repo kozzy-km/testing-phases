@@ -5016,7 +5016,7 @@ impl Renderer {
             texture_id: None,
             scratch: FrameScratch::default(),
         };
-        r.add_texture(device, queue, 1, 1, &[255, 255, 255, 255]);
+        r.add_texture(device, queue, 1, 1, &[255, 255, 255, 255], None);
         let one_sample_likely = rustudio_core::rustudio_settings::weak_gpu()
             || rustudio_core::rustudio_settings::performance_value("quality") == "automatic"
             || rustudio_core::rustudio_settings::performance_value("detail") == "low";
@@ -5188,6 +5188,8 @@ impl Renderer {
     }
 
     /// Uploads an RGBA8 (sRGB) image; returns its index for [`PartDraw::texture`].
+    /// `reuse`: an existing texture slot to overwrite instead of allocating
+    /// one (EditableImage re-uploads); `None` for a new slot.
     pub fn add_texture(
         &mut self,
         device: &wgpu::Device,
@@ -5195,8 +5197,9 @@ impl Renderer {
         width: u32,
         height: u32,
         rgba: &[u8],
+        reuse: Option<u32>,
     ) -> u32 {
-        self.add_texture_emissive(device, queue, width, height, rgba, None)
+        self.add_texture_emissive(device, queue, width, height, rgba, None, reuse)
     }
 
     /// A texture with a SurfaceAppearance emissive mask (RGBA8, its own size;
@@ -5209,14 +5212,18 @@ impl Renderer {
         height: u32,
         rgba: &[u8],
         mask: Option<(u32, u32, &[u8])>,
+        reuse: Option<u32>,
     ) -> u32 {
-        self.add_texture_surface(device, queue, width, height, rgba, mask, None)
+        self.add_texture_surface(device, queue, width, height, rgba, mask, None, reuse)
     }
 
+    /// `reuse`: an existing texture slot to overwrite instead of allocating
+    /// one (EditableImage re-uploads); `None` for a new slot.
     pub fn add_texture_surface(
         &mut self, device: &wgpu::Device, queue: &wgpu::Queue,
         width: u32, height: u32, rgba: &[u8],
         mask: Option<(u32, u32, &[u8])>, surface: Option<(u32, u32, &[u8])>,
+        reuse: Option<u32>,
     ) -> u32 {
         let (sw, sh, sp): (u32, u32, &[u8]) = match surface {
             Some((w, h, p))
@@ -5351,7 +5358,7 @@ impl Renderer {
         });
         // An EditableImage texture re-uploaded: into its old slot (the old
         // bind group and its textures are freed), not a new one.
-        if let Some(i) = REUSE_TEXTURE_SLOT.with(|c| c.take()) {
+        if let Some(i) = reuse {
             if let Some(slot) = self.textures.get_mut(i as usize) {
                 *slot = bg;
                 // The old textures in this slot are dropped with the old bind
@@ -8700,11 +8707,8 @@ fn fs(@builtin(position) p: vec4<f32>) -> @builtin(frag_depth) f32 {
 /// RUSTUDIO_DRAW_TOP=N: every N frames, print the meshes with the most
 /// triangles drawn per frame, per pass (a measurement switch).
 mod draw_top {
-    use std::cell::RefCell;
     use std::collections::HashMap;
-    thread_local! {
-        static ACC: RefCell<(u32, HashMap<(u8, usize), (u64, u64, u64)>)> = RefCell::new((0, HashMap::new()));
-    }
+    static ACC: std::sync::OnceLock<std::sync::Mutex<(u32, HashMap<(u8, usize), (u64, u64, u64)>)>> = std::sync::OnceLock::new();
     pub fn every() -> Option<u32> {
         static N: std::sync::OnceLock<Option<u32>> = std::sync::OnceLock::new();
         *N.get_or_init(|| std::env::var("RUSTUDIO_DRAW_TOP").ok().and_then(|v| v.parse().ok()))
@@ -8714,18 +8718,18 @@ mod draw_top {
         if every().is_none() {
             return;
         }
-        ACC.with(|a| {
-            let mut a = a.borrow_mut();
+        {
+            let mut a = ACC.get_or_init(|| (0, HashMap::new())).lock().unwrap_or_else(|e| e.into_inner());
             let e = a.1.entry((pass, slot)).or_default();
             e.0 += tris * instances;
             e.1 += instances;
             e.2 = tris;
-        });
+        }
     }
     pub fn end_frame() {
         let Some(n) = every() else { return };
-        ACC.with(|a| {
-            let mut a = a.borrow_mut();
+        {
+            let mut a = ACC.get_or_init(|| (0, HashMap::new())).lock().unwrap_or_else(|e| e.into_inner());
             a.0 += 1;
             if a.0 < n {
                 return;
@@ -8742,7 +8746,7 @@ mod draw_top {
             }
             a.0 = 0;
             a.1.clear();
-        });
+        }
     }
 }
 
@@ -10701,17 +10705,6 @@ pub fn shape_triangles(kind: MeshKind) -> Option<Vec<[Vec3; 3]>> {
         }
     }
     Some(out)
-}
-
-thread_local! {
-    static REUSE_TEXTURE_SLOT: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) };
-}
-
-/// The next part texture upload on this thread replaces slot `index`
-/// instead of taking a new one (assets.rs, for EditableImage updates; `None`
-/// when the image has none to replace).
-pub fn reuse_texture_slot(index: Option<u32>) {
-    REUSE_TEXTURE_SLOT.with(|c| c.set(index));
 }
 
 #[cfg(test)]

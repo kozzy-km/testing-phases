@@ -134,9 +134,9 @@ pub fn sample(game: &Game) {
         counter("audio voices", Cat::Audio, p.game.audio_voices() as f64);
     }
     // what the capture is of (the window's header), and the GPU
-    thread_local! { static SEEN: std::cell::RefCell<(String, bool)> = const { std::cell::RefCell::new((String::new(), false)) }; }
-    SEEN.with(|seen| {
-        let mut seen = seen.borrow_mut();
+    static SEEN: std::sync::OnceLock<std::sync::Mutex<(String, bool)>> = std::sync::OnceLock::new();
+    let seen = &mut *SEEN.get_or_init(|| std::sync::Mutex::new((String::new(), false))).lock().unwrap_or_else(|e| e.into_inner());
+    {
         let mode = match game.play.as_ref().map(|p| p.mode) {
             Some(m) => format!("{m:?}"),
             None => "Edit".to_string(),
@@ -153,7 +153,7 @@ pub fn sample(game: &Game) {
                 seen.1 = true;
             }
         }
-    });
+    }
 }
 
 /// A rate counter from a running total (bytes so far): adds what grew since

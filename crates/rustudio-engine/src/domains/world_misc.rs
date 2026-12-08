@@ -57,24 +57,26 @@ use crate::ltypes::*;
 use rustudio_core::math::Xform;
 use crate::runtime::*;
 
+/// Process-global (was thread_locals to stay off `pthread_key_create`); the
+/// DragDetector `mlua::Function` registry stays per-thread — functions
+/// are not `Send`.
+static JOIN: std::sync::OnceLock<std::sync::Mutex<HashMap<u64, (Option<Ref>, Option<Ref>)>>> = std::sync::OnceLock::new();
+/// WireframeHandleAdornment geometry (per document and adornment).
+static WIREFRAMES: std::sync::OnceLock<std::sync::Mutex<HashMap<(u64, Ref), Wire>>> = std::sync::OnceLock::new();
+/// A3: bumped by every change to `WIREFRAMES`, so the viewport can cache
+/// `wire_geometry` instead of cloning the whole registry every frame.
+/// `AddLine`/`AddText` are runtime state, not document properties, so the
+/// journal does not see them: without this counter a cache would freeze a
+/// script's wireframes.
+static WIREFRAME_REV: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 thread_local! {
-    /// JointsService's join-after-move (instance, target) per document.
-    static JOIN: RefCell<HashMap<u64, (Option<Ref>, Option<Ref>)>> = RefCell::new(HashMap::new());
-    /// WireframeHandleAdornment geometry (per document and adornment).
-    static WIREFRAMES: RefCell<HashMap<(u64, Ref), Wire>> = RefCell::new(HashMap::new());
-    /// A3: bumped by every change to `WIREFRAMES`, so the viewport can cache
-    /// `wire_geometry` instead of cloning the whole registry every frame.
-    /// `AddLine`/`AddText` are runtime state, not document properties, so the
-    /// journal does not see them: without this counter a cache would freeze a
-    /// script's wireframes.
-    static WIREFRAME_REV: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     /// DragDetector → its style / permission functions and constraints.
     static DRAG_FNS: RefCell<HashMap<(u64, Ref), Vec<(String, mlua::Function)>>> = RefCell::new(HashMap::new());
     /// DragDetector → its constraint functions (priority, function, connection).
     static DRAG_CONSTRAINTS: RefCell<HashMap<(u64, Ref), Vec<(f64, mlua::Function, Value)>>> = RefCell::new(HashMap::new());
-    /// Dragger → (grabbed part, parts, still down).
-    static DRAG: RefCell<HashMap<(u64, Ref), (Ref, Vec<Ref>, bool)>> = RefCell::new(HashMap::new());
 }
+/// Dragger → (grabbed part, parts, still down).
+static DRAG: std::sync::OnceLock<std::sync::Mutex<HashMap<(u64, Ref), (Ref, Vec<Ref>, bool)>>> = std::sync::OnceLock::new();
 
 fn dragger(lua: &Lua, name: &str, this: Ref, args: &MultiValue) -> mlua::Result<MultiValue> {
     let id = world(lua)?.d().id;
@@ -90,15 +92,16 @@ fn dragger(lua: &Lua, name: &str, this: Ref, args: &MultiValue) -> mlua::Result<
                 Value::Table(t) => t.sequence_values::<Value>().flatten().filter_map(|v| opt_inst(&v)).collect(),
                 _ => return Err(rt_err("Unable to cast value to Objects")),
             };
-            DRAG.with(|d| d.borrow_mut().insert((id, this), (part, parts, true)));
+            DRAG.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner()).insert((id, this), (part, parts, true));
             none()
         }
         "MouseUp" => {
-            DRAG.with(|d| {
-                if let Some(e) = d.borrow_mut().get_mut(&(id, this)) {
+            {
+                let mut d = DRAG.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner());
+                if let Some(e) = d.get_mut(&(id, this)) {
                     e.2 = false;
                 }
-            });
+            }
             none()
         }
         "MouseMove" => {
@@ -106,7 +109,7 @@ fn dragger(lua: &Lua, name: &str, this: Ref, args: &MultiValue) -> mlua::Result<
                 Value::Nil => return Err(missing(1)),
                 v => ud::<LRay>(&v).ok_or_else(|| rt_err("Unable to cast value to Ray"))?,
             };
-            let Some((part, parts, down)) = DRAG.with(|d| d.borrow().get(&(id, this)).cloned()) else {
+            let Some((part, parts, down)) = DRAG.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner()).get(&(id, this)).cloned() else {
                 return Err(rt_err("Call to LuaDragger::mouseMove without mouseDown"));
             };
             if !down {
@@ -161,7 +164,7 @@ fn dragger(lua: &Lua, name: &str, this: Ref, args: &MultiValue) -> mlua::Result<
         _ => {
             // AxisRotate(axis = X)
             let axis = enum_of(&arg(args, 1), "Axis").unwrap_or(0);
-            let Some((_, parts, _)) = DRAG.with(|d| d.borrow().get(&(id, this)).cloned()) else {
+            let Some((_, parts, _)) = DRAG.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner()).get(&(id, this)).cloned() else {
                 return none();
             };
             let turn = match axis {
@@ -207,19 +210,19 @@ pub struct Wire {
 }
 
 fn bump_wireframes() {
-    WIREFRAME_REV.with(|r| r.set(r.get().wrapping_add(1)));
+    WIREFRAME_REV.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
 }
 
 /// A3: the revision of the wireframe registry. Changes on every `AddLine`,
 /// `AddText`, `Clear` and document teardown, which is what lets the viewport
 /// reuse the geometry it built instead of rebuilding it every frame.
 pub fn wireframes_revision() -> u64 {
-    WIREFRAME_REV.with(|r| r.get())
+    WIREFRAME_REV.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 /// Every wireframe with geometry on a document (the renderer's view).
 pub fn wireframes(doc: u64) -> Vec<(Ref, Wire)> {
-    WIREFRAMES.with(|m| m.borrow().iter().filter(|((d, _), w)| *d == doc && (!w.lines.is_empty() || !w.texts.is_empty())).map(|((_, r), w)| (*r, w.clone())).collect())
+    WIREFRAMES.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner()).iter().filter(|((d, _), w)| *d == doc && (!w.lines.is_empty() || !w.texts.is_empty())).map(|((_, r), w)| (*r, w.clone())).collect()
 }
 
 /// What the viewport draws for the wireframes of a document: line
@@ -310,19 +313,19 @@ fn wireframe(lua: &Lua, name: &str, this: Ref, args: &MultiValue) -> mlua::Resul
             text = Some((at, s, num_arg(args, 3).unwrap_or(12.0) as f32));
         }
         _ => {
-            WIREFRAMES.with(|m| m.borrow_mut().remove(&(id, this)));
+            WIREFRAMES.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner()).remove(&(id, this));
             bump_wireframes();
             return none();
         }
     }
-    WIREFRAMES.with(|m| {
-        let mut m = m.borrow_mut();
+    {
+        let mut m = WIREFRAMES.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner());
         let w = m.entry((id, this)).or_default();
         w.lines.extend(add_lines);
         if let Some(t) = text {
             w.texts.push(t);
         }
-    });
+    }
     bump_wireframes();
     none()
 }
@@ -404,25 +407,25 @@ pub fn call(lua: &Lua, name: &str, this: Ref, class: &str, args: &MultiValue) ->
         ("JointsService", "SetJoinAfterMoveInstance" | "SetJoinAfterMoveTarget") => {
             let r = opt_inst(&arg(args, 1));
             let id = world(lua).ok()?.d().id;
-            JOIN.with(|j| {
-                let mut j = j.borrow_mut();
+            {
+                let mut j = JOIN.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner());
                 let e = j.entry(id).or_default();
                 if name == "SetJoinAfterMoveInstance" {
                     e.0 = r;
                 } else {
                     e.1 = r;
                 }
-            });
+            }
             none()
         }
         ("JointsService", "ClearJoinAfterMoveJoints") => {
             let id = world(lua).ok()?.d().id;
-            JOIN.with(|j| j.borrow_mut().remove(&id));
+            JOIN.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
             none()
         }
         ("JointsService", "CreateJoinAfterMoveJoints") => (|| {
             let id = world(lua)?.d().id;
-            let Some((Some(inst), target)) = JOIN.with(|j| j.borrow().get(&id).copied()) else {
+            let Some((Some(inst), target)) = JOIN.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner()).get(&id).copied() else {
                 return none();
             };
             super::part::join_between(lua, inst, target)?;
@@ -582,12 +585,10 @@ mod tests {
 }
 
 pub(super) fn clear_doc(doc_id: u64) {
-    JOIN.with(|m| {
-        m.borrow_mut().remove(&doc_id);
-    });
-    WIREFRAMES.with(|m| m.borrow_mut().retain(|(d, _), _| *d != doc_id));
+    JOIN.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner()).remove(&doc_id);
+    WIREFRAMES.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner()).retain(|(d, _), _| *d != doc_id);
     bump_wireframes();
     DRAG_FNS.with(|m| m.borrow_mut().retain(|(d, _), _| *d != doc_id));
     DRAG_CONSTRAINTS.with(|m| m.borrow_mut().retain(|(d, _), _| *d != doc_id));
-    DRAG.with(|m| m.borrow_mut().retain(|(d, _), _| *d != doc_id));
+    DRAG.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner()).retain(|(d, _), _| *d != doc_id);
 }

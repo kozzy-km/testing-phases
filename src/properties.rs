@@ -3644,14 +3644,17 @@ fn model_pivot_doc(doc: &doc::Document, r: Ref) -> Option<Xform> {
     // Cache fallback descendant AABB pivot per (doc.id, tree_revision, journal_end, r)
     // and skip Bones / animation data subtrees so skinned models with 30k+ descendants
     // never stall the Properties panel.
-    thread_local! {
-        static MODEL_PIVOT_CACHE: std::cell::RefCell<Vec<((u64, u64, u64, Ref), Xform)>> =
-            const { std::cell::RefCell::new(Vec::new()) };
-    }
+    // Process-global (was a thread_local to stay off `pthread_key_create`).
+    static MODEL_PIVOT_CACHE: std::sync::Mutex<Vec<((u64, u64, u64, Ref), Xform)>> =
+        std::sync::Mutex::new(Vec::new());
     let key = (doc.id, doc.tree_revision, doc.journal_end(), r);
-    if let Some(hit) = MODEL_PIVOT_CACHE.with(|c| {
-        c.borrow().iter().find(|(k, _)| *k == key).map(|(_, xf)| *xf)
-    }) {
+    if let Some(hit) = MODEL_PIVOT_CACHE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .find(|(k, _)| *k == key)
+        .map(|(_, xf)| *xf)
+    {
         return Some(hit);
     }
     let (mut lo, mut hi) = (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY));
@@ -3695,13 +3698,13 @@ fn model_pivot_doc(doc: &doc::Document, r: Ref) -> Option<Xform> {
         pos: if lo.is_finite() { (lo + hi) * 0.5 } else { Vec3::ZERO },
         rot: glam::Mat3::IDENTITY,
     };
-    MODEL_PIVOT_CACHE.with(|c| {
-        let mut v = c.borrow_mut();
+    {
+        let mut v = MODEL_PIVOT_CACHE.lock().unwrap_or_else(|e| e.into_inner());
         if v.len() >= 16 {
             v.remove(0);
         }
         v.push((key, res));
-    });
+    }
     Some(res)
 }
 

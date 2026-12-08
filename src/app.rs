@@ -1018,28 +1018,20 @@ fn waiting_arm(ed: &Editor) -> Option<&'static str> {
 /// a device with flaky input). If the interactive arm holds for a long stretch
 /// of frames, say so once instead of burning 60 fps silently.
 fn interactive_held_note(active: bool) {
-    thread_local! {
-        static HELD: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
-        static SAID: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-    }
-    HELD.with(|h| {
-        if active {
-            let n = h.get().saturating_add(1);
-            h.set(n);
-            if n == 900 {
-                SAID.with(|s| {
-                    if !s.replace(true) {
-                        log::info!(
-                            "UI finish_frame awake: interactive arm held for >=900 frames — if nothing is being touched, a pointer/key event is stuck"
-                        );
-                    }
-                });
-            }
-        } else {
-            h.set(0);
-            SAID.with(|s| s.set(false));
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+    static HELD: AtomicU64 = AtomicU64::new(0);
+    static SAID: AtomicBool = AtomicBool::new(false);
+    if active {
+        let n = HELD.fetch_add(1, Ordering::Relaxed).saturating_add(1);
+        if n == 900 && !SAID.swap(true, Ordering::Relaxed) {
+            log::info!(
+                "UI finish_frame awake: interactive arm held for >=900 frames — if nothing is being touched, a pointer/key event is stuck"
+            );
         }
-    });
+    } else {
+        HELD.store(0, Ordering::Relaxed);
+        SAID.store(false, Ordering::Relaxed);
+    }
 }
 
 fn awake_arm_note(arm: &'static str) {
@@ -6790,17 +6782,17 @@ impl RustudioApp {
         // that the history is already there when something has gone wrong, not
         // that it starts recording after the person notices.
         {
-            thread_local! { static MEM_AT: std::cell::Cell<Option<Instant>> = const { std::cell::Cell::new(None) }; }
-            let due = MEM_AT.with(|c| {
-                let now = Instant::now();
-                match c.get() {
-                    Some(at) if now.duration_since(at).as_millis() < 250 => false,
-                    _ => {
-                        c.set(Some(now));
-                        true
-                    }
+            static MEM_AT: std::sync::Mutex<Option<Instant>> = std::sync::Mutex::new(None);
+            let now = Instant::now();
+            let mut mem_at = MEM_AT.lock().unwrap_or_else(|e| e.into_inner());
+            let due = match *mem_at {
+                Some(at) if now.duration_since(at).as_millis() < 250 => false,
+                _ => {
+                    *mem_at = Some(now);
+                    true
                 }
-            });
+            };
+            drop(mem_at);
             if due {
                 use rustudio_core::dev_log as dl;
                 let atlas = ctx.fonts(|f| f.font_image_size());
@@ -6853,19 +6845,14 @@ impl RustudioApp {
                 // jumps, and one summary line when Play ends. The lines land
                 // in the report even with the page closed.
                 {
-                    thread_local! {
-                        static PLAY_TICK: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
-                        static PLAY_WAS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-                        static PLAY_TELEM: std::cell::Cell<rustudio_core::dev_log::PlayTelemetry> =
-                            const { std::cell::Cell::new(rustudio_core::dev_log::PlayTelemetry::new()) };
-                    }
+                    static PLAY_TICK: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+                    static PLAY_WAS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+                    static PLAY_TELEM: std::sync::Mutex<rustudio_core::dev_log::PlayTelemetry> =
+                        std::sync::Mutex::new(rustudio_core::dev_log::PlayTelemetry::new());
+                    use std::sync::atomic::Ordering::Relaxed;
                     if ed.game.play.is_some() {
-                        PLAY_WAS.with(|w| w.set(true));
-                        let tick = PLAY_TICK.with(|c| {
-                            let n = c.get().wrapping_add(1);
-                            c.set(n);
-                            n
-                        });
+                        PLAY_WAS.store(true, Relaxed);
+                        let tick = PLAY_TICK.fetch_add(1, Relaxed).wrapping_add(1);
                         if tick % 4 == 1 {
                             let luau = ed.game.play_heap_bytes();
                             let docs = ed.game.play_doc_bytes();
@@ -6874,23 +6861,22 @@ impl RustudioApp {
                                 dl::set_rss_split(split.anon, split.file, split.shmem);
                             }
                             let rss = rustudio_core::platform::resident_bytes().unwrap_or(0);
-                            let line = PLAY_TELEM.with(|c| {
-                                let mut t = c.get();
-                                let line = t.sample(rss, luau, docs);
-                                c.set(t);
-                                line
-                            });
+                            let line = {
+                                let mut t = PLAY_TELEM.lock().unwrap_or_else(|e| e.into_inner());
+                                t.sample(rss, luau, docs)
+                            };
                             if let Some(line) = line {
                                 dl::event(dl::Area::Memory, line);
                             }
                         }
-                    } else if PLAY_WAS.with(|w| w.replace(false)) {
-                        let peaks = PLAY_TELEM.with(|c| c.get());
+                    } else if PLAY_WAS.swap(false, Relaxed) {
+                        let peaks = *PLAY_TELEM.lock().unwrap_or_else(|e| e.into_inner());
                         if peaks.samples > 0 {
                             dl::event(dl::Area::Memory, peaks.summary_line());
                         }
-                        PLAY_TELEM.with(|c| c.set(rustudio_core::dev_log::PlayTelemetry::new()));
-                        PLAY_TICK.with(|c| c.set(0));
+                        *PLAY_TELEM.lock().unwrap_or_else(|e| e.into_inner()) =
+                            rustudio_core::dev_log::PlayTelemetry::new();
+                        PLAY_TICK.store(0, Relaxed);
                     }
                 }
                 // Section timing only while the Dev Log page is actually open:
@@ -6954,15 +6940,16 @@ impl RustudioApp {
         }
         if rustudio_core::profiler::active() {
             rustudio_player::profiler_counters::sample(&ed.game);
-            thread_local! { static TC: std::cell::Cell<(u64, u64)> = const { std::cell::Cell::new((0, 0)) }; }
-            TC.with(|tc| {
-                let (mut s, mut r) = tc.get();
-                use std::sync::atomic::Ordering::Relaxed;
-                use rustudio_core::profiler::Cat;
-                rustudio_player::profiler_counters::rate_from_total("Team Create sent", Cat::Network, rustudio_net::rtcio::BYTES_SENT.load(Relaxed), &mut s);
-                rustudio_player::profiler_counters::rate_from_total("Team Create received", Cat::Network, rustudio_net::rtcio::BYTES_RECEIVED.load(Relaxed), &mut r);
-                tc.set((s, r));
-            });
+            static TC_SENT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+            static TC_RECV: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+            let mut s = TC_SENT.load(std::sync::atomic::Ordering::Relaxed);
+            let mut r = TC_RECV.load(std::sync::atomic::Ordering::Relaxed);
+            use std::sync::atomic::Ordering::Relaxed;
+            use rustudio_core::profiler::Cat;
+            rustudio_player::profiler_counters::rate_from_total("Team Create sent", Cat::Network, rustudio_net::rtcio::BYTES_SENT.load(Relaxed), &mut s);
+            rustudio_player::profiler_counters::rate_from_total("Team Create received", Cat::Network, rustudio_net::rtcio::BYTES_RECEIVED.load(Relaxed), &mut r);
+            TC_SENT.store(s, Relaxed);
+            TC_RECV.store(r, Relaxed);
         }
         // RUSTUDIO_GPU_TIMING: resolve this frame's GPU timestamps, collect finished ones.
         if let Some(rs) = ed.game.render_state.as_ref() {
@@ -7005,24 +6992,21 @@ impl RustudioApp {
             // while it still has pixels to reclaim (a climb is pending),
             // 2 s otherwise. One 8 ms-ish frame per second of idle, no other
             // change to what is drawn.
-            thread_local! {
-                static PROBE_AT: std::cell::Cell<Option<std::time::Instant>> =
-                    const { std::cell::Cell::new(None) };
-            }
+            static PROBE_AT: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
             const PROBE_RECOVER: std::time::Duration = std::time::Duration::from_millis(1_000);
             const PROBE_STEADY: std::time::Duration = std::time::Duration::from_millis(2_000);
             let wants = ed.game.adaptive_wants_probe();
-            let due = PROBE_AT.with(|c| {
-                let now = std::time::Instant::now();
-                let interval = if wants { PROBE_RECOVER } else { PROBE_STEADY };
-                match c.get() {
-                    Some(at) if now.duration_since(at) < interval => false,
-                    _ => {
-                        c.set(Some(now));
-                        true
-                    }
+            let now = std::time::Instant::now();
+            let mut probe_at = PROBE_AT.lock().unwrap_or_else(|e| e.into_inner());
+            let interval = if wants { PROBE_RECOVER } else { PROBE_STEADY };
+            let due = match *probe_at {
+                Some(at) if now.duration_since(at) < interval => false,
+                _ => {
+                    *probe_at = Some(now);
+                    true
                 }
-            });
+            };
+            drop(probe_at);
             if due && ed.game.renderer.is_some() {
                 ed.game.arm_probe();
                 // Mark the pass this requests: the fps EMA skips it (above),

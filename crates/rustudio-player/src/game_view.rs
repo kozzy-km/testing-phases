@@ -1044,9 +1044,8 @@ impl Game {
                                     &key,
                                     || Some(rustudio_core::texture::Rgba { width: w, height: h, pixels: Vec::new() }),
                                     &mut |_, slot| {
-                                        rustudio_render::render::reuse_texture_slot(slot);
                                         renderer.add_texture_surface(&device, &queue, w, h, albedo,
-                                            None, Some((size, size, &pixels.surface)))
+                                            None, Some((size, size, &pixels.surface)), slot)
                                     },
                                 );
                                 d.tex_mode = sp.tex_kind;
@@ -1125,10 +1124,9 @@ impl Game {
                                     let est_bytes = (base.pixels.len() + (w as usize * h as usize * 4)) * 4 / 3
                                         + px[3].as_ref().map_or(0, |m| m.pixels.len());
                                     let index = textures.composite(&key, || Some((*base).clone()), &mut |im, slot| {
-                                        rustudio_render::render::reuse_texture_slot(slot);
                                         let packed = pack_surface_maps(w, h, &px[..3]);
                                         renderer.add_texture_surface(&device, &queue, im.width, im.height, &im.pixels,
-                                            px[3].as_ref().map(|m| (m.width, m.height, m.pixels.as_slice())), Some((w, h, &packed)))
+                                            px[3].as_ref().map(|m| (m.width, m.height, m.pixels.as_slice())), Some((w, h, &packed)), slot)
                                     });
                                     textures.record_upload(est_bytes, t0.elapsed().as_secs_f32() * 1000.0);
                                     textures.release_pixels(std::iter::once(tid.as_str()).chain(ids.iter().flatten().map(|i| i.as_str())));
@@ -1162,7 +1160,6 @@ impl Game {
                                 &key,
                                 || Some((*base).clone()),
                                 &mut |im, slot| {
-                                    rustudio_render::render::reuse_texture_slot(slot);
                                     renderer.add_texture_emissive(
                                         &device,
                                         &queue,
@@ -1170,6 +1167,7 @@ impl Game {
                                         im.height,
                                         &im.pixels,
                                         Some((mask.width, mask.height, &mask.pixels)),
+                                        slot,
                                     )
                                 },
                             );
@@ -1183,8 +1181,7 @@ impl Game {
                     }
                 } else {
                     match textures.image(tid, dir, assets, &mut |img, slot| {
-                        rustudio_render::render::reuse_texture_slot(slot);
-                        renderer.add_texture(&device, &queue, img.width, img.height, &img.pixels)
+                        renderer.add_texture(&device, &queue, img.width, img.height, &img.pixels, slot)
                     }) {
                         Some(t) => {
                             d.texture = Some(t.index);
@@ -1242,10 +1239,9 @@ impl Game {
                                 + px[3].as_ref().map_or(0, |m| m.pixels.len());
                             let blank = rustudio_core::texture::Rgba { width: 1, height: 1, pixels: vec![0, 0, 0, 0] };
                             let index = textures.composite(&key, || Some(blank), &mut |im, slot| {
-                                rustudio_render::render::reuse_texture_slot(slot);
-                                let packed = pack_surface_maps(w, h, &px[..3]);
+                                        let packed = pack_surface_maps(w, h, &px[..3]);
                                 renderer.add_texture_surface(&device, &queue, im.width, im.height, &im.pixels,
-                                    px[3].as_ref().map(|m| (m.width, m.height, m.pixels.as_slice())), Some((w, h, &packed)))
+                                    px[3].as_ref().map(|m| (m.width, m.height, m.pixels.as_slice())), Some((w, h, &packed)), slot)
                             });
                             textures.record_upload(est_bytes, t0.elapsed().as_secs_f32() * 1000.0);
                             textures.release_pixels(ids.iter().flatten().map(|i| i.as_str()));
@@ -1320,9 +1316,8 @@ impl Game {
                     let mut img = |id: &Option<String>| {
                         id.as_ref().and_then(|id| {
                             textures.image(id, dir, assets, &mut |im, slot| {
-                                rustudio_render::render::reuse_texture_slot(slot);
-                                renderer
-                                    .add_texture(&device, &queue, im.width, im.height, &im.pixels)
+                                        renderer
+                                    .add_texture(&device, &queue, im.width, im.height, &im.pixels, slot)
                             })
                         })
                     };
@@ -1343,8 +1338,7 @@ impl Game {
                             &key,
                             || rustudio_core::assets::r15_composite(&look, spx.as_deref(), ppx.as_deref()),
                             &mut |im, slot| {
-                                rustudio_render::render::reuse_texture_slot(slot);
-                                renderer.add_texture(&device, &queue, im.width, im.height, &im.pixels)
+                                        renderer.add_texture(&device, &queue, im.width, im.height, &im.pixels, slot)
                             },
                         )
                     });
@@ -1362,9 +1356,8 @@ impl Game {
                                 &key,
                                 || composite_over(pp.as_deref(), sp.as_deref()),
                                 &mut |im, slot| {
-                                    rustudio_render::render::reuse_texture_slot(slot);
                                     renderer.add_texture(
-                                        &device, &queue, im.width, im.height, &im.pixels,
+                                        &device, &queue, im.width, im.height, &im.pixels, slot,
                                     )
                                 },
                             )
@@ -1471,8 +1464,7 @@ impl Game {
                     continue;
                 }
                 let Some(t) = textures.image(&dec.id, dir, assets, &mut |img, slot| {
-                    rustudio_render::render::reuse_texture_slot(slot);
-                    renderer.add_texture(&device, &queue, img.width, img.height, &img.pixels)
+                    renderer.add_texture(&device, &queue, img.width, img.height, &img.pixels, slot)
                 }) else {
                     if !textures.failed(&dec.id) {
                         tex_wait.push(dec.id.clone());
@@ -1758,13 +1750,13 @@ impl Game {
                             g.mat_layer = -1;
                             if let Some(tid) = &hsp.texture_id {
                                 match textures.image(tid, dir, assets, &mut |img, slot| {
-                                    rustudio_render::render::reuse_texture_slot(slot);
                                     renderer.add_texture(
                                         &device,
                                         &queue,
                                         img.width,
                                         img.height,
                                         &img.pixels,
+                                        slot,
                                     )
                                 }) {
                                     Some(t) => {

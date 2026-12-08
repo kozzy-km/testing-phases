@@ -24,7 +24,6 @@
 //! Everything is gated on `crate::motion`: with animations off, `rows` returns
 //! exactly the current keys at full presence and allocates nothing.
 
-use std::cell::RefCell;
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 use std::time::{Duration, Instant};
@@ -63,8 +62,15 @@ struct ListState {
     seeded: bool,
 }
 
-thread_local! {
-    static LISTS: RefCell<HashMap<Id, ListState>> = RefCell::new(HashMap::new());
+static LISTS: std::sync::OnceLock<std::sync::Mutex<HashMap<Id, ListState>>> = std::sync::OnceLock::new();
+
+/// Process-global storage for the list animation state (was a thread_local to
+/// stay off `pthread_key_create`; the UI runs on one thread and a poisoned
+/// lock just means a stale animation frame, so it recovers instead of panicking).
+fn lists_lock() -> std::sync::MutexGuard<'static, HashMap<Id, ListState>> {
+    LISTS.get_or_init(|| std::sync::Mutex::new(HashMap::new()))
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
 }
 
 /// A stable key for a string row (class name, property name, page name).
@@ -81,8 +87,8 @@ pub fn rows(ctx: &Context, list_id: impl egui::AsId, keys: &[u64]) -> Vec<Row> {
     }
     let id = Id::new(("rforge_list_fx", list_id));
     let now = Instant::now();
-    LISTS.with(|cell| {
-        let mut map = cell.borrow_mut();
+    {
+        let mut map = lists_lock();
         if map.len() > 24 {
             // Nothing has asked about these lately; drop them.
             map.retain(|_, s| {
@@ -173,16 +179,14 @@ pub fn rows(ctx: &Context, list_id: impl egui::AsId, keys: &[u64]) -> Vec<Row> {
             ctx.request_repaint();
         }
         out
-    })
+    }
 }
 
 /// Forget a list entirely (its popup closed). Keeps the next open from
 /// inheriting the previous query's leaving rows.
 pub fn forget(list_id: impl egui::AsId) {
     let id = Id::new(("rforge_list_fx", list_id));
-    LISTS.with(|c| {
-        c.borrow_mut().remove(&id);
-    });
+    lists_lock().remove(&id);
 }
 
 #[cfg(test)]

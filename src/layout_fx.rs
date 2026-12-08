@@ -13,7 +13,6 @@
 //!
 //! With **Interface animations off** the reported height is used directly.
 
-use std::cell::RefCell;
 use std::collections::HashMap;
 use std::time::Instant;
 
@@ -41,8 +40,16 @@ struct Size {
     at: Instant,
 }
 
-thread_local! {
-    static SIZES: RefCell<HashMap<Id, Size>> = RefCell::new(HashMap::new());
+static SIZES: std::sync::OnceLock<std::sync::Mutex<HashMap<Id, Size>>> = std::sync::OnceLock::new();
+
+/// Process-global storage for the chrome-size chase (was a thread_local to
+/// stay off `pthread_key_create`; the UI runs on one thread and a poisoned
+/// lock just means the panel draws at its current smoothed height, so it
+/// recovers instead of panicking).
+fn sizes_lock() -> std::sync::MutexGuard<'static, HashMap<Id, Size>> {
+    SIZES.get_or_init(|| std::sync::Mutex::new(HashMap::new()))
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
 }
 
 /// The height to draw at this frame, or `None` on the first frame so the panel
@@ -52,13 +59,13 @@ pub fn height(ctx: &Context, key: impl egui::AsId) -> Option<f32> {
         return None;
     }
     let id = Id::new(("rforge_layout_h", key));
-    SIZES.with(|s| {
-        let mut map = s.borrow_mut();
+    {
+        let mut map = sizes_lock();
         if map.len() > 64 {
             map.retain(|_, v| v.at.elapsed().as_secs() < 60);
         }
         map.get(&id).map(|v| v.shown)
-    })
+    }
 }
 
 /// Report the height the content actually wants, in points, including the
@@ -70,8 +77,8 @@ pub fn report_height(ctx: &Context, key: impl egui::AsId, natural: f32) {
     let anim = crate::motion::enabled();
     let dt = ctx.input(|i| i.stable_dt).clamp(0.0, 0.05);
     let now = Instant::now();
-    let settling = SIZES.with(|s| {
-        let mut map = s.borrow_mut();
+    let settling = {
+        let mut map = sizes_lock();
         let entry = map.entry(id).or_insert(Size { shown: natural, at: now });
         entry.at = now;
         if !anim {
@@ -84,7 +91,7 @@ pub fn report_height(ctx: &Context, key: impl egui::AsId, natural: f32) {
         }
         entry.shown = crate::motion::chase(entry.shown, natural, dt, TAU);
         true
-    });
+    };
     if settling {
         ctx.request_repaint();
         // A chrome height chase moves the dock but not the world: let the
@@ -96,9 +103,7 @@ pub fn report_height(ctx: &Context, key: impl egui::AsId, natural: f32) {
 /// Forget a key, so a bar that comes back measures itself fresh.
 pub fn forget(key: impl egui::AsId) {
     let id = Id::new(("rforge_layout_h", key));
-    SIZES.with(|s| {
-        s.borrow_mut().remove(&id);
-    });
+    sizes_lock().remove(&id);
 }
 
 #[cfg(test)]

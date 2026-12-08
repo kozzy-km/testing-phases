@@ -125,11 +125,9 @@ fn value(lua: &Lua, r: Ref, s: &Stub) -> mlua::Result<Value> {
 /// The first call of each stub function says so in Output (once per member
 /// per thread), so a test that leans on one can't pass silently.
 fn warn_stub_once(lua: &Lua, s: &'static Stub) {
-    thread_local! {
-        static SEEN: std::cell::RefCell<std::collections::HashSet<usize>> = Default::default();
-    }
+    static SEEN: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<usize>>> = std::sync::OnceLock::new();
     let key = s as *const Stub as usize;
-    if SEEN.with(|v| v.borrow_mut().insert(key)) {
+    if SEEN.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner()).insert(key) {
         if let Ok(mut w) = world(lua) {
             w.output.push((
                 Level::Warn,

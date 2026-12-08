@@ -18,7 +18,6 @@
 //! Everything is gated on `crate::motion`, so **Interface animations off** makes
 //! both directions instant and allocates nothing.
 
-use std::cell::RefCell;
 use std::collections::HashMap;
 use std::time::Instant;
 
@@ -45,8 +44,16 @@ struct State {
     drag_id: Option<Id>,
 }
 
-thread_local! {
-    static STATES: RefCell<HashMap<Id, State>> = RefCell::new(HashMap::new());
+static STATES: std::sync::OnceLock<std::sync::Mutex<HashMap<Id, State>>> = std::sync::OnceLock::new();
+
+/// Process-global storage for the floating-window animation state (was a
+/// thread_local to stay off `pthread_key_create`; the UI runs on one thread and
+/// a poisoned lock just means one stale animation frame, so it recovers
+/// instead of panicking).
+fn states_lock() -> std::sync::MutexGuard<'static, HashMap<Id, State>> {
+    STATES.get_or_init(|| std::sync::Mutex::new(HashMap::new()))
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
 }
 
 /// What the caller should do with the window this frame.
@@ -69,8 +76,8 @@ pub fn phase(ctx: &Context, key: impl egui::AsId, live: bool) -> (Phase, f32) {
     let id = Id::new(("rforge_window_fx", key));
     let now = Instant::now();
     let anim = crate::motion::enabled();
-    STATES.with(|cell| {
-        let mut map = cell.borrow_mut();
+    {
+        let mut map = states_lock();
         // Drop entries nothing has asked about for a while, so a long session
         // does not accumulate one record per window ever opened.
         if map.len() > 64 {
@@ -119,7 +126,7 @@ pub fn phase(ctx: &Context, key: impl egui::AsId, live: bool) -> (Phase, f32) {
         // "first tap does nothing, tapping anywhere closes it" bug.
         ctx.request_repaint();
         (Phase::Closing, crate::motion::ease_out(elapsed / EXIT))
-    })
+    }
 }
 
 /// Opacity for a phase, shared by callers that drive their own geometry (the
@@ -135,12 +142,10 @@ pub fn opacity(phase: Phase, t: f32) -> f32 {
 /// The animation offset for a window this frame, given its un-offset position.
 /// `None` while the window is being dragged, so the motion never fights a finger.
 fn offset(ctx: &Context, id: Id, phase: Phase, t: f32) -> f32 {
-    let dragging = STATES.with(|c| {
-        c.borrow()
-            .get(&id)
-            .and_then(|s| s.drag_id)
-            .is_some_and(|wid| ctx.is_being_dragged(wid))
-    });
+    let dragging = states_lock()
+        .get(&id)
+        .and_then(|s| s.drag_id)
+        .is_some_and(|wid| ctx.is_being_dragged(wid));
     if dragging {
         return 0.0;
     }
@@ -189,7 +194,7 @@ pub fn show<R>(
     }
 
     // Position offset, applied against the remembered base so it cannot drift.
-    let base = STATES.with(|c| c.borrow().get(&id).and_then(|s| s.base));
+    let base = states_lock().get(&id).and_then(|s| s.base);
     let dy = offset(ctx, id, ph, t);
     if let Some(b) = base {
         if dy.abs() > 0.05 {
@@ -210,8 +215,8 @@ pub fn show<R>(
         // This module owns the exit; the layer-wide fader must not double it.
         crate::exit_fx::handled(r.response.layer_id);
         let rect: Rect = r.response.rect;
-        STATES.with(|cell| {
-            let mut map = cell.borrow_mut();
+        {
+            let mut map = states_lock();
             if let Some(s) = map.get_mut(&id) {
                 s.drag_id = Some(r.response.id);
                 // Only trust the rendered position as the base once no offset is
@@ -222,7 +227,7 @@ pub fn show<R>(
                     s.base = Some(rect.min);
                 }
             }
-        });
+        }
     }
     // egui's Window::show nests an Option for the collapsed case: the outer one
     // is "not drawn at all", the inner one "drawn, but rolled up". Callers here
@@ -236,7 +241,7 @@ pub fn show<R>(
 /// keep touch-blocking rects or a "window is open" count.
 pub fn is_present(key: impl egui::AsId) -> bool {
     let id = Id::new(("rforge_window_fx", key));
-    STATES.with(|c| c.borrow().contains_key(&id))
+    states_lock().contains_key(&id)
 }
 
 #[cfg(test)]
@@ -266,11 +271,11 @@ mod tests {
         assert_eq!(ph, Phase::Closing, "the exit must get a chance to play");
         assert!(t < 1.0);
         // Past the exit window it is really gone.
-        STATES.with(|cell| {
+        {
             let id = Id::new(("rforge_window_fx", key));
-            cell.borrow_mut().get_mut(&id).unwrap().closing_at =
+            states_lock().get_mut(&id).unwrap().closing_at =
                 Some(Instant::now() - std::time::Duration::from_secs_f32(EXIT + 0.05));
-        });
+        }
         assert_eq!(phase(&c, key, false).0, Phase::Absent);
         assert!(!is_present(key), "the record must not leak");
     }
@@ -286,9 +291,7 @@ mod tests {
         assert_eq!(ph, Phase::Live);
         assert!(t < 0.5, "entrance should have restarted, got {t}");
         let id = Id::new(("rforge_window_fx", key));
-        STATES.with(|cell| {
-            assert!(cell.borrow().get(&id).unwrap().closing_at.is_none());
-        });
+        assert!(states_lock().get(&id).unwrap().closing_at.is_none());
     }
 
     #[test]

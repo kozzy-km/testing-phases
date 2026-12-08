@@ -30,7 +30,6 @@
 //! cache that already exists. `tick` only asks for frames while a ghost is
 //! alive, and with **Interface animations off** it keeps no state at all.
 
-use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::time::Instant;
 
@@ -73,8 +72,17 @@ struct State {
     ghosts: Vec<Ghost>,
 }
 
-thread_local! {
-    static STATE: RefCell<State> = RefCell::new(State::default());
+static STATE: std::sync::OnceLock<std::sync::Mutex<State>> = std::sync::OnceLock::new();
+
+/// Process-global storage for the panel animation state (was a thread_local
+/// to stay off `pthread_key_create`; the UI runs on one thread and a poisoned
+/// lock just skips a fade frame, so it recovers instead of panicking).
+fn state() -> &'static std::sync::Mutex<State> {
+    STATE.get_or_init(|| std::sync::Mutex::new(State::default()))
+}
+
+fn state_lock() -> std::sync::MutexGuard<'static, State> {
+    state().lock().unwrap_or_else(|e| e.into_inner())
 }
 
 /// The entrance progress for a panel, registering it as present this frame.
@@ -85,21 +93,19 @@ thread_local! {
 pub fn enter(ui: &Ui, key: &'static str) -> f32 {
     let place = Place { rect: ui.max_rect(), layer: ui.layer_id() };
     if !crate::motion::enabled() {
-        STATE.with(|s| {
-            let mut s = s.borrow_mut();
-            s.now.insert(key);
-            s.places.insert(key, place);
-        });
+        let mut s = state_lock();
+        s.now.insert(key);
+        s.places.insert(key, place);
         return 1.0;
     }
     let now = Instant::now();
-    let t = STATE.with(|s| {
-        let mut s = s.borrow_mut();
+    let t = {
+        let mut s = state_lock();
         s.now.insert(key);
         s.places.insert(key, place);
         let at = *s.entered.entry(key).or_insert(now);
         crate::motion::progress(at.elapsed().as_secs_f32(), IN)
-    });
+    };
     if t < 1.0 {
         // Time-driven, so it has to ask for its own frames (see docs/MOTION.md).
         ui.ctx().request_repaint();
@@ -119,30 +125,26 @@ pub fn opacity(t: f32) -> f32 {
 /// True while a panel is mid-entrance. The paint cache must not replay a
 /// full-opacity snapshot over a panel that is still fading in.
 pub fn entering(key: &'static str) -> bool {
-    STATE.with(|s| {
-        s.borrow()
-            .entered
-            .get(key)
-            .is_some_and(|at| crate::motion::settling(at.elapsed().as_secs_f32(), IN))
-    })
+    state_lock()
+        .entered
+        .get(key)
+        .is_some_and(|at| crate::motion::settling(at.elapsed().as_secs_f32(), IN))
 }
 
 /// How many closed panels are still fading. A profiler counter (E1): a floating
 /// panel that is wrongly read as closed shows up here as a count that never
 /// falls, one new ghost per frame.
 pub fn ghost_count() -> usize {
-    STATE.with(|s| s.borrow().ghosts.len())
+    state_lock().ghosts.len()
 }
 
 /// Forget a panel, so reopening it plays the ramp again.
 pub fn forget(key: &'static str) {
-    STATE.with(|s| {
-        let mut s = s.borrow_mut();
-        s.entered.remove(key);
-        s.places.remove(key);
-        s.now.remove(key);
-        s.seen.remove(key);
-    });
+    let mut s = state_lock();
+    s.entered.remove(key);
+    s.places.remove(key);
+    s.now.remove(key);
+    s.seen.remove(key);
 }
 
 /// Diff this frame's panels against the dock, fade the ones that left, and paint
@@ -161,26 +163,36 @@ pub fn tick(
     // the clone + fade + paint of the departing panels.
     let _p = rustudio_core::bench::scope("panel_fx_tick");
     if !crate::motion::enabled() {
-        STATE.with(|s| *s.borrow_mut() = State::default());
+        *state_lock() = State::default();
         return;
     }
-    let animating = STATE.with(|s| {
-        let mut s = s.borrow_mut();
-        let at = Instant::now();
-        // Drawn last frame and no longer docked: closed. Anything still docked
-        // but not drawn (a background tab in its group) keeps cache and entrance.
-        let gone: Vec<&'static str> =
-            s.seen.iter().copied().filter(|key| !live.contains(key)).collect();
+    let at = Instant::now();
+    // Drawn last frame and no longer docked: closed. Anything still docked
+    // but not drawn (a background tab in its group) keeps cache and entrance.
+    // The diff runs under the lock, but the caller's `snapshot` does not: it
+    // must never deadlock against this mutex (under RefCell it could panic,
+    // which was equally loud but recoverable on some paths).
+    let gone: Vec<(&'static str, Place)> = {
+        let mut s = state_lock();
+        let gone = s.seen.iter().copied().filter(|key| !live.contains(key)).collect::<Vec<_>>();
+        let mut out = Vec::with_capacity(gone.len());
         for key in gone {
-            let Some(mut place) = s.places.remove(&key) else { continue };
+            let Some(place) = s.places.remove(&key) else { continue };
             s.entered.remove(&key);
-            let shapes = snapshot(key).map(|(layer, shapes)| {
-                // Trust the snapshot's layer: that is where the panel drew.
-                place.layer = layer;
-                shapes
-            });
-            s.ghosts.push(Ghost { shapes, place, at });
+            out.push((key, place));
         }
+        out
+    };
+    for (key, mut place) in gone {
+        // Trust the snapshot's layer: that is where the panel drew.
+        let shapes = snapshot(key).map(|(layer, shapes)| {
+            place.layer = layer;
+            shapes
+        });
+        state_lock().ghosts.push(Ghost { shapes, place, at });
+    }
+    let animating = {
+        let mut s = state_lock();
         // A panel that left the dock without ever being drawn has nothing to fade.
         s.places.retain(|key, _| live.contains(key));
         s.entered.retain(|key, _| live.contains(key));
@@ -238,7 +250,7 @@ pub fn tick(
             }
         });
         true
-    });
+    };
     if animating {
         ctx.request_repaint();
         crate::motion::mark_ui_anim(ctx);
@@ -259,7 +271,7 @@ mod tests {
     }
 
     fn reset() {
-        STATE.with(|s| *s.borrow_mut() = State::default());
+        *state_lock() = State::default();
     }
 
     #[test]
@@ -286,11 +298,9 @@ mod tests {
         })
         .drop_without_applying_deltas();
         tick(&c, &live(&[]), |_| None);
-        STATE.with(|s| {
-            let s = s.borrow();
-            assert!(s.entered.is_empty());
-            assert!(s.ghosts.is_empty());
-        });
+        let s = state_lock();
+        assert!(s.entered.is_empty());
+        assert!(s.ghosts.is_empty());
         reset();
     }
 
@@ -305,7 +315,7 @@ mod tests {
         })
         .drop_without_applying_deltas();
         tick(&c, &live(&["toolbox"]), |_| panic!("a docked panel must keep its cache"));
-        STATE.with(|s| assert!(s.borrow().ghosts.is_empty(), "no ghost for a tab switch"));
+        assert!(state_lock().ghosts.is_empty(), "no ghost for a tab switch");
         reset();
     }
 
@@ -322,18 +332,14 @@ mod tests {
         // one, with it gone from the dock, is what closes it.
         tick(&c, &live(&["asset_manager"]), |_| None);
         tick(&c, &live(&[]), |_| None);
-        STATE.with(|s| assert_eq!(s.borrow().ghosts.len(), 1));
+        assert_eq!(state_lock().ghosts.len(), 1);
         // Past the exit it is gone, and the record does not leak.
-        STATE.with(|s| {
-            s.borrow_mut().ghosts[0].at =
-                Instant::now() - std::time::Duration::from_secs_f32(OUT + 0.05);
-        });
+        state_lock().ghosts[0].at =
+            Instant::now() - std::time::Duration::from_secs_f32(OUT + 0.05);
         tick(&c, &live(&[]), |_| None);
-        STATE.with(|s| {
-            let s = s.borrow();
-            assert!(s.ghosts.is_empty());
-            assert!(s.places.is_empty());
-        });
+        let s = state_lock();
+        assert!(s.ghosts.is_empty());
+        assert!(s.places.is_empty());
         reset();
     }
 
@@ -357,11 +363,9 @@ mod tests {
             assert_eq!(key, "explorer");
             Some((layer, vec![shape.clone()]))
         });
-        STATE.with(|s| {
-            let s = s.borrow();
-            assert_eq!(s.ghosts.len(), 1);
-            assert!(s.ghosts[0].shapes.is_some(), "the panel's own paint must be used");
-        });
+        let s = state_lock();
+        assert_eq!(s.ghosts.len(), 1);
+        assert!(s.ghosts[0].shapes.is_some(), "the panel's own paint must be used");
         reset();
     }
 
@@ -386,23 +390,19 @@ mod tests {
             })
             .drop_without_applying_deltas();
             tick(&c, &open, |_| panic!("a floating panel must keep its cache"));
-            STATE.with(|s| {
-                let s = s.borrow();
-                assert!(s.ghosts.is_empty(), "frame {frame}: a floating panel is not closing");
-                assert!(
-                    s.entered.contains_key("explorer"),
-                    "frame {frame}: the entrance ramp must not restart"
-                );
-            });
+            let s = state_lock();
+            assert!(s.ghosts.is_empty(), "frame {frame}: a floating panel is not closing");
+            assert!(
+                s.entered.contains_key("explorer"),
+                "frame {frame}: the entrance ramp must not restart"
+            );
         }
         // Let the ramp's time pass: the body ends fully opaque rather than stuck
         // near FLOOR, which is what made a floating Explorer look empty.
-        STATE.with(|s| {
-            s.borrow_mut().entered.insert(
-                "explorer",
-                Instant::now() - std::time::Duration::from_secs_f32(IN + 0.05),
-            );
-        });
+        state_lock().entered.insert(
+            "explorer",
+            Instant::now() - std::time::Duration::from_secs_f32(IN + 0.05),
+        );
         let mut t = 0.0;
         c.run_ui(egui::RawInput::default(), |ui| {
             t = enter(ui, "explorer");
@@ -431,21 +431,17 @@ mod tests {
             tick(&c, &live(&[]), |_| None);
             // This test is about accumulation, not expiry (covered above), so
             // keep every ghost young however slow the host running it is.
-            STATE.with(|s| {
-                let mut s = s.borrow_mut();
-                for g in &mut s.ghosts {
-                    g.at = Instant::now();
-                }
-            });
+            let mut s = state_lock();
+            for g in &mut s.ghosts {
+                g.at = Instant::now();
+            }
         }
-        STATE.with(|s| {
-            let s = s.borrow();
-            assert_eq!(
-                s.ghosts.len(),
-                frames - 1,
-                "the first frame has no previous paint to fade"
-            );
-        });
+        let s = state_lock();
+        assert_eq!(
+            s.ghosts.len(),
+            frames - 1,
+            "the first frame has no previous paint to fade"
+        );
         reset();
     }
 }

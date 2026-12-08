@@ -638,18 +638,19 @@ pub fn lane_span(lane: &str, name: &'static str, cat: Cat, start: u64, end: u64)
     if !record::active() {
         return;
     }
-    thread_local! {
-        static CACHE: std::cell::RefCell<Vec<(String, Arc<record::ThreadBuf>)>> = const { std::cell::RefCell::new(Vec::new()) };
-    }
-    let buf = CACHE.with(|c| {
-        let mut c = c.borrow_mut();
+    // Virtual lanes are global (record::virtual_lane hands out Arcs shared by
+    // every thread), so the name → lane cache can be shared too.
+    static CACHE: std::sync::Mutex<Vec<(String, Arc<record::ThreadBuf>)>> = std::sync::Mutex::new(Vec::new());
+    let buf = {
+        let mut c = CACHE.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(b) = c.iter().find(|b| b.0 == lane) {
-            return b.1.clone();
+            b.1.clone()
+        } else {
+            let b = record::virtual_lane(lane);
+            c.push((lane.to_string(), b.clone()));
+            b
         }
-        let b = record::virtual_lane(lane);
-        c.push((lane.to_string(), b.clone()));
-        b
-    });
+    };
     record::push_external(
         &buf,
         record::RawSpan { start, end: end.max(start), instr: 0, alloc: 0, loc: None, name: Name::Static(name), cat, depth: 0 },

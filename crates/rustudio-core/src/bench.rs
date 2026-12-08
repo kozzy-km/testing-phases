@@ -424,13 +424,14 @@ pub fn take_lua() -> Vec<(String, f64, u64)> {
 /// differences of two reads go to `add` for sections timed in a loop.
 /// 0 while no bench is measuring (no clock read per loop item then).
 pub fn now() -> f64 {
-    thread_local! { static T0: Instant = Instant::now(); }
+    static T0: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+    let t0 = *T0.get_or_init(Instant::now);
     if !lua_prof_on() {
         0.0
     } else if instr_on() {
         instructions() as f64 / 1e6
     } else {
-        T0.with(|t| t.elapsed().as_secs_f64() * 1000.0)
+        t0.elapsed().as_secs_f64() * 1000.0
     }
 }
 

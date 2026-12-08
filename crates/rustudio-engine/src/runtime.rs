@@ -1062,18 +1062,20 @@ impl Cache {
 
 /// Whether Studio's API has `class` under Instance (unknown classes are).
 fn is_instance_class(class: rbx_dom_weak::Ustr) -> bool {
-    thread_local! {
-        static CACHE: std::cell::RefCell<rustc_hash::FxHashMap<rbx_dom_weak::Ustr, bool>> = Default::default();
-    }
-    CACHE.with(|c| {
-        *c.borrow_mut().entry(class).or_insert_with(|| {
+    static CACHE: std::sync::OnceLock<std::sync::Mutex<rustc_hash::FxHashMap<rbx_dom_weak::Ustr, bool>>> =
+        std::sync::OnceLock::new();
+    *CACHE
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .entry(class)
+        .or_insert_with(|| {
             let name = class.as_str();
             match rustudio_core::api::get() {
                 Some(api) if api.classes.contains_key(name) => api.is_a(name, "Instance"),
                 _ => true,
             }
         })
-    })
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -1605,11 +1607,9 @@ enum Disp {
 }
 
 fn disp(class: rbx_dom_weak::Ustr, key: &str) -> Disp {
-    thread_local! {
-        static CACHE: std::cell::RefCell<rustc_hash::FxHashMap<rbx_dom_weak::Ustr, rustc_hash::FxHashMap<Box<str>, Disp>>> =
-            Default::default();
-    }
-    if let Some(d) = CACHE.with(|c| c.borrow().get(&class).and_then(|m| m.get(key).copied())) {
+    static CACHE: std::sync::OnceLock<std::sync::Mutex<rustc_hash::FxHashMap<rbx_dom_weak::Ustr, rustc_hash::FxHashMap<Box<str>, Disp>>>> =
+        std::sync::OnceLock::new();
+    if let Some(d) = CACHE.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner()).get(&class).and_then(|m| m.get(key).copied()) {
         return d;
     }
     let d = (|| {
@@ -1638,23 +1638,21 @@ fn disp(class: rbx_dom_weak::Ustr, key: &str) -> Disp {
         }
         Disp::Other
     })();
-    CACHE.with(|c| c.borrow_mut().entry(class).or_default().insert(key.into(), d));
+    CACHE.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner()).entry(class).or_default().insert(key.into(), d);
     d
 }
 
 /// Whether `name` is a core and/or an extension method of `class` (cached).
 fn method_owner(class: rbx_dom_weak::Ustr, name: &str) -> (bool, bool) {
-    thread_local! {
-        static CACHE: std::cell::RefCell<rustc_hash::FxHashMap<rbx_dom_weak::Ustr, rustc_hash::FxHashMap<Box<str>, (bool, bool)>>> =
-            Default::default();
-    }
-    if let Some(v) = CACHE.with(|c| c.borrow().get(&class).and_then(|m| m.get(name).copied())) {
+    static CACHE: std::sync::OnceLock<std::sync::Mutex<rustc_hash::FxHashMap<rbx_dom_weak::Ustr, rustc_hash::FxHashMap<Box<str>, (bool, bool)>>>> =
+        std::sync::OnceLock::new();
+    if let Some(v) = CACHE.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner()).get(&class).and_then(|m| m.get(name).copied()) {
         return v;
     }
     let core = METHODS.iter().any(|(m, b)| *m == name && doc::is_a(&class, b));
     let domain_methods = domains::methods();
     let extended = ext::METHODS.iter().chain(editable::METHODS).chain(domain_methods).any(|(m, b)| *m == name && doc::is_a(&class, b));
-    CACHE.with(|c| c.borrow_mut().entry(class).or_default().insert(name.into(), (core, extended)));
+    CACHE.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner()).entry(class).or_default().insert(name.into(), (core, extended));
     (core, extended)
 }
 
@@ -2024,8 +2022,8 @@ fn index_entry_fast(lua: &Lua, r: Ref, key: &str, atom: i32) -> (mlua::Result<Fv
         } else if key == "Position" && rt.core_special && rt.domains == 0 && !rt.ext
             && !rt.restricted && doc::is_a(class_u.as_str(), "BasePart")
         {
-            thread_local!(static CFRAME_KEY: rbx_dom_weak::Ustr = ustr("CFrame"));
-            let cf_key = CFRAME_KEY.with(|k| *k);
+            static CFRAME_KEY: std::sync::OnceLock<rbx_dom_weak::Ustr> = std::sync::OnceLock::new();
+            let cf_key = *CFRAME_KEY.get_or_init(|| ustr("CFrame"));
             let pos = match i.properties.get(&cf_key) {
                 Some(Variant::CFrame(cf)) => Vec3::new(cf.position.x, cf.position.y, cf.position.z),
                 _ => match w.d().prop_key(r, cf_key) {

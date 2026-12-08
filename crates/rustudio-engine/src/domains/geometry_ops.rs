@@ -362,18 +362,16 @@ fn v3(v: &Value) -> Option<Vec3> {
 
 /// A random number in [0, 1) (Studio's fragment sites differ every call).
 fn rand01() -> f32 {
-    use std::cell::Cell;
-    thread_local! {
-        static SEED: Cell<u64> = Cell::new(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(1) | 1);
-    }
-    SEED.with(|s| {
-        let mut x = s.get();
-        x ^= x << 13;
-        x ^= x >> 7;
-        x ^= x << 17;
-        s.set(x);
-        (x >> 40) as f32 / (1u64 << 24) as f32
-    })
+    // Process-global xorshift stream (was a thread_local to stay off
+    // `pthread_key_create`). Collision-free enough for decorative noise.
+    static SEED: std::sync::Mutex<u64> = std::sync::Mutex::new(0x243F_6A88_85A3_08D3);
+    let mut s = SEED.lock().unwrap_or_else(|e| e.into_inner());
+    let mut x = *s;
+    x ^= x << 13;
+    x ^= x >> 7;
+    x ^= x << 17;
+    *s = x;
+    (x >> 40) as f32 / (1u64 << 24) as f32
 }
 
 fn option_keys(v: &Value, allowed: &[&str]) -> mlua::Result<()> {

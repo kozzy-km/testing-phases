@@ -580,18 +580,19 @@ impl Game {
         match marks {
             doc::Marks::All => dirty.extend(npcs.by_model.keys().copied()),
             doc::Marks::Some(list) => {
-                thread_local! {
-                    static MOTION: Vec<rbx_dom_weak::Ustr> = [
+                static MOTION: std::sync::OnceLock<Vec<rbx_dom_weak::Ustr>> = std::sync::OnceLock::new();
+                let motion = MOTION.get_or_init(|| {
+                    [
                         "CFrame", "Velocity", "RotVelocity", "AssemblyLinearVelocity", "AssemblyAngularVelocity",
                         "Position", "Orientation", "Rotation", "Transform", "LocalTransparencyModifier",
                         "Transparency", "Color", "BrickColor", "Color3uint8", "Reflectance", "CastShadow", "Locked",
                     ]
                     .iter()
                     .map(|n| ustr(n))
-                    .collect();
-                }
+                    .collect()
+                });
                 let name_key = ustr("Name");
-                MOTION.with(|motion| {
+                {
                     for m in list {
                         match m {
                             doc::Mark::Prop(r, name) => {
@@ -619,7 +620,7 @@ impl Game {
                             }
                         }
                     }
-                });
+                }
             }
         }
         if mine_dirty {

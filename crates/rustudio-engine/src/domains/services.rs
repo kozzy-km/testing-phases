@@ -2726,14 +2726,14 @@ fn tag_and_service_events(lua: &Lua) -> mlua::Result<()> {
         let root = d.dom.root_ref();
         let mut added = Vec::new();
         let mut removed = Vec::new();
-        TAG_FIRES.with(|q| {
-            let mut q = q.borrow_mut();
+        {
+            let mut q = TAG_FIRES.lock().unwrap_or_else(|e| e.into_inner());
             let (mine, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut *q).into_iter().partition(|e| e.0 == root);
             *q = rest;
             for (_, add, t) in mine {
                 if add { added.push(t) } else { removed.push(t) }
             }
-        });
+        }
         let (mut svc_new, mut svc_gone) = (Vec::new(), Vec::new());
         let mut st = state(lua)?;
         let version = (root, d.tree_revision);
@@ -2774,18 +2774,16 @@ fn tag_and_service_events(lua: &Lua) -> mlua::Result<()> {
 
 // ------------------------------------------------------------------ ItemChanged
 
-thread_local! {
-    /// Property changes waiting to become DataModel.ItemChanged: (instance,
-    /// property). Queued by `World::fire` for each Changed while the
-    /// DataModel has listeners.
-    static ITEM_CHANGED: std::cell::RefCell<Vec<(Ref, Ref, String)>> = const { std::cell::RefCell::new(Vec::new()) };
-}
+/// Property changes waiting to become DataModel.ItemChanged: (instance,
+/// property). Queued by `World::fire` for each Changed while the
+/// DataModel has listeners. Process-global (was a thread_local to stay off
+/// `pthread_key_create`); the drain partitions by root, so events from
+/// different threads cannot be delivered to the wrong DataModel.
+static ITEM_CHANGED: std::sync::Mutex<Vec<(Ref, Ref, String)>> = std::sync::Mutex::new(Vec::new());
 
-thread_local! {
-    /// CollectionService tag fires ("TagAdded:x" / "TagRemoved:x") this
-    /// frame: (DataModel root, added?, tag).
-    static TAG_FIRES: std::cell::RefCell<Vec<(Ref, bool, String)>> = const { std::cell::RefCell::new(Vec::new()) };
-}
+/// CollectionService tag fires ("TagAdded:x" / "TagRemoved:x") this
+/// frame: (DataModel root, added?, tag). Process-global, like ITEM_CHANGED.
+static TAG_FIRES: std::sync::Mutex<Vec<(Ref, bool, String)>> = std::sync::Mutex::new(Vec::new());
 
 /// Called by `World::fire` for every Changed and Tag… fire (even on
 /// instances nobody listens to).
@@ -2801,13 +2799,13 @@ pub fn on_fire(w: &World, r: Ref, name: &str, args: &[Value]) {
         if !w.listening.contains(&r) {
             return;
         }
-        TAG_FIRES.with(|q| {
-            let mut q = q.borrow_mut();
+        {
+            let mut q = TAG_FIRES.lock().unwrap_or_else(|e| e.into_inner());
             if q.len() > 50_000 {
                 q.clear();
             }
             q.push((root, added, tag.to_string()));
-        });
+        }
         return;
     }
     if !w.item_changed {
@@ -2818,25 +2816,25 @@ pub fn on_fire(w: &World, r: Ref, name: &str, args: &[Value]) {
         Some(Value::String(s)) => s.to_string_lossy(),
         _ => "Value".to_string(),
     };
-    ITEM_CHANGED.with(|q| {
-        let mut q = q.borrow_mut();
+    {
+        let mut q = ITEM_CHANGED.lock().unwrap_or_else(|e| e.into_inner());
         // A DataModel that stopped stepping (its session ended) never takes its own.
         if q.len() > 50_000 {
             q.clear();
         }
         q.push((root, r, prop));
-    });
+    }
 }
 
 fn flush_item_changed(lua: &Lua) -> mlua::Result<()> {
     let root = world(lua)?.d().dom.root_ref();
     // Server and client share this thread: take only this DataModel's.
-    let list: Vec<(Ref, String)> = ITEM_CHANGED.with(|q| {
-        let mut q = q.borrow_mut();
+    let list: Vec<(Ref, String)> = {
+        let mut q = ITEM_CHANGED.lock().unwrap_or_else(|e| e.into_inner());
         let (mine, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut *q).into_iter().partition(|e| e.0 == root);
         *q = rest;
         mine.into_iter().map(|(_, r, p)| (r, p)).collect()
-    });
+    };
     for (r, prop) in list {
         // Only instances still in the DataModel.
         let inside = {

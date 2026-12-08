@@ -1136,8 +1136,6 @@ fn is_physical_mouse_active() -> bool {
 
 #[cfg(test)]
 mod test_capture {
-    use std::cell::RefCell;
-
     #[derive(Clone, Copy, Debug, PartialEq)]
     pub struct SoftMouseEvent {
         pub action: i32,
@@ -1149,25 +1147,26 @@ mod test_capture {
         pub scroll_y: f32,
     }
 
-    thread_local! {
-        static EVENTS: RefCell<Vec<SoftMouseEvent>> = const { RefCell::new(Vec::new()) };
-        static CURSOR_ACTIVE: RefCell<bool> = const { RefCell::new(false) };
-    }
+    // Process-global (was a thread_local to stay off `pthread_key_create`):
+    // Android may deliver input callbacks on a different thread than the one
+    // that polls, and events must not get stuck on the wrong thread anyway.
+    static EVENTS: std::sync::Mutex<Vec<SoftMouseEvent>> = std::sync::Mutex::new(Vec::new());
+    static CURSOR_ACTIVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
     pub fn record_event(ev: SoftMouseEvent) {
-        EVENTS.with(|e| e.borrow_mut().push(ev));
+        EVENTS.lock().unwrap_or_else(|e| e.into_inner()).push(ev);
     }
 
     pub fn record_cursor(active: bool) {
-        CURSOR_ACTIVE.with(|c| *c.borrow_mut() = active);
+        CURSOR_ACTIVE.store(active, std::sync::atomic::Ordering::Relaxed);
     }
 
     pub fn take_events() -> Vec<SoftMouseEvent> {
-        EVENTS.with(|e| std::mem::take(&mut *e.borrow_mut()))
+        std::mem::take(&mut *EVENTS.lock().unwrap_or_else(|e| e.into_inner()))
     }
 
     pub fn cursor_active() -> bool {
-        CURSOR_ACTIVE.with(|c| *c.borrow())
+        CURSOR_ACTIVE.load(std::sync::atomic::Ordering::Relaxed)
     }
 }
 

@@ -29,7 +29,6 @@
 //! - PhysicsActivitySensor can't be made by scripts (InternalTest); its
 //!   Active is whether an awake assembly's part is inside Position / Size.
 
-use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 
 use glam::{Mat3, Vec3};
@@ -42,12 +41,11 @@ use crate::ltypes::*;
 use rustudio_core::math::Xform;
 use crate::runtime::*;
 
-thread_local! {
-    /// (document id) → (tree revision seen, constraints simulated last step).
-    static SEEN: RefCell<HashMap<u64, (u64, HashSet<Ref>)>> = RefCell::new(HashMap::new());
-    /// Manual sensors' last Sense() readings.
-    static SENSED: RefCell<HashMap<Ref, Vec<(String, Vec3)>>> = RefCell::new(HashMap::new());
-}
+/// Process-global (was a thread_local to stay off `pthread_key_create`).
+/// (document id) → (tree revision seen, constraints simulated last step).
+static SEEN: std::sync::OnceLock<std::sync::Mutex<HashMap<u64, (u64, HashSet<Ref>)>>> = std::sync::OnceLock::new();
+/// Manual sensors' last Sense() readings.
+static SENSED: std::sync::OnceLock<std::sync::Mutex<HashMap<Ref, Vec<(String, Vec3)>>>> = std::sync::OnceLock::new();
 
 fn one_attachment(d: &Document, r: Ref, class: &str) -> bool {
     match class {
@@ -89,11 +87,11 @@ fn active(lua: &Lua, r: Ref, class: &str) -> mlua::Result<bool> {
     if !could_act(d, r, class) {
         return Ok(false);
     }
-    Ok(SEEN.with(|s| {
-        let mut s = s.borrow_mut();
+    Ok({
+        let mut s = SEEN.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner());
         let e = seen_fresh(&mut s, d);
         e.contains(&r)
-    }))
+    })
 }
 
 /// The constraints under Workspace (simulated: Active), re-read when the
@@ -253,7 +251,7 @@ fn fluid(d: &Document, part: Ref, x: &Xform, v: Vec3, w: Vec3) -> (Vec3, Vec3, V
 fn sensor_value(lua: &Lua, r: Ref, class: &str, key: &str) -> mlua::Result<Option<Value>> {
     let manual = rustudio_render::scene::enum_u32(world(lua)?.d().prop(r, "UpdateType")) == Some(1);
     let readings = if manual {
-        SENSED.with(|s| s.borrow().get(&r).cloned()).unwrap_or_default()
+        SENSED.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner()).get(&r).cloned().unwrap_or_default()
     } else {
         read_sensor(lua, r, class)?
     };
@@ -315,7 +313,7 @@ pub fn call(lua: &Lua, name: &str, this: Ref, class: &str, args: &MultiValue) ->
         }
         "Sense" if doc::is_a(class, "SensorBase") => (|| {
             let now = read_sensor(lua, this, class)?;
-            let old = SENSED.with(|s| s.borrow_mut().insert(this, now.clone()));
+            let old = SENSED.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner()).insert(this, now.clone());
             if old.as_ref() != Some(&now) {
                 world(lua)?.fire(this, "OnSensorOutputChanged", vec![]);
             }
@@ -501,15 +499,11 @@ pub fn step(lua: &Lua, _dt: f64) -> mlua::Result<()> {
 }
 
 pub(super) fn clear_doc(doc_id: u64) {
-    SEEN.with(|m| {
-        let mut m = m.borrow_mut();
+    {
+        let mut m = SEEN.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner());
         m.remove(&doc_id);
         if m.is_empty() {
-            SENSED.with(|s| {
-                let mut s = s.borrow_mut();
-                s.clear();
-                s.shrink_to_fit();
-            });
+            SENSED.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner()).clear();
         }
-    });
+    }
 }

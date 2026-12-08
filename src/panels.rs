@@ -811,10 +811,8 @@ fn dock_fingerprint(dock: &DockState<Tab>) -> u64 {
 
 /// Notes where each panel in the main window sits (call every frame).
 pub fn record_homes(dock: &DockState<Tab>, homes: &mut HashMap<String, Home>) {
-    use std::cell::Cell;
-    thread_local! {
-        static LAST_RECORD: Cell<(usize, usize, usize, usize, u64)> = const { Cell::new((0, 0, 0, 0, 0)) };
-    }
+    static LAST_RECORD: std::sync::Mutex<(usize, usize, usize, usize, u64)> =
+        std::sync::Mutex::new((0, 0, 0, 0, 0));
     let fp = dock_fingerprint(dock);
     let homes_ptr = homes as *const HashMap<String, Home> as usize;
     let topo_sig = match homes.get("__topology") {
@@ -822,7 +820,8 @@ pub fn record_homes(dock: &DockState<Tab>, homes: &mut HashMap<String, Home>) {
         _ => (0, 0),
     };
     let sig = (homes_ptr, homes.len(), topo_sig.0, topo_sig.1, fp);
-    if topo_sig.1 > 0 && LAST_RECORD.with(|c| c.get() == sig) {
+    let unchanged = *LAST_RECORD.lock().unwrap_or_else(|e| e.into_inner()) == sig;
+    if topo_sig.1 > 0 && unchanged {
         return;
     }
 
@@ -905,7 +904,8 @@ pub fn record_homes(dock: &DockState<Tab>, homes: &mut HashMap<String, Home>) {
         Some(Home::Topology(s)) => (s.as_ptr() as usize, s.len()),
         _ => (0, 0),
     };
-    LAST_RECORD.with(|c| c.set((homes_ptr, homes.len(), topo_sig_after.0, topo_sig_after.1, fp)));
+    *LAST_RECORD.lock().unwrap_or_else(|e| e.into_inner()) =
+        (homes_ptr, homes.len(), topo_sig_after.0, topo_sig_after.1, fp);
 }
 
 /// The panels in a subtree, nearest the split first.
@@ -1090,11 +1090,8 @@ impl Panels {
         if self.popped.is_empty() {
             return;
         }
-        use std::cell::Cell;
         use std::hash::{Hash, Hasher};
-        thread_local! {
-            static LAST_REMEMBER: Cell<(usize, usize, u64)> = const { Cell::new((0, 0, 0)) };
-        }
+        static LAST_REMEMBER: std::sync::Mutex<(usize, usize, u64)> = std::sync::Mutex::new((0, 0, 0));
         let mut h = std::collections::hash_map::DefaultHasher::new();
         self.popped.len().hash(&mut h);
         for w in &self.popped {
@@ -1108,7 +1105,8 @@ impl Panels {
         let fp = h.finish();
         let self_ptr = self as *const Self as usize;
         let sig = (self_ptr, self.homes.len(), fp);
-        if LAST_REMEMBER.with(|c| c.get() == sig) {
+        let remembered = *LAST_REMEMBER.lock().unwrap_or_else(|e| e.into_inner()) == sig;
+        if remembered {
             return;
         }
         for saved in crate::layout_store::saved_popped(self) {
@@ -1122,7 +1120,7 @@ impl Panels {
                 if let Ok(json) = serde_json::to_string(&saved) { self.homes.insert(key, Home::Window(json)); }
             }
         }
-        LAST_REMEMBER.with(|c| c.set((self_ptr, self.homes.len(), fp)));
+        *LAST_REMEMBER.lock().unwrap_or_else(|e| e.into_inner()) = (self_ptr, self.homes.len(), fp);
     }
 
     pub fn restore_window(&mut self, main: &DockState<Tab>, tab: Tab) -> bool {
