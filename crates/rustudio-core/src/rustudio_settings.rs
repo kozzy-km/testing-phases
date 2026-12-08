@@ -2046,24 +2046,27 @@ fn preset_values(p: QualityPreset) -> [Option<&'static str>; 11] {
         // the governor is actually on there).
         QualityPreset::Intelligent => [None; 11],
         // Fixed level 3: no shadows, no bloom, no MSAA, detail 0, distance
-        // culling. Half the pixels, no adaptive anything.
+        // culling. A third of the pixels, no adaptive anything — this preset
+        // exists to be the absolute floor: on pixel-bound weak GPUs it must
+        // beat the governor, not lose to it.
         QualityPreset::UltraLow => [
             Some("low"),
-            Some("50"),
+            Some("33"),
             Some("off"),
             Some("low"),
             Some("off"),
             Some("off"),
-            Some("reduced"),
+            Some("off"),
             Some("off"),
             Some("500"),
             Some("off"),
             Some("low"),
         ],
-        // Same fixed level, more pixels and a longer view distance.
+        // Same fixed level at half the pixels, grass cut back but not gone,
+        // and a longer view distance.
         QualityPreset::Low => [
             Some("low"),
-            Some("75"),
+            Some("50"),
             Some("off"),
             Some("low"),
             Some("off"),
@@ -2694,9 +2697,10 @@ mod tests {
         // Explicit presets: fixed quality, governor off, pixels pinned.
         assert_eq!(value_of(QualityPreset::UltraLow, "quality"), Some("low"));
         assert_eq!(value_of(QualityPreset::UltraLow, "adaptive_res"), Some("off"));
-        assert_eq!(value_of(QualityPreset::UltraLow, "resolution"), Some("50"));
+        assert_eq!(value_of(QualityPreset::UltraLow, "resolution"), Some("33"));
+        assert_eq!(value_of(QualityPreset::UltraLow, "grass"), Some("off"));
         assert_eq!(value_of(QualityPreset::Low, "quality"), Some("low"));
-        assert_eq!(value_of(QualityPreset::Low, "resolution"), Some("75"));
+        assert_eq!(value_of(QualityPreset::Low, "resolution"), Some("50"));
         assert_eq!(value_of(QualityPreset::Medium, "quality"), Some("medium"));
         assert_eq!(value_of(QualityPreset::Medium, "adaptive_res"), Some("off"));
         assert_eq!(value_of(QualityPreset::High, "quality"), Some("high"));
