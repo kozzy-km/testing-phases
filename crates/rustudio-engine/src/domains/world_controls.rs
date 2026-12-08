@@ -302,7 +302,9 @@ fn control_state(lua: &Lua, name: &str, this: Ref, args: &MultiValue) -> Option<
         }
         "GetChangedState" => {
             let (a, b) = STATES
-                .lock().unwrap_or_else(|e| e.into_inner())
+                .get_or_init(Default::default)
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
                 .get(&(id, this))
                 .map(|st| (pick(st, &arg(args, 1), true), pick(st, &arg(args, 2), false)))
                 .unwrap_or_default();
