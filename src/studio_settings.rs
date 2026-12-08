@@ -144,22 +144,6 @@ pub const RUSTUDIO_DEVLOG_PAGE: usize = PAGES.len() + 5;
 pub const RUSTUDIO_PAGE: usize = RUSTUDIO_THEMES_PAGE;
 const RUSTUDIO_PAGE_NAME: &str = "rustudio";
 
-#[derive(Clone, Copy, Debug)]
-struct RustudioSubPage {
-    index: usize,
-    label: &'static str,
-    icon: &'static str,
-}
-
-const RUSTUDIO_SUBPAGES: &[RustudioSubPage] = &[
-    RustudioSubPage { index: RUSTUDIO_THEMES_PAGE, label: "Themes", icon: "palette" },
-    RustudioSubPage { index: RUSTUDIO_PERF_PAGE, label: "Performance", icon: "gauge" },
-    RustudioSubPage { index: RUSTUDIO_CONTROLS_PAGE, label: "Controls & Input", icon: "device-gamepad-2" },
-    RustudioSubPage { index: RUSTUDIO_PLUGINS_PAGE, label: "Plugins & Tools", icon: "puzzle" },
-    RustudioSubPage { index: RUSTUDIO_GENERAL_PAGE, label: "General & Sync", icon: "settings" },
-    RustudioSubPage { index: RUSTUDIO_DEVLOG_PAGE, label: "Dev Log", icon: "terminal-2" },
-];
-
 fn rustudio_subpage_for_opt(o: &rustudio_core::rustudio_settings::Opt) -> usize {
     if o.cat == "Performance" {
         RUSTUDIO_PERF_PAGE
@@ -177,25 +161,6 @@ fn rustudio_subpage_for_opt(o: &rustudio_core::rustudio_settings::Opt) -> usize 
         RUSTUDIO_CONTROLS_PAGE
     }
 }
-
-fn page_name(i: usize) -> &'static str {
-    if let Some(p) = PAGES.get(i) {
-        return p;
-    }
-    RUSTUDIO_SUBPAGES
-        .iter()
-        .find(|sp| sp.index == i)
-        .map(|sp| sp.label)
-        .unwrap_or(RUSTUDIO_PAGE_NAME)
-}
-
-fn page_icon(i: usize) -> Option<&'static str> {
-    RUSTUDIO_SUBPAGES
-        .iter()
-        .find(|sp| sp.index == i)
-        .map(|sp| sp.icon)
-}
-
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Val {
@@ -756,12 +721,50 @@ pub fn parse(d: &Def, text: &str) -> Option<Val> {
 }
 
 // ------------------------------------------------------------------ the dialog
+//
+// The Settings page is full-screen and speaks the onboarding palette (see
+// src/welcome.rs): deep indigo ink, Ruppy's periwinkle for everything
+// interactive, Epilogue for type. Expert options live behind ⚠ Avanzado.
 
 const ROW_H: f32 = 28.0;
-const LIST_ROW_H: f32 = 32.0;
 const FONT: f32 = 12.0;
 
-#[derive(Default)]
+/// Deep indigo ink: the top of the backdrop gradient.
+const INK_TOP: Color32 = Color32::from_rgb(0x1b, 0x19, 0x36);
+/// Mid ink: the overall mass of the backdrop.
+/// Deep ink: the bottom of the backdrop.
+const INK_BOT: Color32 = Color32::from_rgb(0x0e, 0x0d, 0x21);
+/// Raised surface (cards, tiles).
+const CARD: Color32 = Color32::from_rgb(0x21, 0x1f, 0x3c);
+/// Raised surface, hovered or selected.
+const CARD_HI: Color32 = Color32::from_rgb(0x2a, 0x28, 0x48);
+/// Hairline rim on cards and tiles (periwinkle, faint).
+const LINE: Color32 = Color32::from_rgba_unmultiplied_const(0xb4, 0xb0, 0xe8, 0x26);
+/// Primary text (lavender-tinted near-white).
+const TEXT: Color32 = Color32::from_rgb(0xf4, 0xf2, 0xfb);
+/// Secondary text (lavender, never neutral gray).
+const MUTED: Color32 = Color32::from_rgb(0xa9, 0xa6, 0xce);
+/// Quiet text and captions.
+const FAINT: Color32 = Color32::from_rgb(0x7a, 0x77, 0xa6);
+/// Ruppy's periwinkle — the one interactive hue in the room.
+const ACCENT: Color32 = Color32::from_rgb(0xb9, 0xb5, 0xec);
+/// Highlight periwinkle (sparkles, glints).
+const ACCENT_HI: Color32 = Color32::from_rgb(0xd9, 0xd6, 0xff);
+/// Deep periwinkle (pressed states, gradient ends).
+const ACCENT_DEEP: Color32 = Color32::from_rgb(0x8f, 0x8b, 0xd8);
+/// Ink on top of an accent fill.
+const ON_ACCENT: Color32 = Color32::from_rgb(0x1b, 0x1a, 0x36);
+/// Warm warning amber (the advanced-settings warning).
+const WARN: Color32 = Color32::from_rgb(0xf2, 0xc1, 0x6d);
+/// Soft contact shadow.
+const SHADOW: Color32 = Color32::from_rgba_unmultiplied_const(0x05, 0x05, 0x12, 0x8c);
+
+/// The common (non-expert) pages; the DEFS and rustudio sub-page indices are
+/// untouched so deep links and the self-test see the same ids as before.
+pub const SECTION_GRAPHICS: usize = RUSTUDIO_DEVLOG_PAGE + 1;
+pub const SECTION_INTERFACE: usize = RUSTUDIO_DEVLOG_PAGE + 2;
+pub const SECTION_CONTROLS: usize = RUSTUDIO_DEVLOG_PAGE + 3;
+
 pub struct Dialog {
     pub open: bool,
     pub page: usize,
@@ -771,7 +774,8 @@ pub struct Dialog {
     /// The row being typed into and its text.
     editing: Option<(usize, String)>,
     confirm_reset: bool,
-    /// Fill the window (the comparison captures, sized like Vinegar's).
+    /// Fill the window (captures, and the only mode now: Settings is
+    /// full-screen by design). Kept for the capture tests and callers.
     pub fill: bool,
     /// The dialog's rect last frame (captures, tests).
     pub rect: Option<Rect>,
@@ -786,6 +790,470 @@ pub struct Dialog {
     pub show_inactive: bool,
     /// The Dev Log page's own state (console filters, active tab).
     dev_log: crate::dev_log_panel::DevLogPanel,
+    /// The advanced-settings warning was acknowledged (this visit).
+    advanced_ack: bool,
+    /// The advanced-settings warning popup is up.
+    advanced_warn: bool,
+    /// The language picker popup is up.
+    lang_open: bool,
+    /// When the last preset was applied (the toast plays off this).
+    preset_at: Option<Instant>,
+    /// Which preset the toast names.
+    preset_applied: Option<rustudio_core::rustudio_settings::QualityPreset>,
+    /// Enter animation clock, reset when the screen opens.
+    opened_at: Instant,
+    /// Per-page fade clock, reset when the section changes.
+    page_at: Instant,
+    /// True between the first live frame and close (drives opened_at reset).
+    was_live: bool,
+}
+
+impl Default for Dialog {
+    fn default() -> Self {
+        Self {
+            open: false,
+            // The common user lands on Graphics & quality, not on a wall of
+            // Expert rows.
+            page: SECTION_GRAPHICS,
+            search: String::new(),
+            collapsed: std::collections::HashSet::new(),
+            editing: None,
+            confirm_reset: false,
+            fill: false,
+            rect: None,
+            scroll_to: None,
+            hits: Vec::new(),
+            reveal: None,
+            show_inactive: false,
+            dev_log: crate::dev_log_panel::DevLogPanel::default(),
+            advanced_ack: false,
+            advanced_warn: false,
+            lang_open: false,
+            preset_at: None,
+            preset_applied: None,
+            opened_at: Instant::now(),
+            page_at: Instant::now(),
+            was_live: false,
+        }
+    }
+}
+
+// ------------------------------------------------------------------ shared paint helpers
+
+/// Deterministic star field (no randomness: the same sky every frame).
+fn star_hash(i: u32, salt: u32) -> f32 {
+    let mut x = (i + 1).wrapping_mul(2654435761) ^ salt.wrapping_mul(40503);
+    x ^= x >> 13;
+    x = x.wrapping_mul(1274126177);
+    x ^= x >> 16;
+    (x as f32 / u32::MAX as f32).clamp(0.0, 1.0)
+}
+
+fn paint_backdrop(p: &egui::Painter, r: Rect, elapsed: f32, anim: bool) {
+    crate::motion::gradient(p, r, INK_TOP, INK_BOT, false);
+    // Two crowns of light: periwinkle from the top-right, deep periwinkle
+    // bleeding in from below-left. Breathing is slow and only when animating.
+    let breathe = if anim { 0.13 + 0.03 * (elapsed * 0.45).sin() } else { 0.13 };
+    crate::motion::radial_glow(p, Pos2::new(r.max.x - r.width() * 0.20, r.min.y + r.height() * 0.10), r.height() * 0.72, ACCENT, breathe);
+    crate::motion::radial_glow(p, Pos2::new(r.min.x + r.width() * 0.12, r.max.y + r.height() * 0.28), r.height() * 0.62, ACCENT_DEEP, 0.10);
+    for i in 0..26u32 {
+        let x = star_hash(i, 1) * r.width();
+        let y = star_hash(i, 2) * r.height() * 0.66;
+        let rad = 0.6 + star_hash(i, 3) * 1.4;
+        let a = (0.10 + 0.30 * star_hash(i, 4) * 255.0) as u8;
+        p.circle_filled(Pos2::new(r.min.x + x, r.min.y + y), rad, Color32::from_rgba_unmultiplied(0xd9, 0xd6, 0xff, a));
+    }
+    // A ring rolling out on entry — RForge starting, not a dialog appearing.
+    if anim && elapsed < 0.9 {
+        let bt = crate::motion::ease_out(crate::motion::progress(elapsed, 0.9));
+        let max_r = r.width().hypot(r.height()) * 0.55;
+        let alpha = (1.0 - bt) * (1.0 - bt) * 0.4;
+        if alpha > 0.02 {
+            p.circle_stroke(
+                r.center(),
+                (bt * max_r).max(1.0),
+                egui::Stroke::new(3.0 + 14.0 * (1.0 - bt), crate::motion::fade(ACCENT_HI, alpha)),
+            );
+        }
+    }
+}
+
+/// A quiet round icon button (header actions).
+fn icon_button(ui: &mut egui::Ui, r: Rect, id: &str, icon: &str, tint: Color32) -> bool {
+    let id = egui::Id::new(id);
+    let resp = ui.interact(r, id, Sense::click());
+    let hover = crate::motion::hover(ui.ctx(), id.with("hov"), resp.hovered());
+    let press = crate::motion::press(ui.ctx(), id.with("prs"), resp.is_pointer_button_down_on());
+    let rr = crate::motion::scale_about(r, crate::motion::press_scale(press), r.center());
+    let p = ui.painter().clone();
+    p.rect_filled(rr, egui::CornerRadius::same(20), crate::motion::mix(CARD, CARD_HI, hover));
+    p.rect_stroke(
+        rr,
+        egui::CornerRadius::same(20),
+        egui::Stroke::new(1.0, crate::motion::mix(LINE, ACCENT, hover * 0.65)),
+        egui::StrokeKind::Inside,
+    );
+    rustudio_engine::ti::paint(
+        &p,
+        Rect::from_center_size(rr.center(), Vec2::splat(20.0)),
+        icon,
+        crate::motion::mix(tint, ACCENT_HI, hover),
+    );
+    resp.clicked()
+}
+
+/// One entry in the left rail. Returns true when clicked. `badge` draws the
+/// amber "!" that marks the un-acknowledged advanced section.
+fn rail_button(
+    ui: &mut egui::Ui,
+    rail: Rect,
+    y: f32,
+    item_h: f32,
+    labeled: bool,
+    key: &str,
+    icon: &str,
+    label: &str,
+    selected: bool,
+    badge: bool,
+) -> bool {
+    let r = Rect::from_min_size(Pos2::new(rail.min.x, y), Vec2::new(rail.width(), item_h));
+    let id = egui::Id::new(("rail_btn", key));
+    let resp = ui.interact(r, id, Sense::click());
+    let hover = crate::motion::hover(ui.ctx(), id.with("hov"), resp.hovered());
+    let p = ui.painter().clone();
+    let radius = egui::CornerRadius::same(15);
+    if selected {
+        p.rect_filled(r, radius, ACCENT);
+        // Top inner highlight — the plate catches the light.
+        p.line_segment(
+            [Pos2::new(r.min.x + 14.0, r.min.y + 1.5), Pos2::new(r.max.x - 14.0, r.min.y + 1.5)],
+            egui::Stroke::new(1.5, Color32::from_rgba_unmultiplied(0xff, 0xff, 0xff, 0x55)),
+        );
+    } else if hover > 0.02 {
+        p.rect_filled(r, radius, crate::motion::fade(CARD_HI, 0.25 + 0.75 * hover));
+    }
+    let ink = if selected { ON_ACCENT } else { crate::motion::mix(MUTED, TEXT, hover) };
+    if labeled {
+        let icon_r = Rect::from_center_size(Pos2::new(r.min.x + 27.0, r.center().y), Vec2::splat(22.0));
+        rustudio_engine::ti::paint(&p, icon_r, icon, ink);
+        p.text(
+            Pos2::new(r.min.x + 47.0, r.center().y),
+            egui::Align2::LEFT_CENTER,
+            label,
+            crate::display::semibold(13.5),
+            ink,
+        );
+        if badge {
+            let d = Rect::from_center_size(Pos2::new(r.max.x - 18.0, r.center().y), Vec2::splat(19.0));
+            p.circle_filled(d.center(), 9.5, WARN);
+            p.text(d.center(), egui::Align2::CENTER_CENTER, "!", crate::display::extrabold(11.0), ON_ACCENT);
+        }
+    } else {
+        let icon_r = Rect::from_center_size(Pos2::new(r.center().x, r.center().y - 8.0), Vec2::splat(23.0));
+        rustudio_engine::ti::paint(&p, icon_r, icon, ink);
+        p.text(
+            Pos2::new(r.center().x, r.max.y - 15.0),
+            egui::Align2::CENTER_CENTER,
+            label,
+            crate::display::semibold(8.5),
+            ink,
+        );
+        if badge {
+            let d = Rect::from_center_size(Pos2::new(r.max.x - 14.0, r.min.y + 13.0), Vec2::splat(15.0));
+            p.circle_filled(d.center(), 7.5, WARN);
+            p.text(d.center(), egui::Align2::CENTER_CENTER, "!", crate::display::extrabold(9.0), ON_ACCENT);
+        }
+    }
+    resp.clicked()
+}
+
+/// The big, unmistakable switch: 54×32, periwinkle when on.
+fn paint_switch(ui: &mut egui::Ui, track: Rect, on: bool, id: egui::Id) {
+    let p = ui.painter().clone();
+    let t = crate::motion::flip(ui.ctx(), id.with("flip"), on, crate::motion::PRESS);
+    let radius = (track.height() * 0.5) as u8;
+    p.rect_filled(track, egui::CornerRadius::same(radius), crate::motion::mix(CARD_HI, ACCENT, t));
+    p.rect_stroke(
+        track,
+        egui::CornerRadius::same(radius),
+        egui::Stroke::new(1.0, crate::motion::mix(FAINT, ACCENT_HI, t)),
+        egui::StrokeKind::Inside,
+    );
+    let knob_x = egui::lerp((track.min.x + 18.0)..=(track.max.x - 18.0), t);
+    let knob = Rect::from_center_size(Pos2::new(knob_x, track.center().y), Vec2::splat(23.0));
+    p.rect_filled(knob, egui::CornerRadius::same(12), TEXT);
+}
+
+/// A 64-point settings row: icon disc, title, caption, switch. The whole row
+/// toggles, for thumbs.
+fn toggle_row(ui: &mut egui::Ui, key: &str, icon: &str, title: &str, caption: &str, on: bool) -> bool {
+    let w = ui.available_width();
+    let h = 64.0;
+    let (r0, resp) = ui.allocate_exact_size(Vec2::new(w, h), Sense::click());
+    let id = egui::Id::new(("toggle_row", key));
+    let hover = crate::motion::hover(ui.ctx(), id.with("hov"), resp.hovered());
+    let press = crate::motion::press(ui.ctx(), id.with("prs"), resp.is_pointer_button_down_on());
+    let r = crate::motion::scale_about(r0, crate::motion::press_scale(press), r0.center());
+    let p = ui.painter().clone();
+    p.rect_filled(r, egui::CornerRadius::same(16), crate::motion::mix(CARD, CARD_HI, hover));
+    p.rect_stroke(r, egui::CornerRadius::same(16), egui::Stroke::new(1.0, LINE), egui::StrokeKind::Inside);
+    let disc = Rect::from_center_size(Pos2::new(r.min.x + 32.0, r.center().y), Vec2::splat(40.0));
+    p.circle_filled(disc.center(), 20.0, if on { crate::motion::mix(ACCENT_DEEP, ACCENT, 0.35 + 0.4 * hover) } else { CARD_HI });
+    rustudio_engine::ti::paint(&p, disc.shrink(9.0), icon, if on { ON_ACCENT } else { ACCENT });
+    let text_x = disc.max.x + 12.0;
+    p.text(
+        Pos2::new(text_x, r.min.y + 21.0),
+        egui::Align2::LEFT_CENTER,
+        title,
+        crate::display::semibold(13.0),
+        TEXT,
+    );
+    if !caption.is_empty() {
+        let mut job = egui::text::LayoutJob {
+            wrap: egui::text::TextWrapping::wrap_at_width((r.max.x - text_x - 88.0).max(60.0)),
+            ..Default::default()
+        };
+        job.append(
+            caption,
+            0.0,
+            egui::TextFormat { font_id: crate::display::medium(9.5), color: MUTED, ..Default::default() },
+        );
+        let g = ui.fonts_mut(|f| f.layout_job(job));
+        p.galley(Pos2::new(text_x, r.min.y + 33.0), g, MUTED);
+    }
+    let track = Rect::from_center_size(Pos2::new(r.max.x - 36.0, r.center().y), Vec2::new(54.0, 31.0));
+    paint_switch(ui, track, on, id);
+    resp.clicked()
+}
+
+/// Section eyebrow (small caps periwinkle label).
+fn section_label(ui: &mut egui::Ui, text: &str) {
+    let (r, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 22.0), Sense::hover());
+    let mut job = egui::text::LayoutJob::default();
+    job.append(
+        &text.to_uppercase(),
+        0.0,
+        egui::TextFormat {
+            font_id: crate::display::bold(10.0),
+            color: FAINT,
+            extra_letter_spacing: 1.5,
+            ..Default::default()
+        },
+    );
+    let g = ui.fonts_mut(|f| f.layout_job(job));
+    ui.painter().galley(Pos2::new(r.min.x + 2.0, r.center().y - g.size().y * 0.5), g, FAINT);
+}
+
+/// The 5 graphics presets, in the order the Graphics page shows them.
+struct PresetCard {
+    preset: rustudio_core::rustudio_settings::QualityPreset,
+    icon: &'static str,
+    name_key: &'static str,
+    desc_key: &'static str,
+    recommended: bool,
+}
+
+const PRESET_CARDS: &[PresetCard] = &[
+    PresetCard { preset: rustudio_core::rustudio_settings::QualityPreset::Intelligent, icon: "sparkles", name_key: "Intelligent", desc_key: "Adaptive quality that reads your device and your place", recommended: true },
+    PresetCard { preset: rustudio_core::rustudio_settings::QualityPreset::High, icon: "bolt", name_key: "High", desc_key: "Everything on — best on powerful PCs and tablets", recommended: false },
+    PresetCard { preset: rustudio_core::rustudio_settings::QualityPreset::Medium, icon: "scale", name_key: "Medium", desc_key: "A balance of detail and frame rate", recommended: false },
+    PresetCard { preset: rustudio_core::rustudio_settings::QualityPreset::Low, icon: "leaf", name_key: "Low", desc_key: "Smooth on modest phones, lighter textures", recommended: false },
+    PresetCard { preset: rustudio_core::rustudio_settings::QualityPreset::UltraLow, icon: "rocket", name_key: "Ultra Low", desc_key: "Maximum FPS — textures, shadows and effects drop hard", recommended: false },
+];
+
+const SENSITIVITIES: &[(&str, &str)] = &[
+    ("0.5x", "0.5x"),
+    ("0.75x", "0.75x"),
+    ("1.0x", "1.0x"),
+    ("1.25x", "1.25x"),
+    ("1.5x", "1.5x"),
+    ("2.0x", "2.0x"),
+];
+
+/// A centered single-column scroller, phone-first.
+fn column(ui: &mut egui::Ui, max_w: f32, f: impl FnOnce(&mut egui::Ui)) {
+    let avail = ui.available_rect_before_wrap();
+    let w = avail.width().min(max_w);
+    let col = Rect::from_min_size(Pos2::new(avail.center().x - w * 0.5, avail.min.y), Vec2::new(w, avail.height()));
+    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(col).layout(egui::Layout::top_down(egui::Align::Min)));
+    child.set_clip_rect(col);
+    f(&mut child);
+}
+
+/// One preset card on the Graphics page. True when tapped.
+fn preset_card(ui: &mut egui::Ui, def: &PresetCard, selected: bool, w: f32) -> bool {
+    use rustudio_core::i18n::t;
+    let h = 84.0;
+    let (r0, resp) = ui.allocate_exact_size(Vec2::new(w, h), Sense::click());
+    let id = egui::Id::new(("preset_card", def.name_key));
+    let anim = crate::motion::enabled();
+    let hover = crate::motion::hover(ui.ctx(), id.with("hov"), resp.hovered());
+    let press = crate::motion::press(ui.ctx(), id.with("prs"), resp.is_pointer_button_down_on());
+    let r = crate::motion::scale_about(crate::motion::lift(r0, hover, 2.5), crate::motion::press_scale(press), r0.center());
+    let p = ui.painter().clone();
+    if hover > 0.02 || selected {
+        p.rect_filled(r.translate(Vec2::new(0.0, 3.0)), egui::CornerRadius::same(18), SHADOW);
+    }
+    let fill = if selected { crate::motion::mix(CARD, ACCENT_DEEP, 0.30) } else { crate::motion::mix(CARD, CARD_HI, hover) };
+    p.rect_filled(r, egui::CornerRadius::same(18), fill);
+    p.rect_stroke(
+        r,
+        egui::CornerRadius::same(18),
+        if selected { egui::Stroke::new(2.0, ACCENT) } else { egui::Stroke::new(1.0, LINE) },
+        egui::StrokeKind::Inside,
+    );
+    let disc = Rect::from_center_size(Pos2::new(r.min.x + 40.0, r.center().y), Vec2::splat(54.0));
+    p.circle_filled(disc.center(), 27.0, if selected { ACCENT } else { CARD_HI });
+    rustudio_engine::ti::paint(&p, disc.shrink(13.0), def.icon, if selected { ON_ACCENT } else { ACCENT });
+    let tx = disc.max.x + 13.0;
+    let name = t(def.name_key).into_owned();
+    let name_font = crate::display::semibold(16.0);
+    let name_w = ui.fonts_mut(|f| f.layout_no_wrap(name.clone(), name_font.clone(), TEXT).size().x);
+    let name_y = r.min.y + 23.0;
+    p.text(Pos2::new(tx, name_y), egui::Align2::LEFT_CENTER, name, name_font, TEXT);
+    if def.recommended {
+        let rt = t("Recommended").into_owned();
+        let rfont = crate::display::extrabold(8.0);
+        let rtw = ui.fonts_mut(|f| f.layout_no_wrap(rt.clone(), rfont.clone(), ACCENT_HI).size().x);
+        let pill = Rect::from_min_size(Pos2::new(tx + name_w + 9.0, name_y - 8.5), Vec2::new(rtw + 12.0, 17.0));
+        p.rect_filled(pill, egui::CornerRadius::same(9), Color32::from_rgba_unmultiplied(0xb9, 0xb5, 0xec, 0x24));
+        p.text(pill.center(), egui::Align2::CENTER_CENTER, rt, rfont, ACCENT_HI);
+    }
+    let desc = t(def.desc_key).into_owned();
+    let mut job = egui::text::LayoutJob {
+        wrap: egui::text::TextWrapping::wrap_at_width((r.max.x - tx - 64.0).max(80.0)),
+        ..Default::default()
+    };
+    job.append(
+        &desc,
+        0.0,
+        egui::TextFormat { font_id: crate::display::medium(10.5), color: MUTED, ..Default::default() },
+    );
+    let g = ui.fonts_mut(|f| f.layout_job(job));
+    p.galley(Pos2::new(tx, r.min.y + 34.0), g, MUTED);
+    // Radio, springing in when selected.
+    let radio = Rect::from_center_size(Pos2::new(r.max.x - 27.0, r.center().y), Vec2::splat(26.0));
+    if selected {
+        let chk_t = if anim { crate::motion::spring_value(ui.ctx(), id.with("chk"), true, 0.45) } else { 1.0 };
+        p.circle_filled(radio.center(), 13.0, ACCENT);
+        rustudio_engine::ti::paint(&p, Rect::from_center_size(radio.center(), Vec2::splat(15.0 * chk_t.clamp(0.15, 1.3))), "check", ON_ACCENT);
+    } else {
+        p.circle_stroke(radio.center(), 10.5, egui::Stroke::new(1.5, FAINT));
+    }
+    resp.clicked()
+}
+
+/// One theme mini-card (the Interface page's swatch cards).
+fn theme_mini_card(
+    ui: &mut egui::Ui,
+    id: &'static str,
+    name: &'static str,
+    badge: Option<&'static str>,
+    pal: &crate::studio_ui::theme::ThemePalette,
+    selected: bool,
+    w: f32,
+    h: f32,
+) -> bool {
+    use rustudio_core::i18n::t;
+    let (r0, resp) = ui.allocate_exact_size(Vec2::new(w, h), Sense::click());
+    let id = egui::Id::new(("theme_mini", id));
+    let hover = crate::motion::hover(ui.ctx(), id.with("hov"), resp.hovered());
+    let r = crate::motion::lift(r0, hover, 2.5);
+    let p = ui.painter().clone();
+    p.rect_filled(r, egui::CornerRadius::same(16), CARD);
+    // A mini window preview, drawn from the palette itself.
+    let pv = Rect::from_min_max(Pos2::new(r.min.x + 8.0, r.min.y + 8.0), Pos2::new(r.max.x - 8.0, r.min.y + 54.0));
+    p.rect_filled(pv, egui::CornerRadius::same(10), pal.canvas);
+    let bar = Rect::from_min_max(pv.min, Pos2::new(pv.max.x, pv.min.y + 11.0));
+    p.rect_filled(bar, egui::CornerRadius { nw: 10, ne: 10, sw: 0, se: 0 }, pal.panel);
+    for (i, c) in [pal.accent, pal.accent_secondary, pal.text].iter().enumerate() {
+        p.circle_filled(Pos2::new(pv.min.x + 10.0 + i as f32 * 9.0, bar.center().y), 2.6, *c);
+    }
+    p.rect_filled(Rect::from_min_size(Pos2::new(pv.min.x + 8.0, pv.min.y + 17.0), Vec2::new(26.0, 10.0)), egui::CornerRadius::same(3), pal.accent);
+    p.rect_filled(Rect::from_min_size(Pos2::new(pv.min.x + 8.0, pv.min.y + 32.0), Vec2::new(52.0, 5.0)), egui::CornerRadius::same(2), pal.text.gamma_multiply(0.85));
+    p.rect_filled(Rect::from_min_size(Pos2::new(pv.min.x + 8.0, pv.min.y + 41.0), Vec2::new(38.0, 5.0)), egui::CornerRadius::same(2), pal.text.gamma_multiply(0.55));
+    let ny = r.max.y - 15.0;
+    p.text(Pos2::new(r.min.x + 12.0, ny), egui::Align2::LEFT_CENTER, t(name), crate::display::semibold(11.5), TEXT);
+    if let Some(b) = badge {
+        let font = crate::display::extrabold(8.0);
+        let tw = ui.fonts_mut(|f| f.layout_no_wrap(b.to_string(), font.clone(), pal.canvas).size().x);
+        let br = Rect::from_min_size(Pos2::new(r.max.x - 10.0 - tw - 10.0, ny - 8.0), Vec2::new(tw + 10.0, 16.0));
+        p.rect_filled(br, egui::CornerRadius::same(8), pal.accent_secondary);
+        p.text(br.center(), egui::Align2::CENTER_CENTER, b, font, pal.canvas);
+    }
+    if selected {
+        p.rect_stroke(r, egui::CornerRadius::same(16), egui::Stroke::new(2.0, ACCENT), egui::StrokeKind::Inside);
+        let cr = Rect::from_center_size(Pos2::new(r.max.x - 7.0, r.min.y + 7.0), Vec2::splat(20.0));
+        p.circle_filled(cr.center(), 10.0, ACCENT);
+        rustudio_engine::ti::paint(&p, cr.shrink(4.5), "check", ON_ACCENT);
+    } else {
+        p.rect_stroke(r, egui::CornerRadius::same(16), egui::Stroke::new(1.0, LINE), egui::StrokeKind::Inside);
+    }
+    resp.clicked()
+}
+
+/// The UI-scale track: five cells, one gesture.
+fn segmented5(ui: &mut egui::Ui, items: [&str; 5], selected: usize, mut on_pick: impl FnMut(usize)) {
+    let h = 52.0;
+    let (track, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), h), Sense::hover());
+    let p = ui.painter().clone();
+    p.rect_filled(track, egui::CornerRadius::same(15), INK_BOT);
+    p.rect_stroke(track, egui::CornerRadius::same(15), egui::Stroke::new(1.0, LINE), egui::StrokeKind::Inside);
+    let gap = 5.0;
+    let pw = (track.width() - gap * 6.0) / 5.0;
+    for (i, label) in items.iter().enumerate() {
+        let cell = Rect::from_min_size(
+            Pos2::new(track.min.x + gap + i as f32 * (pw + gap), track.min.y + gap),
+            Vec2::new(pw, h - gap * 2.0),
+        );
+        let id = egui::Id::new(("settings_scale_seg", i));
+        let resp = ui.interact(cell, id, Sense::click());
+        let on = selected == i;
+        let hover = crate::motion::hover(ui.ctx(), id.with("hov"), resp.hovered());
+        let fill_t = crate::motion::spring_value(ui.ctx(), id.with("fill"), on, 0.32);
+        if fill_t > 0.02 {
+            p.rect_filled(cell, egui::CornerRadius::same(11), crate::motion::fade(ACCENT, fill_t));
+        } else if hover > 0.02 {
+            p.rect_filled(cell, egui::CornerRadius::same(11), crate::motion::fade(CARD_HI, hover));
+        }
+        let ink = if fill_t > 0.5 { ON_ACCENT } else { MUTED };
+        p.text(cell.center(), egui::Align2::CENTER_CENTER, *label, crate::display::bold(13.0), ink);
+        if resp.clicked() {
+            on_pick(i);
+        }
+    }
+}
+
+/// Quiet bordered action for the warning popup ("Go back").
+fn ghost_button_warn(ui: &mut egui::Ui, label: &str, w: f32) -> bool {
+    let h = 50.0;
+    let (r, resp) = ui.allocate_exact_size(Vec2::new(w, h), Sense::click());
+    let hover = crate::motion::hover(ui.ctx(), resp.id.with("hov"), resp.hovered());
+    let p = ui.painter().clone();
+    if hover > 0.02 {
+        p.rect_filled(r, egui::CornerRadius::same(16), crate::motion::fade(CARD_HI, hover));
+    }
+    p.rect_stroke(r, egui::CornerRadius::same(16), egui::Stroke::new(1.0, LINE), egui::StrokeKind::Inside);
+    p.text(r.center(), egui::Align2::CENTER_CENTER, label, crate::display::semibold(13.0), crate::motion::mix(MUTED, TEXT, hover));
+    resp.clicked()
+}
+
+/// The one loud thing in the warning popup ("I understand, continue").
+fn warn_accent_button(ui: &mut egui::Ui, label: &str, w: f32) -> bool {
+    let h = 50.0;
+    let (r, resp) = ui.allocate_exact_size(Vec2::new(w, h), Sense::click());
+    let press = crate::motion::press(ui.ctx(), resp.id.with("prs"), resp.is_pointer_button_down_on());
+    let rr = crate::motion::scale_about(r, crate::motion::press_scale(press), r.center());
+    let hover = crate::motion::hover(ui.ctx(), resp.id.with("hov"), resp.hovered());
+    let p = ui.painter().clone();
+    p.rect_filled(rr.translate(Vec2::new(0.0, 3.0)), egui::CornerRadius::same(16), SHADOW);
+    p.rect_filled(rr, egui::CornerRadius::same(16), crate::motion::mix(ACCENT, ACCENT_HI, hover));
+    p.line_segment(
+        [Pos2::new(rr.min.x + 12.0, rr.min.y + 1.5), Pos2::new(rr.max.x - 12.0, rr.min.y + 1.5)],
+        egui::Stroke::new(1.5, Color32::from_rgba_unmultiplied(0xff, 0xff, 0xff, 0x55)),
+    );
+    p.text(rr.center(), egui::Align2::CENTER_CENTER, label, crate::display::bold(13.0), ON_ACCENT);
+    resp.clicked()
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -808,10 +1276,18 @@ impl Dialog {
 impl Dialog {
     /// Opens on `page` ("Physics"; "Studio/600": scrolled 600 px down;
     /// "Studio?speed": searching for "speed"; "rustudio", "themes", "performance",
-    /// "controls", "plugins", "general").
+    /// "controls", "plugins", "general"). The common sections are "graphics",
+    /// "interface" and "controls"; "advanced" lands on the expert pages.
+    /// Any programmatic open counts as an informed navigation, so the
+    /// advanced warning stays bypassed.
     pub fn open_at(&mut self, page: &str, fill: bool) {
         self.open = true;
         self.fill = fill;
+        self.opened_at = Instant::now();
+        self.page_at = Instant::now();
+        self.advanced_ack = true;
+        self.advanced_warn = false;
+        self.lang_open = false;
         let (page, query) = page.split_once('?').unwrap_or((page, ""));
         self.search = query.to_string();
         let (page, scroll) = page.split_once('/').unwrap_or((page, ""));
@@ -825,13 +1301,21 @@ impl Dialog {
         } else if page.eq_ignore_ascii_case("performance") {
             self.page = RUSTUDIO_PERF_PAGE;
         } else if page.eq_ignore_ascii_case("controls") || page.eq_ignore_ascii_case("controls & input") {
-            self.page = RUSTUDIO_CONTROLS_PAGE;
+            self.page = SECTION_CONTROLS;
         } else if page.eq_ignore_ascii_case("plugins") || page.eq_ignore_ascii_case("plugins & tools") {
             self.page = RUSTUDIO_PLUGINS_PAGE;
         } else if page.eq_ignore_ascii_case("general") || page.eq_ignore_ascii_case("general & sync") {
             self.page = RUSTUDIO_GENERAL_PAGE;
         } else if page.eq_ignore_ascii_case(RUSTUDIO_PAGE_NAME) {
-            self.page = RUSTUDIO_PAGE;
+            self.page = SECTION_GRAPHICS;
+        } else if page.eq_ignore_ascii_case("graphics") || page.eq_ignore_ascii_case("graficos") || page.eq_ignore_ascii_case("presets") {
+            self.page = SECTION_GRAPHICS;
+        } else if page.eq_ignore_ascii_case("interface") || page.eq_ignore_ascii_case("interfaz") {
+            self.page = SECTION_INTERFACE;
+        } else if page.eq_ignore_ascii_case("controles") {
+            self.page = SECTION_CONTROLS;
+        } else if page.eq_ignore_ascii_case("advanced") || page.eq_ignore_ascii_case("avanzado") {
+            self.page = 0;
         }
     }
 
@@ -852,50 +1336,44 @@ impl Dialog {
             || RUSTUDIO_PAGE_NAME.contains(&q)
     }
 
-    fn matches_themes(&self) -> bool {
-        let q = self.search.trim().to_lowercase();
-        if q.is_empty() {
-            return true;
-        }
-        "themes studio dark light christmas xml import export palette color appearance".contains(&q)
-            || RUSTUDIO_PAGE_NAME.contains(&q)
-    }
-
     pub fn ui(&mut self, ctx: &egui::Context) {
         // The dialog fades in and out. `phase` keeps reporting `Closing` for a
         // beat after `open` goes false, which is what lets the exit play.
         let (phase, phase_t) = crate::window_fx::phase(ctx, "studio_settings_dialog", self.open);
         if phase == crate::window_fx::Phase::Absent {
+            self.was_live = false;
             return;
         }
         let live = phase == crate::window_fx::Phase::Live;
+        if live && !self.was_live {
+            self.opened_at = Instant::now();
+            self.page_at = Instant::now();
+        }
+        self.was_live = live;
         let opacity = crate::window_fx::opacity(phase, phase_t);
-        let t = crate::studio_ui::theme::current();
+        let anim = crate::motion::enabled();
+        let open_elapsed = self.opened_at.elapsed().as_secs_f32();
+        if anim && open_elapsed < 1.15 {
+            ctx.request_repaint();
+        }
         // Sized against the keyboard-free rect, so opening the search field's
-        // keyboard cannot shrink the dialog and leave it shrunk.
+        // keyboard cannot shrink the page and leave it shrunk. Full-screen by
+        // design — this is a page, not a floating dialog.
         let screen = crate::ui_bounds::window_rect(ctx);
-        let mut open = true;
         let mut win = egui::Window::new("Studio Settings")
             .id(egui::Id::new("studio_settings_dialog"))
             .order(egui::Order::Foreground)
             .constrain_to(screen)
             .collapsible(false)
+            .title_bar(false)
+            .fixed_rect(screen)
             .frame(
                 egui::Frame::window(&ctx.global_style())
-                    .fill(t.panel)
-                    .stroke(egui::Stroke::new(1.0, t.border))
+                    .fill(INK_BOT)
+                    .stroke(egui::Stroke::NONE)
                     .inner_margin(egui::Margin::same(0))
-                    .corner_radius(if self.fill { 0 } else { 10 }),
+                    .corner_radius(egui::CornerRadius::ZERO),
             );
-        if self.fill {
-            win = win.title_bar(false).fixed_rect(screen);
-        } else {
-            win = win
-                .open(&mut open)
-                .resizable(true)
-                .default_size(Vec2::new(920.0, 630.0).min(screen.size() - Vec2::splat(40.0)))
-                .default_pos(screen.center() - Vec2::new(460.0, 315.0).min(screen.size() * 0.5 - Vec2::splat(20.0)));
-        }
         if !live {
             // No clicks, no drags and no close button while it leaves.
             win = win.interactable(false);
@@ -914,56 +1392,816 @@ impl Dialog {
             }
         }
         self.rect = resp.map(|r| r.response.rect);
-        if live && (!open || close) {
+        if live && close {
             self.open = false;
             self.editing = None;
+            self.advanced_ack = false;
+            self.advanced_warn = false;
+            self.lang_open = false;
+            self.search.clear();
             flush();
             rustudio_core::rustudio_settings::flush();
         }
     }
 
-    /// The search bar, page list, grid and buttons; true when Close was pressed.
+    /// The full-screen Settings page; true when the person asked to close it.
     fn body(&mut self, ui: &mut egui::Ui) -> bool {
-        let t = crate::studio_ui::theme::current();
+        use rustudio_core::i18n::t;
+        let anim = crate::motion::enabled();
+        let open_elapsed = self.opened_at.elapsed().as_secs_f32();
+        let page_elapsed = self.page_at.elapsed().as_secs_f32();
         self.hits.clear();
         let full = ui.available_rect_before_wrap();
-        let full = if full.height() < 200.0 {
-            Rect::from_min_size(full.min, Vec2::new(full.width(), 560.0))
-        } else {
-            full
-        };
         ui.allocate_rect(full, Sense::hover());
-        let p = ui.painter().clone();
-        p.rect_filled(full, 0.0, t.panel);
+        let enter = if anim { crate::motion::ease_out(crate::motion::progress(open_elapsed, 0.55)) } else { 1.0 };
+        let page_enter = if anim { crate::motion::ease_out(crate::motion::progress(page_elapsed, 0.28)) } else { 1.0 };
+        if anim && page_elapsed < 0.32 {
+            ui.ctx().request_repaint();
+        }
 
-        // Search bar (rounded modern input with magnifier)
-        let sr = Rect::from_min_size(
-            full.min + Vec2::new(10.0, 10.0),
-            Vec2::new((full.width() - 20.0).max(120.0), 30.0),
+        let p = ui.painter().clone();
+        paint_backdrop(&p, full, open_elapsed, anim);
+        let mut close = false;
+
+        // ---------------- header: mark, wordmark, reset, close ----------------
+        let header_h = if full.height() < 520.0 { 56.0 } else { 66.0 };
+        let header = Rect::from_min_size(full.min, Vec2::new(full.width(), header_h));
+        let pop = if anim { crate::motion::spring(crate::motion::progress(open_elapsed, 0.6)) } else { 1.0 };
+        let mark_size = 30.0 * (0.82 + 0.18 * pop.min(1.2));
+        crate::icons::paint_logo(&p, Rect::from_center_size(Pos2::new(header.min.x + 36.0, header.center().y), Vec2::splat(mark_size)));
+        {
+            let mut job = egui::text::LayoutJob::default();
+            job.append(
+                "RFORGE",
+                0.0,
+                egui::TextFormat {
+                    font_id: crate::display::extrabold(8.5),
+                    color: ACCENT,
+                    extra_letter_spacing: 2.6,
+                    ..Default::default()
+                },
+            );
+            let g = ui.fonts_mut(|f| f.layout_job(job));
+            p.galley(Pos2::new(header.min.x + 58.0, header.center().y - 17.5), g, ACCENT);
+        }
+        p.text(
+            Pos2::new(header.min.x + 58.0, header.center().y + 2.5),
+            egui::Align2::LEFT_CENTER,
+            t("Settings"),
+            crate::display::extrabold(19.0),
+            crate::motion::fade(TEXT, enter),
         );
-        p.rect_filled(sr, 6.0, t.input_bg);
-        p.rect_stroke(sr, 6.0, egui::Stroke::new(1.0, t.border), egui::StrokeKind::Inside);
-        rustudio_engine::ti::paint(
-            &p,
-            Rect::from_center_size(Pos2::new(sr.min.x + 15.0, sr.center().y), Vec2::splat(15.0)),
-            "search",
-            t.text_dim,
+        let btn = 44.0;
+        let x_r = Rect::from_center_size(Pos2::new(header.max.x - 16.0 - btn / 2.0, header.center().y), Vec2::splat(btn));
+        let reset_r = Rect::from_center_size(Pos2::new(x_r.min.x - 12.0 - btn / 2.0, header.center().y), Vec2::splat(btn));
+        self.hits.push((Hit::Close, x_r));
+        if icon_button(ui, reset_r, "studio_settings_reset_btn", "rotate-2", MUTED) {
+            self.confirm_reset = true;
+        }
+        if icon_button(ui, x_r, "studio_settings_close_btn", "x", TEXT) {
+            close = true;
+        }
+        p.hline(full.min.x + 16.0..=full.max.x - 16.0, header.max.y, egui::Stroke::new(1.0, LINE));
+
+        // ---------------- rail ----------------
+        let rail_w = if full.width() >= 1080.0 { 224.0 } else if full.width() >= 880.0 { 188.0 } else { 74.0 };
+        let labeled = rail_w > 100.0;
+        let rail_top = header.max.y + 8.0;
+        let rail = Rect::from_min_max(Pos2::new(full.min.x + 10.0, rail_top), Pos2::new(full.min.x + 10.0 + rail_w, full.max.y - 10.0));
+        let item_h = if labeled { 52.0 } else { 62.0 };
+        let is_devlog = self.page == RUSTUDIO_DEVLOG_PAGE;
+        let adv = Self::is_expert_page(self.page);
+        let mut ry = rail.min.y;
+        let mut next = |ry: &mut f32| {
+            let y = *ry;
+            *ry += item_h + 5.0;
+            y
+        };
+        if rail_button(ui, rail, next(&mut ry), item_h, labeled, "graphics", "gauge", &t("Graphics"), self.page == SECTION_GRAPHICS, false) {
+            self.set_section(SECTION_GRAPHICS);
+        }
+        if rail_button(ui, rail, next(&mut ry), item_h, labeled, "interface", "palette", &t("Interface"), self.page == SECTION_INTERFACE, false) {
+            self.set_section(SECTION_INTERFACE);
+        }
+        if rail_button(ui, rail, next(&mut ry), item_h, labeled, "controls", "hand-finger", &t("Controls"), self.page == SECTION_CONTROLS, false) {
+            self.set_section(SECTION_CONTROLS);
+        }
+        ry += 9.0;
+        p.hline(rail.min.x + 14.0..=rail.max.x - 14.0, ry, egui::Stroke::new(1.0, LINE));
+        ry += 9.0;
+        if rail_button(ui, rail, next(&mut ry), item_h, labeled, "advanced", "adjustments-alt", &t("Advanced"), adv, !self.advanced_ack) {
+            if self.advanced_ack {
+                self.set_section(0);
+            } else {
+                self.advanced_warn = true;
+            }
+        }
+        if rail_button(ui, rail, next(&mut ry), item_h, labeled, "devlog", "terminal", &t("Dev Log"), is_devlog, false) {
+            self.set_section(RUSTUDIO_DEVLOG_PAGE);
+        }
+
+        // ---------------- content ----------------
+        let content = Rect::from_min_max(Pos2::new(rail.max.x + 10.0, rail_top), Pos2::new(full.max.x - 10.0, full.max.y - 10.0));
+        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(content).layout(egui::Layout::top_down(egui::Align::Min)));
+        child.set_clip_rect(content);
+        child.multiply_opacity(enter * page_enter);
+        match self.page {
+            SECTION_GRAPHICS => self.graphics_page(&mut child),
+            SECTION_INTERFACE => self.interface_page(&mut child),
+            SECTION_CONTROLS => self.controls_page(&mut child),
+            RUSTUDIO_DEVLOG_PAGE => {
+                section_label(&mut child, &t("Dev Log"));
+                child.add_space(4.0);
+                self.dev_log.page(&mut child);
+            }
+            _ => self.advanced_page(&mut child),
+        }
+
+        // ---------------- preset toast ----------------
+        if let Some(at) = self.preset_at {
+            let age = at.elapsed().as_secs_f32();
+            if age > 2.6 {
+                self.preset_at = None;
+                self.preset_applied = None;
+            } else {
+                let a = if age < 0.16 { age / 0.16 } else if age > 2.05 { ((2.6 - age) / 0.55).clamp(0.0, 1.0) } else { 1.0 };
+                let rise = (1.0 - crate::motion::ease_out((age / 0.3).clamp(0.0, 1.0))) * 18.0;
+                let name = self
+                    .preset_applied
+                    .map(|p| t(rustudio_core::rustudio_settings::quality_preset_name_key(p)).into_owned())
+                    .unwrap_or_default();
+                let text = format!("{} — {}", t("Preset applied"), name);
+                let font = crate::display::semibold(13.0);
+                let tw = ui.fonts_mut(|f| f.layout_no_wrap(text.clone(), font.clone(), TEXT).size().x);
+                let w = (tw + 74.0).min(full.width() - 48.0).max(180.0);
+                let r = Rect::from_center_size(Pos2::new(full.center().x, full.max.y - 34.0 + rise), Vec2::new(w, 42.0));
+                let p = ui.painter().clone();
+                p.rect_filled(r.translate(Vec2::new(0.0, 2.5)), egui::CornerRadius::same(21), SHADOW);
+                p.rect_filled(r, egui::CornerRadius::same(21), crate::motion::fade(CARD_HI, a));
+                p.rect_stroke(r, egui::CornerRadius::same(21), egui::Stroke::new(1.0, crate::motion::fade(ACCENT, a)), egui::StrokeKind::Inside);
+                rustudio_engine::ti::paint(&p, Rect::from_center_size(Pos2::new(r.min.x + 22.0, r.center().y), Vec2::splat(17.0)), "sparkles", crate::motion::fade(ACCENT_HI, a));
+                p.text(Pos2::new(r.min.x + 40.0, r.center().y), egui::Align2::LEFT_CENTER, text, font, crate::motion::fade(TEXT, a));
+                ui.ctx().request_repaint_after(std::time::Duration::from_millis(40));
+            }
+        }
+
+        // ---------------- overlays ----------------
+        if self.advanced_warn {
+            let mut leave = false;
+            let mut enter_adv = false;
+            crate::ui_bounds::modal(ui.ctx(), egui::Id::new("settings_advanced_warn")).show(ui.ctx(), |ui| {
+                ui.set_width((full.width() - 56.0).min(430.0));
+                ui.vertical_centered(|ui| {
+                    ui.add_space(6.0);
+                    let (dr, _) = ui.allocate_exact_size(Vec2::splat(62.0), Sense::hover());
+                    let dp = ui.painter().clone();
+                    dp.circle_filled(dr.center(), 31.0, Color32::from_rgba_unmultiplied(0xf2, 0xc1, 0x6d, 0x28));
+                    rustudio_engine::ti::paint(&dp, dr.shrink(10.0), "alert-triangle", WARN);
+                    ui.add_space(10.0);
+                    ui.label(egui::RichText::new(t("Advanced settings")).font(crate::display::extrabold(17.0)).color(TEXT).line_height(Some(22.0)));
+                    ui.add_space(6.0);
+                    ui.label(
+                        egui::RichText::new(t("Touching these options can significantly affect Studio's performance and your device's battery."))
+                            .font(crate::display::medium(11.5))
+                            .color(MUTED),
+                    );
+                    ui.add_space(6.0);
+                    // The recommendation, spelled out: Inteligente.
+                    ui.horizontal(|ui| {
+                        let pill_w = 150.0;
+                        let (pr, _) = ui.allocate_exact_size(Vec2::new(pill_w, 26.0), Sense::hover());
+                        let pp = ui.painter().clone();
+                        pp.rect_filled(pr, egui::CornerRadius::same(13), Color32::from_rgba_unmultiplied(0xb9, 0xb5, 0xec, 0x1f));
+                        pp.rect_stroke(pr, egui::CornerRadius::same(13), egui::Stroke::new(1.0, Color32::from_rgba_unmultiplied(0xb9, 0xb5, 0xec, 0x55)), egui::StrokeKind::Inside);
+                        rustudio_engine::ti::paint(&pp, Rect::from_center_size(Pos2::new(pr.min.x + 14.0, pr.center().y), Vec2::splat(13.0)), "sparkles", ACCENT_HI);
+                        pp.text(Pos2::new(pr.min.x + 25.0, pr.center().y), egui::Align2::LEFT_CENTER, t("Intelligent"), crate::display::bold(11.0), ACCENT_HI);
+                        ui.add_space(4.0);
+                        ui.label(egui::RichText::new(t("Recommended")).font(crate::display::medium(9.5)).color(FAINT));
+                    });
+                    ui.add_space(14.0);
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 10.0;
+                        if ghost_button_warn(ui, &t("Go back"), 116.0) {
+                            leave = true;
+                        }
+                        let w = (ui.available_width()).max(150.0);
+                        if warn_accent_button(ui, &t("I understand, continue"), w) {
+                            enter_adv = true;
+                        }
+                    });
+                    ui.add_space(4.0);
+                });
+            });
+            if leave {
+                self.advanced_warn = false;
+            }
+            if enter_adv {
+                self.advanced_warn = false;
+                self.advanced_ack = true;
+                self.set_section(0);
+            }
+        }
+        if self.lang_open {
+            let mut picked = None;
+            let mut dismiss = false;
+            crate::ui_bounds::modal(ui.ctx(), egui::Id::new("settings_language")).show(ui.ctx(), |ui| {
+                ui.set_width((full.width() - 72.0).min(340.0));
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new(t("Language")).font(crate::display::extrabold(16.0)).color(TEXT));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let (xr, xresp) = ui.allocate_exact_size(Vec2::splat(30.0), Sense::click());
+                        rustudio_engine::ti::paint(ui.painter(), xr.shrink(5.0), "x", if xresp.hovered() { TEXT } else { MUTED });
+                        if xresp.clicked() {
+                            dismiss = true;
+                        }
+                    });
+                });
+                ui.add_space(4.0);
+                let max_h = (full.height() * 0.55).clamp(180.0, 380.0);
+                egui::ScrollArea::vertical().max_height(max_h).show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    for lang in rustudio_core::i18n::Language::ALL {
+                        let selected = rustudio_core::i18n::current() == lang;
+                        let (r, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 44.0), Sense::click());
+                        let p = ui.painter().clone();
+                        if selected {
+                            p.rect_filled(r, egui::CornerRadius::same(12), Color32::from_rgba_unmultiplied(0xb9, 0xb5, 0xec, 0x1c));
+                        } else if resp.hovered() {
+                            p.rect_filled(r, egui::CornerRadius::same(12), CARD_HI);
+                        }
+                        p.text(
+                            Pos2::new(r.min.x + 14.0, r.center().y),
+                            egui::Align2::LEFT_CENTER,
+                            lang.native_name(),
+                            crate::display::semibold(13.0),
+                            TEXT,
+                        );
+                        if selected {
+                            rustudio_engine::ti::paint(&p, Rect::from_center_size(Pos2::new(r.max.x - 18.0, r.center().y), Vec2::splat(15.0)), "check", ACCENT);
+                        }
+                        if resp.clicked() {
+                            picked = Some(lang);
+                        }
+                    }
+                });
+            });
+            if let Some(lang) = picked {
+                rustudio_core::i18n::set_and_persist(lang);
+                self.lang_open = false;
+            } else if dismiss {
+                self.lang_open = false;
+            }
+        }
+        if self.confirm_reset {
+            self.reset_confirm(ui.ctx());
+        }
+        close
+    }
+
+    /// Switches to another section (resets the per-page fade clock).
+    fn set_section(&mut self, page: usize) {
+        if self.page != page {
+            self.page = page;
+            self.page_at = Instant::now();
+            self.editing = None;
+        }
+    }
+
+    /// Whether `page` is one of the expert (DEFS / rustudio sub-) pages.
+    fn is_expert_page(page: usize) -> bool {
+        page != SECTION_GRAPHICS && page != SECTION_INTERFACE && page != SECTION_CONTROLS && page != RUSTUDIO_DEVLOG_PAGE
+    }
+
+    // ------------------------------------------------------------------ page: Graphics
+
+    fn graphics_page(&mut self, ui: &mut egui::Ui) {
+        use rustudio_core::i18n::t;
+        use rustudio_core::rustudio_settings as rs;
+        column(ui, 640.0, |ui| {
+            egui::ScrollArea::vertical().id_salt("section_graphics").show(ui, |ui| {
+                let w = ui.available_width();
+                let active = rs::active_quality_preset();
+                ui.add_space(2.0);
+                // Eyebrow + active-preset pill, then the title and its sub.
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    section_label(ui, "RForge");
+                    if let Some(p) = active {
+                        let name = t(rs::quality_preset_name_key(p)).into_owned();
+                        let font = crate::display::bold(9.0);
+                        let tw = ui.fonts_mut(|f| f.layout_no_wrap(name.clone(), font.clone(), ACCENT_HI).size().x);
+                        let (pr, _) = ui.allocate_exact_size(Vec2::new(tw + 30.0, 17.0), Sense::hover());
+                        let pp = ui.painter().clone();
+                        pp.rect_filled(pr, egui::CornerRadius::same(9), Color32::from_rgba_unmultiplied(0xb9, 0xb5, 0xec, 0x1c));
+                        pp.text(Pos2::new(pr.center().x + 5.0, pr.center().y), egui::Align2::CENTER_CENTER, name, font, ACCENT_HI);
+                        rustudio_engine::ti::paint(&pp, Rect::from_center_size(Pos2::new(pr.min.x + 9.0, pr.center().y), Vec2::splat(11.0)), "sparkles", ACCENT);
+                    } else {
+                        let font = crate::display::bold(9.0);
+                        let name = t("Custom").into_owned();
+                        let tw = ui.fonts_mut(|f| f.layout_no_wrap(name.clone(), font.clone(), MUTED).size().x);
+                        let (pr, _) = ui.allocate_exact_size(Vec2::new(tw + 16.0, 17.0), Sense::hover());
+                        ui.painter().rect_filled(pr, egui::CornerRadius::same(9), CARD_HI);
+                        ui.painter().text(pr.center(), egui::Align2::CENTER_CENTER, name, font, MUTED);
+                    }
+                });
+                ui.label(egui::RichText::new(t("Graphics")).font(crate::display::extrabold(27.0)).color(TEXT).line_height(Some(30.0)));
+                ui.label(egui::RichText::new(t("Pick a preset — RForge handles the rest.")).font(crate::display::medium(11.5)).color(MUTED));
+                ui.add_space(12.0);
+                for def in PRESET_CARDS {
+                    let selected = active == Some(def.preset);
+                    if preset_card(ui, def, selected, w) {
+                        rs::apply_quality_preset(def.preset);
+                        self.preset_applied = Some(def.preset);
+                        self.preset_at = Some(Instant::now());
+                        ui.ctx().request_repaint();
+                    }
+                    ui.add_space(9.0);
+                }
+                ui.add_space(2.0);
+                if toggle_row(
+                    ui,
+                    "perf_overlay",
+                    "bolt",
+                    &t("Performance overlay"),
+                    &t("FPS, frame-time and GPU info, top-left of the viewport"),
+                    rs::perf_overlay_enabled(),
+                ) {
+                    rs::set_perf_overlay_enabled(!rs::perf_overlay_enabled());
+                }
+                ui.add_space(14.0);
+                // The quiet exit to the expert room.
+                let hint = t("For full control, tap").into_owned();
+                ui.horizontal(|ui| {
+                    let hf = crate::display::medium(11.0);
+                    let hw = ui.fonts_mut(|f| f.layout_no_wrap(hint.clone(), hf.clone(), FAINT).size().x);
+                    let bf = crate::display::bold(11.5);
+                    let btxt = t("Advanced settings").into_owned();
+                    let bw = ui.fonts_mut(|f| f.layout_no_wrap(btxt.clone(), bf.clone(), WARN).size().x) + 56.0;
+                    let total = hw + 6.0 + bw;
+                    ui.add_space(((w - total) * 0.5).max(0.0));
+                    let (hr, _) = ui.allocate_exact_size(Vec2::new(hw, 32.0), Sense::hover());
+                    ui.painter().text(Pos2::new(hr.min.x, hr.center().y), egui::Align2::LEFT_CENTER, hint, hf, FAINT);
+                    let (r, resp) = ui.allocate_exact_size(Vec2::new(bw, 32.0), Sense::click());
+                    let id = resp.id.with("graphics_advanced_hint");
+                    let hover = crate::motion::hover(ui.ctx(), id.with("hov"), resp.hovered());
+                    let p = ui.painter().clone();
+                    p.rect_filled(r, egui::CornerRadius::same(13), crate::motion::fade(WARN, 0.10 + 0.10 * hover));
+                    p.rect_stroke(r, egui::CornerRadius::same(13), egui::Stroke::new(1.0, crate::motion::fade(WARN, 0.35 + 0.4 * hover)), egui::StrokeKind::Inside);
+                    rustudio_engine::ti::paint(&p, Rect::from_center_size(Pos2::new(r.min.x + 13.0, r.center().y), Vec2::splat(12.0)), "adjustments-alt", WARN);
+                    p.text(Pos2::new(r.min.x + 25.0, r.center().y), egui::Align2::LEFT_CENTER, btxt, bf, WARN);
+                    if resp.clicked() {
+                        if self.advanced_ack {
+                            self.set_section(0);
+                        } else {
+                            self.advanced_warn = true;
+                        }
+                    }
+                });
+                ui.add_space(10.0);
+            });
+        });
+    }
+
+    // ------------------------------------------------------------------ page: Interface
+
+    fn interface_page(&mut self, ui: &mut egui::Ui) {
+        use rustudio_core::i18n::t;
+        use rustudio_core::rustudio_settings as rs;
+        column(ui, 640.0, |ui| {
+            egui::ScrollArea::vertical().id_salt("section_interface").show(ui, |ui| {
+                ui.add_space(2.0);
+                section_label(ui, "RForge");
+                ui.label(egui::RichText::new(t("Interface")).font(crate::display::extrabold(27.0)).color(TEXT).line_height(Some(30.0)));
+                ui.label(egui::RichText::new(t("Theme")).font(crate::display::bold(11.0)).color(ACCENT));
+                ui.add_space(6.0);
+                // --- Themes (the seasonal one appears in December) ---
+                let active_id = crate::studio_ui::theme::active_id();
+                let show_christmas = crate::studio_ui::theme::is_christmas_season() || active_id.eq_ignore_ascii_case("christmas");
+                let mut builtins: Vec<(&str, &str, Option<&str>, crate::studio_ui::theme::ThemePalette)> = vec![
+                    ("creator", "Creator", Some("DEFAULT"), crate::studio_ui::theme::creator_palette()),
+                    ("studio", "Studio", None, crate::studio_ui::theme::studio_palette()),
+                    ("light", "Light", None, crate::studio_ui::theme::light_palette()),
+                ];
+                if show_christmas {
+                    let badge = if crate::studio_ui::theme::is_christmas_season() { Some("NEW!") } else { None };
+                    builtins.push(("christmas", "Christmas", badge, crate::studio_ui::theme::christmas_palette()));
+                }
+                let card_w = 118.0;
+                let card_h = 96.0;
+                let gap = 10.0;
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = Vec2::new(gap, gap);
+                    for (id, name, badge, pal) in builtins {
+                        let selected = active_id.eq_ignore_ascii_case(id);
+                        if theme_mini_card(ui, id, name, badge, &pal, selected, card_w, card_h) && !selected {
+                            crate::studio_ui::theme::set_active(id);
+                            crate::studio_ui::theme::apply_to_egui(ui.ctx());
+                            clear_theme_status();
+                        }
+                    }
+                    // Bring your own XML, for the person who wants it.
+                    let (ir, iresp) = ui.allocate_exact_size(Vec2::new(card_w, card_h), Sense::click());
+                    let ihov = crate::motion::hover(ui.ctx(), iresp.id.with("hov"), iresp.hovered());
+                    let ip = ui.painter().clone();
+                    ip.rect_filled(ir, egui::CornerRadius::same(16), crate::motion::mix(CARD, CARD_HI, ihov));
+                    ip.rect_stroke(ir, egui::CornerRadius::same(16), egui::Stroke::new(1.0, LINE), egui::StrokeKind::Inside);
+                    rustudio_engine::ti::paint(&ip, Rect::from_center_size(Pos2::new(ir.center().x, ir.center().y - 10.0), Vec2::splat(24.0)), "plus", crate::motion::mix(MUTED, ACCENT_HI, ihov));
+                    ip.text(Pos2::new(ir.center().x, ir.center().y + 14.0), egui::Align2::CENTER_CENTER, t("Import XML"), crate::display::semibold(10.5), crate::motion::mix(MUTED, TEXT, ihov));
+                    if iresp.clicked() {
+                        push_theme_ui_action(ThemeUiAction::ImportXmlTheme);
+                    }
+                });
+                ui.add_space(16.0);
+                // --- Interface size: one gesture ---
+                section_label(ui, &t("Interface size"));
+                ui.add_space(4.0);
+                let current = rs::ui_scale();
+                let selected = match current {
+                    None => 0usize,
+                    Some(z) if z <= 0.925 => 1,
+                    Some(z) if z <= 1.125 => 2,
+                    Some(z) if z <= 1.375 => 3,
+                    Some(_) => 4,
+                };
+                segmented5(ui, ["Auto", "85%", "100%", "125%", "150%"], selected, |i| {
+                    let scale = match i {
+                        0 => None,
+                        1 => Some(0.85),
+                        2 => Some(1.0),
+                        3 => Some(1.25),
+                        _ => Some(1.5),
+                    };
+                    rs::set_ui_scale(scale);
+                });
+                ui.add_space(16.0);
+                // --- Motion & windows ---
+                section_label(ui, &t("Interface"));
+                ui.add_space(4.0);
+                if toggle_row(
+                    ui,
+                    "ui_animations",
+                    "sparkles",
+                    &t("Interface animations"),
+                    &t("Smooth transitions; an idle screen costs nothing"),
+                    rs::ui_animations(),
+                ) {
+                    rs::set_ui_animations(!rs::ui_animations());
+                }
+                ui.add_space(8.0);
+                if toggle_row(
+                    ui,
+                    "floating_windows",
+                    "layout-grid",
+                    &t("Floating tool windows"),
+                    &t("Explorer, Properties and more, floating over the viewport"),
+                    rs::mobile_floating_windows(),
+                ) {
+                    rs::set_mobile_floating_windows(!rs::mobile_floating_windows());
+                }
+                ui.add_space(8.0);
+                if toggle_row(
+                    ui,
+                    "view_selector",
+                    "cube",
+                    &t("Viewport orientation cube"),
+                    &t("The 3D orientation widget, top-right of the viewport"),
+                    rs::show_view_selector(),
+                ) {
+                    rs::set_show_view_selector(!rs::show_view_selector());
+                }
+                ui.add_space(16.0);
+                // --- Language ---
+                section_label(ui, &t("Language"));
+                ui.add_space(4.0);
+                let w = ui.available_width();
+                let (r0, resp) = ui.allocate_exact_size(Vec2::new(w, 62.0), Sense::click());
+                let hover = crate::motion::hover(ui.ctx(), resp.id.with("hov"), resp.hovered());
+                let p = ui.painter().clone();
+                p.rect_filled(r0, egui::CornerRadius::same(16), crate::motion::mix(CARD, CARD_HI, hover));
+                p.rect_stroke(r0, egui::CornerRadius::same(16), egui::Stroke::new(1.0, LINE), egui::StrokeKind::Inside);
+                let disc = Rect::from_center_size(Pos2::new(r0.min.x + 32.0, r0.center().y), Vec2::splat(40.0));
+                p.circle_filled(disc.center(), 20.0, CARD_HI);
+                rustudio_engine::ti::paint(&p, disc.shrink(9.0), "globe", ACCENT);
+                p.text(Pos2::new(disc.max.x + 12.0, r0.min.y + 21.0), egui::Align2::LEFT_CENTER, t("Language"), crate::display::semibold(13.0), TEXT);
+                p.text(Pos2::new(disc.max.x + 12.0, r0.min.y + 41.0), egui::Align2::LEFT_CENTER, rustudio_core::i18n::current().native_name(), crate::display::medium(10.0), MUTED);
+                rustudio_engine::ti::paint(&p, Rect::from_center_size(Pos2::new(r0.max.x - 22.0, r0.center().y), Vec2::splat(16.0)), "chevron-right", crate::motion::mix(MUTED, ACCENT_HI, hover));
+                if resp.clicked() {
+                    self.lang_open = true;
+                }
+                ui.add_space(16.0);
+                // --- Replay the tour ---
+                ui.horizontal(|ui| {
+                    let font = crate::display::medium(11.0);
+                    let label = t("Repeat the welcome tour").into_owned();
+                    let tw = ui.fonts_mut(|f| f.layout_no_wrap(label.clone(), font.clone(), MUTED).size().x);
+                    let bw = tw + 44.0;
+                    ui.add_space(((ui.available_width() - bw) * 0.5).max(0.0));
+                    let (r, resp) = ui.allocate_exact_size(Vec2::new(bw, 34.0), Sense::click());
+                    let hov = crate::motion::hover(ui.ctx(), resp.id.with("hov"), resp.hovered());
+                    let p = ui.painter().clone();
+                    p.rect_filled(r, egui::CornerRadius::same(17), crate::motion::fade(CARD_HI, hov * 0.8));
+                    rustudio_engine::ti::paint(&p, Rect::from_center_size(Pos2::new(r.min.x + 17.0, r.center().y), Vec2::splat(15.0)), "rotate-2", crate::motion::mix(MUTED, ACCENT_HI, hov));
+                    p.text(Pos2::new(r.min.x + 30.0, r.center().y), egui::Align2::LEFT_CENTER, label, font, crate::motion::mix(MUTED, TEXT, hov));
+                    if resp.clicked() {
+                        rustudio_core::rustudio_settings::set_welcome_done(false);
+                        rustudio_core::rustudio_settings::request_welcome_replay();
+                        self.open = false;
+                    }
+                });
+                ui.add_space(12.0);
+            });
+        });
+    }
+
+    // ------------------------------------------------------------------ page: Controls
+
+    fn controls_page(&mut self, ui: &mut egui::Ui) {
+        use rustudio_core::i18n::t;
+        use rustudio_core::rustudio_settings as rs;
+        column(ui, 640.0, |ui| {
+            egui::ScrollArea::vertical().id_salt("section_controls").show(ui, |ui| {
+                let master = rs::virtual_mouse_enabled();
+                ui.add_space(2.0);
+                section_label(ui, "RForge");
+                ui.label(egui::RichText::new(t("Controls")).font(crate::display::extrabold(27.0)).color(TEXT).line_height(Some(30.0)));
+                ui.add_space(4.0);
+                if toggle_row(
+                    ui,
+                    "virtual_mouse",
+                    "pointer",
+                    &t("Virtual mouse pointer"),
+                    &t("A draggable on-screen touchpad with a virtual cursor"),
+                    master,
+                ) {
+                    rs::set_virtual_mouse_enabled(!master);
+                }
+                ui.add_space(12.0);
+                // The touchpad cluster: dimmed (but visible) while the master
+                // switch is off.
+                let dim = if master { 1.0 } else { 0.42 };
+                let rect = ui.available_rect_before_wrap();
+                let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(egui::Layout::top_down(egui::Align::Min)));
+                child.set_clip_rect(rect);
+                child.multiply_opacity(dim);
+                section_label(&mut child, &t("Virtual mouse sensitivity"));
+                child.add_space(2.0);
+                child.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    for &(id, label) in SENSITIVITIES {
+                        let sel = rs::virtual_mouse_sensitivity_id() == id;
+                        let font = crate::display::bold(12.5);
+                        let tw = ui.fonts_mut(|f| f.layout_no_wrap(label.to_string(), font.clone(), TEXT).size().x);
+                        let w = (tw + 30.0).max(54.0);
+                        let (r, resp) = ui.allocate_exact_size(Vec2::new(w, 38.0), Sense::click());
+                        let hov = crate::motion::hover(ui.ctx(), resp.id.with("hov"), resp.hovered());
+                        let p = ui.painter().clone();
+                        if sel {
+                            p.rect_filled(r, egui::CornerRadius::same(19), ACCENT);
+                        } else {
+                            p.rect_filled(r, egui::CornerRadius::same(19), crate::motion::mix(CARD, CARD_HI, hov));
+                            p.rect_stroke(r, egui::CornerRadius::same(19), egui::Stroke::new(1.0, LINE), egui::StrokeKind::Inside);
+                        }
+                        p.text(r.center(), egui::Align2::CENTER_CENTER, label, font, if sel { ON_ACCENT } else { TEXT });
+                        if master && resp.clicked() {
+                            rs::set_virtual_mouse_sensitivity(id);
+                        }
+                    }
+                });
+                child.add_space(10.0);
+                let toggles: [(&str, &str, &str); 5] = [
+                    ("vmouse_autohide", "eye-off", "Auto-hide virtual mouse"),
+                    ("vmouse_tapclick", "click", "Virtual mouse tap to click"),
+                    ("vmouse_doubletap", "hand-finger", "Virtual mouse double-tap drag"),
+                    ("vmouse_twormb", "pointer-2", "Virtual mouse two-finger right-click"),
+                    ("vmouse_natural", "arrows-up-down", "Virtual mouse natural scrolling"),
+                ];
+                let captions: [&str; 5] = [
+                    "Hides the touchpad while a real mouse or keyboard is active",
+                    "Single-finger tap sends a left click",
+                    "Tap, then press and hold to drag with the left mouse button",
+                    "Tap with two fingers to send a right click",
+                    "Reverses two-finger scroll direction",
+                ];
+                let getters: [fn() -> bool; 5] = [
+                    rs::virtual_mouse_auto_hide,
+                    rs::virtual_mouse_tap_click,
+                    rs::virtual_mouse_double_tap_drag,
+                    rs::virtual_mouse_two_finger_rmb,
+                    rs::virtual_mouse_natural_scroll,
+                ];
+                let setters: [fn(bool); 5] = [
+                    rs::set_virtual_mouse_auto_hide,
+                    rs::set_virtual_mouse_tap_click,
+                    rs::set_virtual_mouse_double_tap_drag,
+                    rs::set_virtual_mouse_two_finger_rmb,
+                    rs::set_virtual_mouse_natural_scroll,
+                ];
+                for (i, (key, icon, title)) in toggles.iter().enumerate() {
+                    let on = getters[i]();
+                    if master && toggle_row(&mut child, key, icon, &t(title), &t(captions[i]), on) {
+                        setters[i](!on);
+                    } else if !master {
+                        let _ = toggle_row(&mut child, key, icon, &t(title), &t(captions[i]), on);
+                    }
+                    child.add_space(7.0);
+                }
+                // Opacity, as a − / + stepper (no drag precision needed on glass).
+                let pct = rs::virtual_mouse_opacity_pct();
+                let ow = child.available_width();
+                let (or_, _) = child.allocate_exact_size(Vec2::new(ow, 60.0), Sense::hover());
+                let op = child.painter().clone();
+                op.rect_filled(or_, egui::CornerRadius::same(16), CARD);
+                op.rect_stroke(or_, egui::CornerRadius::same(16), egui::Stroke::new(1.0, LINE), egui::StrokeKind::Inside);
+                op.text(
+                    Pos2::new(or_.min.x + 16.0, or_.min.y + 19.0),
+                    egui::Align2::LEFT_CENTER,
+                    t("Virtual mouse opacity"),
+                    crate::display::semibold(13.0),
+                    TEXT,
+                );
+                op.text(
+                    Pos2::new(or_.min.x + 16.0, or_.min.y + 39.0),
+                    egui::Align2::LEFT_CENTER,
+                    format!("{pct}%"),
+                    crate::display::medium(10.5),
+                    MUTED,
+                );
+                let btn = 40.0;
+                let plus_r = Rect::from_center_size(Pos2::new(or_.max.x - 18.0 - btn / 2.0, or_.center().y), Vec2::splat(btn));
+                let minus_r = Rect::from_center_size(Pos2::new(plus_r.min.x - 10.0 - btn, or_.center().y), Vec2::splat(btn));
+                let minus = icon_button(&mut child, minus_r, "vmouse_opacity_minus", "minus", MUTED);
+                let plus = icon_button(&mut child, plus_r, "vmouse_opacity_plus", "plus", MUTED);
+                if master {
+                    if minus && pct > 25 {
+                        rs::set_virtual_mouse_opacity_pct(pct.saturating_sub(5).max(25));
+                    }
+                    if plus && pct < 100 {
+                        rs::set_virtual_mouse_opacity_pct((pct + 5).min(100));
+                    }
+                }
+                ui.add_space(14.0);
+                // Joystick — the other thumb.
+                if toggle_row(
+                    ui,
+                    "editor_joystick",
+                    "hand-finger",
+                    &t("On-screen movement joystick"),
+                    &t("A left-side touch thumbstick to steer the camera"),
+                    rs::joystick_enabled(),
+                ) {
+                    rs::set_joystick_enabled(!rs::joystick_enabled());
+                }
+                ui.add_space(12.0);
+                // Reset the touchpad layout.
+                ui.horizontal(|ui| {
+                    let font = crate::display::medium(11.0);
+                    let label = t("Reset Position & Size").into_owned();
+                    let tw = ui.fonts_mut(|f| f.layout_no_wrap(label.clone(), font.clone(), MUTED).size().x);
+                    let bw = tw + 44.0;
+                    ui.add_space(((ui.available_width() - bw) * 0.5).max(0.0));
+                    let (r, resp) = ui.allocate_exact_size(Vec2::new(bw, 34.0), Sense::click());
+                    let hov = crate::motion::hover(ui.ctx(), resp.id.with("hov"), resp.hovered());
+                    let p = ui.painter().clone();
+                    p.rect_filled(r, egui::CornerRadius::same(17), crate::motion::fade(CARD_HI, hov * 0.8));
+                    rustudio_engine::ti::paint(&p, Rect::from_center_size(Pos2::new(r.min.x + 17.0, r.center().y), Vec2::splat(15.0)), "rotate-2", crate::motion::mix(MUTED, ACCENT_HI, hov));
+                    p.text(Pos2::new(r.min.x + 30.0, r.center().y), egui::Align2::LEFT_CENTER, label, font, crate::motion::mix(MUTED, TEXT, hov));
+                    if resp.clicked() {
+                        rs::request_virtual_mouse_reset();
+                    }
+                });
+                ui.add_space(12.0);
+            });
+        });
+    }
+
+    // ------------------------------------------------------------------ page: Advanced (the expert room)
+
+    fn advanced_page(&mut self, ui: &mut egui::Ui) {
+        use rustudio_core::i18n::t;
+        let w = ui.available_width();
+        // --- The standing warning: what this room is ---
+        let wide_banner = w >= 600.0;
+        let banner_h = if wide_banner { 76.0 } else { 134.0 };
+        let (br, _) = ui.allocate_exact_size(Vec2::new(w, banner_h), Sense::hover());
+        let p = ui.painter().clone();
+        let warn_fill = Color32::from_rgba_unmultiplied(0xf2, 0xc1, 0x6d, 0x12);
+        let warn_line = Color32::from_rgba_unmultiplied(0xf2, 0xc1, 0x6d, 0x45);
+        p.rect_filled(br, egui::CornerRadius::same(14), warn_fill);
+        p.rect_stroke(br, egui::CornerRadius::same(14), egui::Stroke::new(1.0, warn_line), egui::StrokeKind::Inside);
+        let icon_y = if wide_banner { br.center().y } else { br.min.y + 30.0 };
+        let ic = Rect::from_center_size(Pos2::new(br.min.x + 30.0, icon_y), Vec2::splat(38.0));
+        p.circle_filled(ic.center(), 19.0, Color32::from_rgba_unmultiplied(0xf2, 0xc1, 0x6d, 0x2c));
+        rustudio_engine::ti::paint(&p, ic.shrink(8.0), "alert-triangle", WARN);
+        let text_x = br.min.x + 56.0;
+        let bb_text = t("Back to Intelligent preset").into_owned();
+        let bb_font = crate::display::bold(10.5);
+        let bb_tw = ui.fonts_mut(|f| f.layout_no_wrap(bb_text.clone(), bb_font.clone(), ACCENT_HI).size().x);
+        let bb_w = bb_tw + 48.0;
+        let text_w = if wide_banner { br.width() - 56.0 - bb_w - 16.0 } else { br.width() - 56.0 - 10.0 };
+        p.text(
+            Pos2::new(text_x, br.min.y + if wide_banner { 18.0 } else { 12.0 }),
+            egui::Align2::LEFT_CENTER,
+            t("Advanced settings"),
+            crate::display::semibold(12.5),
+            TEXT,
         );
-        let te = Rect::from_min_max(Pos2::new(sr.min.x + 30.0, sr.min.y + 4.0), Pos2::new(sr.max.x - 26.0, sr.max.y - 4.0));
+        let mut job = egui::text::LayoutJob {
+            wrap: egui::text::TextWrapping::wrap_at_width(text_w.max(80.0)),
+            ..Default::default()
+        };
+        job.append(
+            &t("Touching these options can significantly affect Studio's performance and your device's battery."),
+            0.0,
+            egui::TextFormat { font_id: crate::display::medium(10.0), color: MUTED, ..Default::default() },
+        );
+        let g = ui.fonts_mut(|f| f.layout_job(job));
+        p.galley(Pos2::new(text_x, br.min.y + if wide_banner { 35.0 } else { 29.0 }), g, MUTED);
+        let bb = Rect::from_center_size(
+            if wide_banner {
+                Pos2::new(br.max.x - 12.0 - bb_w / 2.0, br.center().y)
+            } else {
+                Pos2::new(br.min.x + 16.0 + bb_w / 2.0, br.max.y - 23.0)
+            },
+            Vec2::new(bb_w, 34.0),
+        );
+        let bb_id = egui::Id::new("back_to_intelligent");
+        let bb_resp = ui.interact(bb, bb_id, Sense::click());
+        let bb_hov = crate::motion::hover(ui.ctx(), bb_id.with("hov"), bb_resp.hovered());
+        p.rect_filled(bb, egui::CornerRadius::same(17), crate::motion::fade(ACCENT, 0.10 + 0.14 * bb_hov));
+        p.rect_stroke(bb, egui::CornerRadius::same(17), egui::Stroke::new(1.0, crate::motion::fade(ACCENT, 0.45 + 0.35 * bb_hov)), egui::StrokeKind::Inside);
+        rustudio_engine::ti::paint(&p, Rect::from_center_size(Pos2::new(bb.min.x + 15.0, bb.center().y), Vec2::splat(14.0)), "sparkles", ACCENT_HI);
+        p.text(Pos2::new(bb.min.x + 26.0, bb.center().y), egui::Align2::LEFT_CENTER, bb_text, bb_font, ACCENT_HI);
+        if bb_resp.clicked() {
+            rustudio_core::rustudio_settings::apply_quality_preset(rustudio_core::rustudio_settings::QualityPreset::Intelligent);
+            self.preset_applied = Some(rustudio_core::rustudio_settings::QualityPreset::Intelligent);
+            self.preset_at = Some(Instant::now());
+            self.set_section(SECTION_GRAPHICS);
+        }
+        ui.add_space(8.0);
+        // --- Sub-navigation chips (Studio pages + the rustudio pages + Themes) ---
+        const CHIP_PAGES: &[(usize, &str)] = &[
+            (0, "Studio"),
+            (1, "Selection"),
+            (2, "Script Editor"),
+            (3, "Diagnostics"),
+            (4, "Network"),
+            (5, "Physics"),
+            (6, "Rendering"),
+            (RUSTUDIO_THEMES_PAGE, "Themes"),
+            (RUSTUDIO_PERF_PAGE, "Performance"),
+            (RUSTUDIO_CONTROLS_PAGE, "Controls & Input"),
+            (RUSTUDIO_PLUGINS_PAGE, "Plugins & Tools"),
+            (RUSTUDIO_GENERAL_PAGE, "General & Sync"),
+        ];
+        egui::ScrollArea::horizontal().id_salt("advanced_chips").max_height(40.0).show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                for &(i, key) in CHIP_PAGES {
+                    let label = t(key).into_owned();
+                    let font = crate::display::semibold(11.5);
+                    let tw = ui.fonts_mut(|f| f.layout_no_wrap(label.clone(), font.clone(), TEXT).size().x);
+                    let (r, resp) = ui.allocate_exact_size(Vec2::new(tw + 26.0, 32.0), Sense::click());
+                    self.hits.push((Hit::Page(i), r));
+                    let sel = self.page == i;
+                    let p = ui.painter().clone();
+                    let hov = crate::motion::hover(ui.ctx(), resp.id.with("hov"), resp.hovered());
+                    if sel {
+                        p.rect_filled(r, egui::CornerRadius::same(16), ACCENT);
+                    } else {
+                        p.rect_filled(r, egui::CornerRadius::same(16), crate::motion::mix(CARD, CARD_HI, hov));
+                        p.rect_stroke(r, egui::CornerRadius::same(16), egui::Stroke::new(1.0, LINE), egui::StrokeKind::Inside);
+                    }
+                    p.text(r.center(), egui::Align2::CENTER_CENTER, label, font, if sel { ON_ACCENT } else { TEXT });
+                    if resp.clicked() && !sel {
+                        self.set_section(i);
+                    }
+                }
+            });
+        });
+        ui.add_space(6.0);
+        // --- Search (the expert filter) + Show all, one row ---
+        let row_h = 38.0;
+        let (row_r, _) = ui.allocate_exact_size(Vec2::new(w, row_h), Sense::hover());
+        let sr = Rect::from_min_size(Pos2::new(row_r.min.x, row_r.min.y + 2.0), Vec2::new((w - 156.0).max(140.0), 34.0));
+        let p = ui.painter().clone();
+        p.rect_filled(sr, egui::CornerRadius::same(10), CARD);
+        p.rect_stroke(sr, egui::CornerRadius::same(10), egui::Stroke::new(1.0, LINE), egui::StrokeKind::Inside);
+        rustudio_engine::ti::paint(&p, Rect::from_center_size(Pos2::new(sr.min.x + 15.0, sr.center().y), Vec2::splat(14.0)), "search", FAINT);
+        let te = Rect::from_min_max(Pos2::new(sr.min.x + 29.0, sr.min.y + 4.0), Pos2::new(sr.max.x - 26.0, sr.max.y - 4.0));
         let mut search = self.search.clone();
         ui.put(
             te,
             egui::TextEdit::singleline(&mut search)
                 .id(egui::Id::new("studio_settings_search"))
-                .hint_text(egui::RichText::new(rustudio_core::i18n::t("Search settings...")).color(t.text_dim))
+                .hint_text(egui::RichText::new(t("Search settings...")).color(FAINT))
                 .frame(egui::Frame::NONE)
                 .font(FontId::proportional(FONT))
-                .text_color(t.text),
+                .text_color(TEXT),
         );
         if !search.is_empty() {
             let xr = Rect::from_center_size(Pos2::new(sr.max.x - 14.0, sr.center().y), Vec2::splat(14.0));
             let x = ui.interact(xr, egui::Id::new("studio_settings_search_x"), Sense::click());
-            rustudio_engine::ti::paint(&p, xr, "x", if x.hovered() { t.text } else { t.text_dim });
+            rustudio_engine::ti::paint(&p, xr, "x", if x.hovered() { TEXT } else { FAINT });
             if x.clicked() {
                 search.clear();
             }
@@ -972,209 +2210,59 @@ impl Dialog {
             self.search = search;
             self.editing = None;
         }
-
-        // Pages that have a matching row; the shown page stays one of them.
-        let mut visible_studio: Vec<usize> = (0..PAGES.len())
-            .filter(|&i| DEFS.iter().any(|d| d.page == PAGES[i] && self.matches(d)))
-            .collect();
-        let mut visible_rustudio: Vec<usize> = Vec::new();
-        for sp in RUSTUDIO_SUBPAGES {
-            let has_match = if sp.index == RUSTUDIO_THEMES_PAGE {
-                self.matches_themes()
-            } else if sp.index == RUSTUDIO_DEVLOG_PAGE {
-                // Always reachable: it is the tool for diagnosing a search
-                // that found nothing, and the page has no settings rows.
-                true
-            } else {
-                rustudio_core::rustudio_settings::OPTS
-                    .iter()
-                    .any(|o| rustudio_subpage_for_opt(o) == sp.index && self.matches_opt(o))
-            };
-            if has_match {
-                visible_rustudio.push(sp.index);
-            }
-        }
-        let mut visible = Vec::with_capacity(visible_studio.len() + visible_rustudio.len());
-        visible.append(&mut visible_studio);
-        let studio_count = visible.len();
-        visible.append(&mut visible_rustudio);
-        if !visible.contains(&self.page) {
-            if let Some(&f) = visible.first() {
-                self.page = f;
-            }
-        }
-
-        let top = sr.max.y + 10.0;
-        let bottom = full.max.y - 46.0;
-        let list_w = (full.width() * 0.27).clamp(168.0, 235.0).round();
-        let list = Rect::from_min_max(Pos2::new(full.min.x, top), Pos2::new(full.min.x + list_w, bottom));
-        p.rect_filled(list, 0.0, t.chrome);
-        p.hline(full.min.x..=full.max.x, top, egui::Stroke::new(1.0, t.divider));
-        p.vline(list.max.x, top..=bottom, egui::Stroke::new(1.0, t.divider));
-        p.hline(full.min.x..=full.max.x, bottom, egui::Stroke::new(1.0, t.divider));
-
-        // Scrollable sidebar so smaller Android screens can always reach every tab
-        let mut side_child = ui.new_child(
-            egui::UiBuilder::new()
-                .max_rect(list.shrink2(Vec2::new(6.0, 6.0)))
-                .layout(egui::Layout::top_down(egui::Align::Min)),
+        let toggle_r = Rect::from_min_max(Pos2::new(sr.max.x + 10.0, row_r.min.y), Pos2::new(row_r.max.x, row_r.max.y));
+        ui.put(
+            toggle_r,
+            egui::Checkbox::new(
+                &mut self.show_inactive,
+                egui::RichText::new(t("Show all (Luau settings())")).size(9.5).color(MUTED),
+            ),
         );
-        side_child.set_clip_rect(list);
-        egui::ScrollArea::vertical()
-            .id_salt("studio_settings_sidebar")
-            .auto_shrink([false, false])
-            .show(&mut side_child, |ui| {
-                ui.spacing_mut().item_spacing = Vec2::new(0.0, 2.0);
-                let row_w = ui.available_width();
-                for (n, &i) in visible.iter().enumerate() {
-                    if n == studio_count && i >= PAGES.len() {
-                        if studio_count > 0 {
-                            ui.add_space(8.0);
-                            let (hr, _) = ui.allocate_exact_size(Vec2::new(row_w, 1.0), Sense::hover());
-                            ui.painter().hline(hr.min.x + 6.0..=hr.max.x - 6.0, hr.center().y, egui::Stroke::new(1.0, t.divider));
-                            ui.add_space(8.0);
-                        }
-                        // Crisp muted uppercase RFORGE section header (matching Start Page JUMP TO)
-                        let (hdr_r, _) = ui.allocate_exact_size(Vec2::new(row_w, 20.0), Sense::hover());
-                        let mut job = egui::text::LayoutJob::default();
-                        job.append(
-                            "RFORGE",
-                            0.0,
-                            egui::TextFormat {
-                                font_id: FontId::new(10.5, egui::FontFamily::Name("bold".into())),
-                                color: t.text_dim,
-                                extra_letter_spacing: 1.4,
-                                ..Default::default()
-                            },
-                        );
-                        let g = ui.fonts_mut(|f| f.layout_job(job));
-                        ui.painter().galley(
-                            Pos2::new(hdr_r.min.x + 10.0, hdr_r.center().y - g.size().y * 0.5),
-                            g,
-                            t.text_dim,
-                        );
-                        ui.add_space(2.0);
-                    }
-                    let (r, resp) = ui.allocate_exact_size(Vec2::new(row_w, LIST_ROW_H), Sense::click());
-                    self.hits.push((Hit::Page(i), r));
-                    let selected = i == self.page;
-                    if selected {
-                        ui.painter().rect_filled(r, 6.0, t.accent);
-                    } else if resp.hovered() {
-                        ui.painter().rect_filled(r, 6.0, t.hover);
-                    }
-                    let fg = if selected { t.text_on_accent } else { t.text };
-                    let icon_col = if selected { t.text_on_accent } else { t.text_muted };
-                    let mut text_x = r.min.x + 10.0;
-                    if let Some(icon_name) = page_icon(i) {
-                        let ir = Rect::from_center_size(Pos2::new(r.min.x + 18.0, r.center().y), Vec2::splat(15.0));
-                        rustudio_engine::ti::paint(ui.painter(), ir, icon_name, icon_col);
-                        text_x = r.min.x + 32.0;
-                    }
-                    ui.painter().text(
-                        Pos2::new(text_x, r.center().y),
-                        egui::Align2::LEFT_CENTER,
-                        rustudio_core::i18n::t(page_name(i)),
-                        FontId::proportional(FONT),
-                        fg,
-                    );
-                    if resp.clicked() && !selected {
-                        self.page = i;
-                        self.editing = None;
-                    }
-                }
-            });
-
-        let grid = Rect::from_min_max(Pos2::new(list.max.x + 6.0, top + 4.0), Pos2::new(full.max.x - 4.0, bottom - 2.0));
-        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(grid).layout(egui::Layout::top_down(egui::Align::Min)));
-        child.set_clip_rect(grid);
+        ui.add_space(2.0);
+        // --- The expert rows ---
         let mut area = egui::ScrollArea::vertical()
             .id_salt(("studio_settings_grid", self.page, self.search.clone()))
             .auto_shrink([false, false]);
         if let Some(y) = self.scroll_to.take() {
             area = area.vertical_scroll_offset(y);
         }
-        area.show(&mut child, |ui| self.grid(ui));
-
-        // Footer bar buttons
-        let mut close = false;
-        let font = FontId::proportional(FONT);
-        let button = |ui: &mut egui::Ui, r: Rect, id: &str, text: &str, primary: bool| {
-            let resp = ui.interact(r, egui::Id::new(id), Sense::click());
-            let (fill, stroke_col, text_col) = if primary {
-                (
-                    if resp.hovered() { t.accent_hover } else { t.accent },
-                    t.accent,
-                    t.text_on_accent,
-                )
-            } else {
-                (
-                    if resp.hovered() { t.pill_hover } else { t.pill_bg },
-                    t.border,
-                    t.text,
-                )
-            };
-            ui.painter().rect_filled(r, 6.0, fill);
-            ui.painter().rect_stroke(r, 6.0, egui::Stroke::new(1.0, stroke_col), egui::StrokeKind::Inside);
-            ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, text, font.clone(), text_col);
-            resp.clicked()
-        };
-        let by = full.max.y - 23.0;
-        let reset_label = rustudio_core::i18n::t("Reset all settings").into_owned();
-        let rw = ui.fonts_mut(|f| f.layout_no_wrap(reset_label.clone(), font.clone(), t.text).size().x) + 18.0;
-        if button(
-            ui,
-            Rect::from_center_size(Pos2::new(full.min.x + 10.0 + rw / 2.0, by), Vec2::new(rw, 26.0)),
-            "studio_settings_reset",
-            &reset_label,
-            false,
-        ) {
-            self.confirm_reset = true;
-        }
-        let toggle_x = full.min.x + 20.0 + rw;
-        let toggle_max_x = full.max.x - 98.0;
-        if toggle_max_x - toggle_x > 120.0 {
-            let toggle_r = Rect::from_min_max(
-                Pos2::new(toggle_x, by - 11.0),
-                Pos2::new(toggle_max_x, by + 11.0),
-            );
-            ui.put(
-                toggle_r,
-                egui::Checkbox::new(
-                    &mut self.show_inactive,
-                    egui::RichText::new(rustudio_core::i18n::t("Show all (Luau settings())")).size(DESC_FONT).color(t.text_muted),
-                ),
-            );
-        }
-        let close_r = Rect::from_center_size(Pos2::new(full.max.x - 10.0 - 40.0, by), Vec2::new(80.0, 26.0));
-        self.hits.push((Hit::Close, close_r));
-        if button(ui, close_r, "studio_settings_close", &rustudio_core::i18n::t("Close"), false) {
-            close = true;
-        }
-        if self.confirm_reset {
-            self.reset_confirm(ui.ctx());
-        }
-        close
+        area.show(ui, |ui| self.grid(ui));
     }
 
     fn reset_confirm(&mut self, ctx: &egui::Context) {
+        let mut cancel = false;
+        let mut do_reset = false;
         crate::ui_bounds::modal(ctx, egui::Id::new("studio_settings_reset_confirm")).show(ctx, |ui| {
-            ui.set_width(320.0);
-            ui.label(egui::RichText::new(rustudio_core::i18n::t("Reset Settings")).strong());
-            ui.add_space(6.0);
-            ui.label(rustudio_core::i18n::t("Reset every Studio setting to its default?"));
-            ui.add_space(10.0);
-            ui.horizontal(|ui| {
-                if ui.button(rustudio_core::i18n::t("Reset All Settings")).clicked() {
-                    reset_all();
-                    self.editing = None;
-                    self.confirm_reset = false;
-                }
-                if ui.button("Cancel").clicked() {
-                    self.confirm_reset = false;
-                }
+            ui.set_width((crate::ui_bounds::window_rect(ctx).width() - 72.0).min(360.0));
+            ui.vertical(|ui| {
+                ui.label(egui::RichText::new(rustudio_core::i18n::t("Reset all settings")).font(crate::display::extrabold(16.0)).color(TEXT));
+                ui.add_space(6.0);
+                ui.label(
+                    egui::RichText::new(rustudio_core::i18n::t("Reset every setting to its factory default?"))
+                        .font(crate::display::medium(11.5))
+                        .color(MUTED),
+                );
+                ui.add_space(12.0);
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 10.0;
+                    if ghost_button_warn(ui, &rustudio_core::i18n::t("Cancel"), 110.0) {
+                        cancel = true;
+                    }
+                    let w = ui.available_width().max(140.0);
+                    if warn_accent_button(ui, &rustudio_core::i18n::t("Reset all settings"), w) {
+                        do_reset = true;
+                    }
+                });
             });
         });
+        if do_reset {
+            reset_all();
+            rustudio_core::rustudio_settings::reset_all();
+            self.editing = None;
+            self.confirm_reset = false;
+        } else if cancel {
+            self.confirm_reset = false;
+        }
     }
 
     /// The page's property grid (or dedicated Themes page).

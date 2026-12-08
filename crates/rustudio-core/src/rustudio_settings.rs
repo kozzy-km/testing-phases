@@ -1925,6 +1925,230 @@ pub fn set_language_code(code: &str) {
     flush();
 }
 
+/// Clears every saved RForge option, back to the factory defaults. The language
+/// choice is kept: resetting it would silently drop the UI into the first-launch
+/// language picker on the next start, which is not what "reset" means here.
+/// Studio's own settings rows are separate (`studio_settings::reset_all`).
+pub fn reset_all() {
+    for o in OPTS {
+        if o.key == "language" {
+            continue;
+        }
+        set(o.key, None);
+    }
+    // The factory RenderSettings.EditQualityLevel override (an explicit level
+    // pinned before opening Settings) is part of the same story: it must not
+    // win over the preset afterwards.
+    set_edit_quality_level(None);
+    flush();
+}
+
+// ------------------------------------------------------------------ quality presets
+//
+// The simplified Settings page (src/studio_settings.rs) offers a handful of
+// named presets instead of the full Performance grid. A preset is only a batch
+// of the individual Performance options underneath — never a separate store —
+// so the advanced page keeps working unchanged and a mixed/custom state is
+// simply "no preset matches".
+//
+// The presets are **hard contracts**, not starting points for the governors.
+// `Intelligent` is the only preset that keeps the automatic filters on: it is
+// the factory governor at the display's cadence, and it is the out-of-the-box
+// behaviour. Every other preset pins the quality to a fixed level and turns
+// the adaptive resolution governor off, so nothing ever ramps back up on its
+// own after the user asked for a specific trade. (Before this, Medium/Low/
+// Ultra Low pinned `quality=automatic`, which ignores the individual knobs
+// entirely and lets the level controller climb from level 5 to 9+ while the
+// frame times allow it — the viewport looked "better" and the frame rate
+// tanked seconds after the preset was applied.)
+
+/// The graphics preset the simplified Settings page shows. `Intelligent` is
+/// the out-of-the-box behaviour: the adaptive governor at the display's
+/// cadence with every Performance option at its factory default. The other
+/// presets pin a fixed quality level (`low` = level 3, `medium` = level 10,
+/// `high` = level 21) and no adaptive resolution, so they are reproducible
+/// on every device and never creep back up on their own.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum QualityPreset {
+    Intelligent,
+    UltraLow,
+    Low,
+    Medium,
+    High,
+}
+
+pub const QUALITY_PRESETS: &[QualityPreset] = &[
+    QualityPreset::Intelligent,
+    QualityPreset::UltraLow,
+    QualityPreset::Low,
+    QualityPreset::Medium,
+    QualityPreset::High,
+];
+
+/// The i18n key for the preset's name (translations live in i18n_entries.rs).
+pub fn quality_preset_name_key(p: QualityPreset) -> &'static str {
+    match p {
+        QualityPreset::Intelligent => "Intelligent",
+        QualityPreset::UltraLow => "Ultra Low",
+        QualityPreset::Low => "Low",
+        QualityPreset::Medium => "Medium",
+        QualityPreset::High => "High",
+    }
+}
+
+/// The Performance options a preset rewrites, in table order.
+const PRESET_KEYS: &[&str] = &[
+    "quality",
+    "resolution",
+    "adaptive_res",
+    "detail",
+    "ssao",
+    "shadows",
+    "grass",
+    "bloom",
+    "view_distance",
+    "aa",
+    "texture_quality",
+];
+
+/// The (quality, resolution, adaptive_res, detail, ssao, shadows, grass, bloom,
+/// view_distance, aa, texture_quality) tuple each preset pins. `None` = clear
+/// back to the factory default (the Intelligent preset).
+fn preset_values(p: QualityPreset) -> [Option<&'static str>; 11] {
+    match p {
+        // Everything at the factory: the governor drives the viewport (on
+        // Android and on a weak GPU; elsewhere Custom at high detail, exactly
+        // as shipped). `quality` is forced to "automatic" below, which on
+        // Android is also just the factory.
+        // The governor drives the viewport (opt-in). Nothing saved unless
+        // the device default is not "automatic" (desktop saves quality so
+        // the governor is actually on there).
+        QualityPreset::Intelligent => [None; 11],
+        // Fixed level 3: no shadows, no bloom, no MSAA, detail 0, distance
+        // culling. Half the pixels, no adaptive anything.
+        QualityPreset::UltraLow => [
+            Some("low"),
+            Some("50"),
+            Some("off"),
+            Some("low"),
+            Some("off"),
+            Some("off"),
+            Some("reduced"),
+            Some("off"),
+            Some("500"),
+            Some("off"),
+            Some("low"),
+        ],
+        // Same fixed level, more pixels and a longer view distance.
+        QualityPreset::Low => [
+            Some("low"),
+            Some("75"),
+            Some("off"),
+            Some("low"),
+            Some("off"),
+            Some("off"),
+            Some("reduced"),
+            Some("off"),
+            Some("1000"),
+            Some("off"),
+            Some("low"),
+        ],
+        // Fixed level 10: detail 1, post-FX tier 1, bloom on, sun shadows
+        // at half resolution, grass full. Native pixels, no governor.
+        QualityPreset::Medium => [
+            Some("medium"),
+            Some("100"),
+            Some("off"),
+            Some("medium"),
+            Some("off"),
+            Some("reduced"),
+            Some("full"),
+            Some("on"),
+            Some("auto"),
+            Some("auto"),
+            Some("medium"),
+        ],
+        QualityPreset::High => [
+            Some("high"),
+            Some("100"),
+            Some("off"),
+            Some("high"),
+            Some("on"),
+            Some("full"),
+            Some("full"),
+            Some("on"),
+            Some("unlimited"),
+            Some("4x"),
+            Some("high"),
+        ],
+    }
+}
+
+/// Applies a preset: pins every Performance option in [`PRESET_KEYS`] (or
+/// clears it to the factory default for `Intelligent`). Any explicit
+/// RenderSettings.EditQualityLevel override is dropped, exactly as choosing
+/// "Automatic" in the old grid did. Persists immediately.
+pub fn apply_quality_preset(p: QualityPreset) {
+    let values = preset_values(p);
+    for (&key, value) in PRESET_KEYS.iter().zip(values) {
+        match (key, value) {
+            // Going through set_choice keeps the "saved only when different
+            // from the default" invariant and resets the explicit quality
+            // level for "quality".
+            ("quality", Some(v)) => set_choice("quality", v, "custom"),
+            (_, Some(v)) => set_choice(key, v, factory_choice(key)),
+            ("quality", None) => {
+                // Intelligent: the governor everywhere, including desktop.
+                // On Android this is the factory (nothing is saved); on a
+                // desktop it is saved, which is what the preset promises.
+                set_choice("quality", "automatic", "custom");
+            }
+            (_, None) => set(key, None),
+        }
+    }
+    flush();
+}
+
+fn factory_choice(key: &str) -> &'static str {
+    match key {
+        "resolution" => "100",
+        "adaptive_res" => "off",
+        "detail" => "high",
+        "ssao" => "on",
+        "shadows" => "full",
+        "grass" => "full",
+        "bloom" => "on",
+        "view_distance" => "auto",
+        "aa" => "auto",
+        "texture_quality" => "high",
+        _ => "",
+    }
+}
+
+/// Which preset, if any, matches the current Performance options. `None`
+/// means the knobs were tuned individually ("Custom"). The Intelligent
+/// preset treats an untouched `quality` (nothing saved and the factory
+/// governs) as itself — on Android and weak GPUs that *is* Intelligent.
+/// Medium/Low/Ultra Low pin the fixed levels, so they match only when the
+/// quality option is exactly their level.
+pub fn active_quality_preset() -> Option<QualityPreset> {
+    let all_default = PRESET_KEYS[1..].iter().all(|&k| saved(k).is_none());
+    let quality = performance_value("quality");
+    if quality == "automatic" && all_default {
+        return Some(QualityPreset::Intelligent);
+    }
+    QUALITY_PRESETS.iter().copied().find(|&p| {
+        if p == QualityPreset::Intelligent {
+            return false;
+        }
+        let values = preset_values(p);
+        PRESET_KEYS.iter().zip(values).all(|(&key, value)| {
+            let want = value.unwrap_or_else(|| factory_choice(key));
+            performance_value(key).eq_ignore_ascii_case(want)
+        })
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2380,6 +2604,54 @@ mod tests {
         assert_eq!(last_seen_version().as_deref(), Some("1.0.9-r5"));
         set_last_seen_version("");
         assert_eq!(last_seen_version(), None);
+    }
+
+    /// The presets are hard contracts: the non-Intelligent ones pin a fixed
+    /// level (never `automatic`) and no adaptive resolution, so they cannot
+    /// creep back up on their own. `preset_values` is indexed exactly like
+    /// `PRESET_KEYS` — a reorder would silently apply the wrong values.
+    #[test]
+    fn preset_table_is_aligned_with_its_keys() {
+        let value_of = |p: QualityPreset, key: &str| {
+            let values = preset_values(p);
+            PRESET_KEYS
+                .iter()
+                .position(|&k| k == key)
+                .map(|i| values[i])
+                .unwrap_or(None)
+        };
+        // Every preset covers every key, in order.
+        assert_eq!(PRESET_KEYS.len(), 11);
+        assert_eq!(preset_values(QualityPreset::Intelligent).len(), PRESET_KEYS.len());
+        assert!(preset_values(QualityPreset::Intelligent).iter().all(|v| v.is_none()));
+        // Explicit presets: fixed quality, governor off, pixels pinned.
+        assert_eq!(value_of(QualityPreset::UltraLow, "quality"), Some("low"));
+        assert_eq!(value_of(QualityPreset::UltraLow, "adaptive_res"), Some("off"));
+        assert_eq!(value_of(QualityPreset::UltraLow, "resolution"), Some("50"));
+        assert_eq!(value_of(QualityPreset::Low, "quality"), Some("low"));
+        assert_eq!(value_of(QualityPreset::Low, "resolution"), Some("75"));
+        assert_eq!(value_of(QualityPreset::Medium, "quality"), Some("medium"));
+        assert_eq!(value_of(QualityPreset::Medium, "adaptive_res"), Some("off"));
+        assert_eq!(value_of(QualityPreset::High, "quality"), Some("high"));
+        assert_eq!(value_of(QualityPreset::High, "adaptive_res"), Some("off"));
+        // Only Intelligent stays on the governor (unpinned, the factory
+        // default). Every explicit preset pins a fixed level.
+        for p in QUALITY_PRESETS.iter().copied() {
+            let q = value_of(p, "quality");
+            if p == QualityPreset::Intelligent {
+                assert_eq!(q, None);
+            } else {
+                assert!(
+                    matches!(q, Some("low" | "medium" | "high")),
+                    "{p:?} does not pin a fixed level"
+                );
+            }
+        }
+        // The i18n keys are unique and non-empty.
+        let mut keys: Vec<_> = QUALITY_PRESETS.iter().map(|&p| quality_preset_name_key(p)).collect();
+        keys.sort_unstable();
+        keys.dedup();
+        assert_eq!(keys.len(), QUALITY_PRESETS.len());
     }
 
     #[test]
