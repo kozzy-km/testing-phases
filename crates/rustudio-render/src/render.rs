@@ -6669,6 +6669,9 @@ impl Renderer {
         if let Some(q) = frame.quality {
             rustudio_core::bench::add("count: quality level", f64::from(q.level()), 1);
             rustudio_core::bench::add(match q.detail() as u32 { 0 => "count: tier low", 1 => "count: tier medium", _ => "count: tier high" }, 1.0, 1);
+            rustudio_core::bench::set_governor_level(q.level() as u32);
+        } else {
+            rustudio_core::bench::set_governor_level(0);
         }
         if rustudio_core::profiler::active() {
             rustudio_core::profiler::counter("lights", rustudio_core::profiler::Cat::Render, frame.lights.len() as f64);

@@ -2598,6 +2598,7 @@ impl Game {
                 (self.adaptive_scale.factor() * 100.0).round() as f64,
                 1,
             );
+            rustudio_core::bench::set_res_scale_pct((self.adaptive_scale.factor() * 100.0).round() as u32);
         }
         let quality = self.quality_profile();
         // WireframeHandleAdornments (domains/world_misc.rs), rebuilt only when

@@ -3,7 +3,7 @@
 
 use std::cell::RefCell;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::OnceLock;
 use std::time::Instant;
 
@@ -448,6 +448,35 @@ pub fn measure<R>(f: impl FnOnce() -> R) -> (R, f64) {
         t0.elapsed().as_secs_f64() * 1000.0
     };
     (r, v)
+}
+
+/// Live governor gauges, published by the viewport every frame it runs the
+/// quality governors. Crash reports and the Dev Log read them with a single
+/// relaxed load; they are never on the frame's critical path.
+///
+/// `0` = not published (the governor is not driving this frame — e.g. a fixed
+/// quality preset, or the viewport never rendered), so reports can omit it
+/// instead of printing a stale value.
+pub static GOVERNOR_LEVEL: AtomicU32 = AtomicU32::new(0);
+/// Current adaptive-resolution scale, percent (1..=100); `0` = unknown.
+pub static RES_SCALE_PCT: AtomicU32 = AtomicU32::new(0);
+
+/// Publish the Automatic-quality governor level for this frame (0 = not
+/// governed). Relaxed is fine: a crash report is a best-effort snapshot.
+pub fn set_governor_level(level: u32) {
+    GOVERNOR_LEVEL.store(level.min(3), Ordering::Relaxed);
+}
+
+/// Publish the current resolution scale (percent).
+pub fn set_res_scale_pct(pct: u32) {
+    RES_SCALE_PCT.store(pct.min(100), Ordering::Relaxed);
+}
+
+/// Read the two gauges, `None` when nothing was published.
+pub fn governor_gauges() -> Option<(u32, u32)> {
+    let l = GOVERNOR_LEVEL.load(Ordering::Relaxed);
+    let r = RES_SCALE_PCT.load(Ordering::Relaxed);
+    if l == 0 && r == 0 { None } else { Some((l, r)) }
 }
 
 pub fn add(name: &'static str, ms: f64, calls: u64) {

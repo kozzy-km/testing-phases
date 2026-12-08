@@ -6756,6 +6756,9 @@ impl RustudioApp {
     fn finish_frame(&mut self, ctx: &egui::Context, frame_start: Instant, dt: f32) {
         let ctx = ctx.clone();
         let ed = &mut self.ed;
+        // Keep the crash-time graphics line fresh (governor readings move
+        // with the scene); internally rate-limited to one rebuild per second.
+        crate::crash::maybe_refresh_graphics();
         ed.harness_tick(&ctx);
         #[cfg(unix)]
         ed.control_tick(&ctx);

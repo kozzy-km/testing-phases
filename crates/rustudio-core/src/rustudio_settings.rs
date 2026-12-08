@@ -2149,6 +2149,52 @@ pub fn active_quality_preset() -> Option<QualityPreset> {
     })
 }
 
+/// One line describing the graphics state for reports and the signal header:
+/// the Graphics settings (preset + knobs) plus the governors' live readings
+/// (Automatic level, resolution scale) when they are driving. Read fresh at
+/// call time; the header refresh is rate-limited by the caller.
+pub fn graphics_report_line() -> String {
+    let mut line = graphics_snapshot();
+    if let Some((level, res)) = crate::bench::governor_gauges() {
+        if level > 0 {
+            line.push_str(&format!(" | governor level={level}"));
+        }
+        if res > 0 {
+            line.push_str(&format!(" res_scale={res}%"));
+        }
+    }
+    line
+}
+
+/// A compact one-line snapshot of every Graphics option, for crash reports
+/// and the Dev Log: which preset is active (or `Custom`), plus the eleven
+/// knobs verbatim. Never holds secrets; safe to persist.
+pub fn graphics_snapshot() -> String {
+    let preset = match active_quality_preset() {
+        Some(QualityPreset::Intelligent) => "Intelligent",
+        Some(QualityPreset::UltraLow) => "Ultra Low",
+        Some(QualityPreset::Low) => "Low",
+        Some(QualityPreset::Medium) => "Medium",
+        Some(QualityPreset::High) => "High",
+        None => "Custom",
+    };
+    format!(
+        "Preset: {} | quality={} resolution={} adaptive_res={} detail={} ssao={} shadows={} grass={} bloom={} view_distance={} aa={} texture_quality={}",
+        preset,
+        performance_value("quality"),
+        performance_value("resolution"),
+        performance_value("adaptive_res"),
+        performance_value("detail"),
+        performance_value("ssao"),
+        performance_value("shadows"),
+        performance_value("grass"),
+        performance_value("bloom"),
+        performance_value("view_distance"),
+        performance_value("aa"),
+        performance_value("texture_quality"),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
