@@ -1280,6 +1280,24 @@ pub fn set_render_resolution_scale(scale_id: &str) {
     set_choice("resolution", scale_id, "100");
 }
 
+/// Whether the expert (Advanced settings) room is unlocked. Off by default,
+/// like every responsibility-accepting switch: turning it on hides nothing, it
+/// just hands the raw knobs to the user — and the Graphics page goes read-only
+/// so presets and raw settings never fight (both surfaces write the same
+/// underlying Performance options). Persisted, so the lock survives restarts;
+/// flipping it off in the Advanced tab restores the Graphics page.
+pub fn advanced_settings_enabled() -> bool {
+    resolve_bool_opt(
+        env("RUSTUDIO_ADVANCED_SETTINGS").as_deref(),
+        saved("advanced_settings").as_ref(),
+        bool_default("advanced_settings"),
+    )
+}
+
+pub fn set_advanced_settings_enabled(on: bool) {
+    set_bool("advanced_settings", on);
+}
+
 /// Whether the 3D render target may be trimmed to hold the frame-rate target
 /// (`quality::AdaptiveScale`). On by default on Android, off on desktop; the
 /// *3D resolution* setting above stays the ceiling either way.
@@ -1785,7 +1803,8 @@ pub fn bool_default(key: &str) -> bool {
         | "perf_overlay"
         | "virtual_mouse"
         | "virtual_mouse_natural_scroll"
-        | "welcome_done" => false,
+        | "welcome_done"
+        | "advanced_settings" => false,
         "mobile_floating_windows" | "editor_joystick" => cfg!(target_os = "android"),
         _ => true,
     }
@@ -1938,8 +1957,10 @@ pub fn reset_all() {
     }
     // The factory RenderSettings.EditQualityLevel override (an explicit level
     // pinned before opening Settings) is part of the same story: it must not
-    // win over the preset afterwards.
+    // win over the preset afterwards. The expert room is a responsibility too,
+    // and "factory default" means locked.
     set_edit_quality_level(None);
+    set("advanced_settings", None);
     flush();
 }
 
