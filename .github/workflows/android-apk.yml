@@ -23,11 +23,14 @@ jobs:
   android-checks:
     name: Android Checks
     runs-on: ubuntu-latest
-    # The first step compiles the full `rustudio` crate in test mode; on a
-    # cold cache (any branch with source changes) that alone ran past 30m
-    # on the hosted runner and the job was killed mid-compile. 60m leaves
-    # headroom without weakening what is checked.
-    timeout-minutes: 60
+    # The first step compiles the full `rustudio` crate (~360k LOC) in test
+    # mode; on the hosted runner that alone ran past 30m and past 46m on a
+    # cold local cache and the job was killed mid-compile. 90m leaves room,
+    # and building the local crate at opt-level 0 (test profile only) roughly
+    # halves codegen time without changing what the tests assert.
+    timeout-minutes: 90
+    env:
+      CARGO_PROFILE_TEST_OPT_LEVEL: "0"
     steps:
       - uses: actions/checkout@v4
 
