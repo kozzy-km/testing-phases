@@ -1391,6 +1391,10 @@ impl Dialog {
             self.page_at = Instant::now();
         }
         self.was_live = live;
+        // Keep the full-screen page above every other Foreground surface for
+        // its whole life, exit fade included — a tap on it (or on whatever
+        // floats above it) must never drop it beneath the editor UI.
+        ctx.move_to_top(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("studio_settings_dialog")));
         let opacity = crate::window_fx::opacity(phase, phase_t);
         let anim = crate::motion::enabled();
         let open_elapsed = self.opened_at.elapsed().as_secs_f32();

@@ -74,7 +74,11 @@ pub fn place(ctx: &Context, pos: egui::Pos2, size: egui::Vec2, margin: f32) -> e
 /// stayed small afterwards. Everything else about the modal is untouched.
 pub fn modal(ctx: &Context, id: egui::Id) -> egui::Modal {
     let mut m = egui::Modal::new(id);
-    m.area = egui::Modal::default_area(id).constrain_to(window_rect(ctx));
+    // Foreground is where regular windows live; `wants_to_be_on_top` lets any
+    // tapped window bury a modal created earlier (egui sorts Foreground by
+    // interaction order). Tooltips paint above every normal window, so the
+    // modal is guaranteed visible and clickable.
+    m.area = egui::Modal::default_area(id).order(egui::Order::Tooltip).constrain_to(window_rect(ctx));
     m
 }
 

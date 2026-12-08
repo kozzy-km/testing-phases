@@ -6840,7 +6840,17 @@ impl Renderer {
         let focal = size[1] as f32 * 0.5 / tan_half_fov.max(1e-3);
         let lod_px = frame.quality.map_or(rustudio_core::mech::LOD_MIN_PX, |p| p.lod_radius_pixels(size[1]));
         let lod_k = lod_px / focal;
-        let draw_distance = frame.quality.map_or(f32::INFINITY, |p| p.distance());
+        // An explicit Performance > View distance pin always wins over the
+        // quality profile's table (the profile only fills the "Auto" gap) —
+        // that is what the option promises. "Unlimited" disables culling.
+        let draw_distance = match rustudio_core::rustudio_settings::view_distance_choice() {
+            "500" => 500.0,
+            "1000" => 1000.0,
+            "2000" => 2000.0,
+            "4000" => 4000.0,
+            "unlimited" => f32::INFINITY,
+            _ => frame.quality.map_or(f32::INFINITY, |p| p.distance()),
+        };
 
         let mut scratch = std::mem::take(&mut self.scratch);
         scratch.clear_for_frame();
