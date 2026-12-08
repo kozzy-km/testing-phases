@@ -8719,7 +8719,7 @@ mod draw_top {
             return;
         }
         {
-            let mut a = ACC.get_or_init(|| (0, HashMap::new())).lock().unwrap_or_else(|e| e.into_inner());
+            let mut a = ACC.get_or_init(|| std::sync::Mutex::new((0, HashMap::new()))).lock().unwrap_or_else(|e| e.into_inner());
             let e = a.1.entry((pass, slot)).or_default();
             e.0 += tris * instances;
             e.1 += instances;
@@ -8729,7 +8729,7 @@ mod draw_top {
     pub fn end_frame() {
         let Some(n) = every() else { return };
         {
-            let mut a = ACC.get_or_init(|| (0, HashMap::new())).lock().unwrap_or_else(|e| e.into_inner());
+            let mut a = ACC.get_or_init(|| std::sync::Mutex::new((0, HashMap::new()))).lock().unwrap_or_else(|e| e.into_inner());
             a.0 += 1;
             if a.0 < n {
                 return;
