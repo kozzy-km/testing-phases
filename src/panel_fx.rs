@@ -191,7 +191,7 @@ pub fn tick(
         });
         state_lock().ghosts.push(Ghost { shapes, place, at });
     }
-    let animating = {
+    let animating = 'animating: {
         let mut s = state_lock();
         // A panel that left the dock without ever being drawn has nothing to fade.
         s.places.retain(|key, _| live.contains(key));
@@ -199,7 +199,7 @@ pub fn tick(
         s.seen = std::mem::take(&mut s.now);
         s.ghosts.retain(|g| g.at.elapsed().as_secs_f32() < OUT);
         if s.ghosts.is_empty() {
-            return false;
+            break 'animating false;
         }
         let pal = crate::studio_ui::theme::current();
         let _g = rustudio_core::bench::scope("panel_fx_ghosts");

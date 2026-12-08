@@ -77,17 +77,17 @@ pub fn report_height(ctx: &Context, key: impl egui::AsId, natural: f32) {
     let anim = crate::motion::enabled();
     let dt = ctx.input(|i| i.stable_dt).clamp(0.0, 0.05);
     let now = Instant::now();
-    let settling = {
+    let settling = 'settling: {
         let mut map = sizes_lock();
         let entry = map.entry(id).or_insert(Size { shown: natural, at: now });
         entry.at = now;
         if !anim {
             entry.shown = natural;
-            return false;
+            break 'settling false;
         }
         if (entry.shown - natural).abs() <= EPS {
             entry.shown = natural;
-            return false;
+            break 'settling false;
         }
         entry.shown = crate::motion::chase(entry.shown, natural, dt, TAU);
         true

@@ -158,7 +158,7 @@ pub fn tick(ctx: &Context) {
     drop(_capture);
 
     let ghost_layer = LayerId::new(GHOST_LAYER, egui::Id::new("rforge_exit_fx"));
-    let animating = {
+    let animating = 'animating: {
         let mut state = state_lock();
         let state = &mut *state;
         // A layer that had shapes last frame and has none now has closed.
@@ -172,7 +172,7 @@ pub fn tick(ctx: &Context) {
 
         state.ghosts.retain(|g| g.at.elapsed().as_secs_f32() < EXIT);
         if state.ghosts.is_empty() {
-            return false;
+            break 'animating false;
         }
         let _fade = rustudio_core::bench::scope("ui_exit_fx_fade");
         ctx.graphics_mut(|g| {
