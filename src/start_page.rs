@@ -3066,12 +3066,15 @@ fn icon_thumb(p: &egui::Painter, r: Rect, icon: Option<(egui::TextureId, Vec2)>,
     crate::motion::radial_glow(p, Pos2::new(r.center().x, r.min.y + r.height() * 0.38), r.width() * 0.78, Color32::WHITE, 0.05);
     match icon {
         Some((t, size)) => {
-            if fade < 0.999 {
-                // The art lands: fade it up from the skeleton rather than
-                // popping the card over in one frame.
-                p.multiply_opacity(fade.clamp(0.0, 1.0));
-            }
-            p.add(egui::epaint::RectShape::filled(r, CornerRadius::same(16), Color32::WHITE).with_texture(t, cover_uv_src(r, size)));
+            // The art lands: fade it up from the skeleton rather than
+            // popping the card over in one frame (the shape tint carries
+            // the fade: this painter is shared, not mutable).
+            let tint = if fade < 0.999 {
+                egui::Color32::from_white_alpha((fade.clamp(0.0, 1.0) * 255.0) as u8)
+            } else {
+                Color32::WHITE
+            };
+            p.add(egui::epaint::RectShape::filled(r, CornerRadius::same(16), tint).with_texture(t, cover_uv_src(r, size)));
         }
         None => skeleton_shimmer(p, r, time),
     }
