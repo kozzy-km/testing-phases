@@ -1386,7 +1386,7 @@ impl Editor {
             // The breadcrumb in its own soft pill so it reads as a location, not a word.
             egui::Frame::new()
                 .fill(pal.pill_bg)
-                .corner_radius(egui::CornerRadius::same(999))
+                .corner_radius(egui::CornerRadius::same(255))
                 .inner_margin(egui::Margin::symmetric(10, 3))
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
@@ -1404,7 +1404,7 @@ impl Editor {
                     // One quiet chip; the ⚠ stays but dimmed, text is the message.
                     egui::Frame::new()
                         .fill(Color32::from_rgba_unmultiplied(pal.danger.r(), pal.danger.g(), pal.danger.b(), 26))
-                        .corner_radius(egui::CornerRadius::same(999))
+                        .corner_radius(egui::CornerRadius::same(255))
                         .inner_margin(egui::Margin::symmetric(10, 3))
                         .show(ui, |ui| {
                             ui.label(RichText::new(format!("⚠ {msg}")).small().color(pal.danger));
@@ -1428,12 +1428,12 @@ impl Editor {
                 let max_btn = if is_maximized {
                     egui::Button::new(RichText::new("⤡  Done").size(12.5).strong().color(pal.text_on_accent))
                         .fill(pal.accent)
-                        .corner_radius(egui::CornerRadius::same(999))
+                        .corner_radius(egui::CornerRadius::same(255))
                         .min_size(egui::vec2(70.0, btn_h))
                 } else {
                     egui::Button::new(RichText::new("⛶  Full").size(12.5).color(pal.text))
                         .fill(pal.pill_bg)
-                        .corner_radius(egui::CornerRadius::same(999))
+                        .corner_radius(egui::CornerRadius::same(255))
                         .min_size(egui::vec2(70.0, btn_h))
                 };
                 if ui
@@ -1447,12 +1447,12 @@ impl Editor {
                 let orient_btn = if is_portrait {
                     egui::Button::new(RichText::new("↻  Portrait").size(12.5).strong().color(pal.text_on_accent))
                         .fill(pal.accent)
-                        .corner_radius(egui::CornerRadius::same(999))
+                        .corner_radius(egui::CornerRadius::same(255))
                         .min_size(egui::vec2(84.0, btn_h))
                 } else {
                     egui::Button::new(RichText::new("↻  Land").size(12.5).color(pal.text))
                         .fill(pal.pill_bg)
-                        .corner_radius(egui::CornerRadius::same(999))
+                        .corner_radius(egui::CornerRadius::same(255))
                         .min_size(egui::vec2(74.0, btn_h))
                 };
                 if ui
@@ -1466,12 +1466,12 @@ impl Editor {
                 let find_btn = if buf.find.open {
                     egui::Button::new(RichText::new("Find").size(12.5).strong().color(pal.text_on_accent))
                         .fill(pal.accent)
-                        .corner_radius(egui::CornerRadius::same(999))
+                        .corner_radius(egui::CornerRadius::same(255))
                         .min_size(egui::vec2(58.0, btn_h))
                 } else {
                     egui::Button::new(RichText::new("Find").size(12.5).color(pal.text))
                         .fill(pal.pill_bg)
-                        .corner_radius(egui::CornerRadius::same(999))
+                        .corner_radius(egui::CornerRadius::same(255))
                         .min_size(egui::vec2(58.0, btn_h))
                 };
                 if ui
@@ -1619,14 +1619,14 @@ impl Editor {
             egui::Frame::new()
                 .fill(pal.bar)
                 .stroke(Stroke::new(1.0, pal.border))
-                .corner_radius(egui::CornerRadius::same(12.0))
+                .corner_radius(egui::CornerRadius::same(12))
                 .inner_margin(egui::Margin::symmetric(10, 6))
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 8.0;
                         let arrow = if buf.find.show_replace { "▾" } else { "▸" };
                         if ui
-                            .add(egui::Button::new(arrow).corner_radius(egui::CornerRadius::same(8.0)).min_size(egui::vec2(28.0, 28.0)))
+                            .add(egui::Button::new(arrow).corner_radius(egui::CornerRadius::same(8)).min_size(egui::vec2(28.0, 28.0)))
                             .on_hover_text("Toggle Replace (Ctrl+H)")
                             .clicked()
                         {
@@ -1694,20 +1694,20 @@ impl Editor {
                         }
 
                         if ui
-                            .add_enabled(!matches.is_empty(), egui::Button::new("◀").corner_radius(egui::CornerRadius::same(8.0)).min_size(egui::vec2(30.0, 28.0)))
+                            .add_enabled(!matches.is_empty(), egui::Button::new("◀").corner_radius(egui::CornerRadius::same(8)).min_size(egui::vec2(30.0, 28.0)))
                             .on_hover_text("Previous Match (Shift+Enter)")
                             .clicked()
                         {
                             jump_delta = Some(-1);
                         }
                         if ui
-                            .add_enabled(!matches.is_empty(), egui::Button::new("▶").corner_radius(egui::CornerRadius::same(8.0)).min_size(egui::vec2(30.0, 28.0)))
+                            .add_enabled(!matches.is_empty(), egui::Button::new("▶").corner_radius(egui::CornerRadius::same(8)).min_size(egui::vec2(30.0, 28.0)))
                             .on_hover_text("Next Match (Enter)")
                             .clicked()
                         {
                             jump_delta = Some(1);
                         }
-                        if ui.add(egui::Button::new("✕").corner_radius(egui::CornerRadius::same(8.0)).min_size(egui::vec2(28.0, 28.0))).on_hover_text("Close (Esc)").clicked() {
+                        if ui.add(egui::Button::new("✕").corner_radius(egui::CornerRadius::same(8)).min_size(egui::vec2(28.0, 28.0))).on_hover_text("Close (Esc)").clicked() {
                             close_find = true;
                         }
                     });
@@ -1847,7 +1847,7 @@ impl Editor {
             egui::Frame::new()
                 .fill(pal.bar)
                 .stroke(Stroke::new(1.0, pal.border))
-                .corner_radius(egui::CornerRadius::same(12.0))
+                .corner_radius(egui::CornerRadius::same(12))
                 .inner_margin(egui::Margin::symmetric(10, 6))
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
@@ -2746,7 +2746,7 @@ impl Editor {
                     egui::Frame::popup(ui.style())
                         .fill(pal.popup_bg)
                         .stroke(Stroke::new(1.0, pal.border))
-                        .corner_radius(egui::CornerRadius::same(14.0))
+                        .corner_radius(egui::CornerRadius::same(14))
                         .inner_margin(egui::Margin::same(6))
                         .show(ui, |ui| {
                             ui.set_min_width(popup_w);
@@ -2778,7 +2778,7 @@ impl Editor {
                                         );
                                         ui.painter().rect_filled(
                                             badge_rect,
-                                            egui::CornerRadius::same(6.0),
+                                            egui::CornerRadius::same(6),
                                             Color32::from_rgba_unmultiplied(
                                                 badge_color.r(),
                                                 badge_color.g(),

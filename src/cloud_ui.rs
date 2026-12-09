@@ -2495,7 +2495,7 @@ impl Editor {
             // A quiet hint that never steals focus from the code below.
             egui::Frame::new()
                 .fill(pal.pill_bg)
-                .corner_radius(egui::CornerRadius::same(999))
+                .corner_radius(egui::CornerRadius::same(255))
                 .inner_margin(egui::Margin::symmetric(10, 3))
                 .show(ui, |ui| {
                     ui.label(egui::RichText::new("✒ Live script edits are kept as private drafts until you commit them").small().color(pal.text_muted));
@@ -2519,13 +2519,13 @@ impl Editor {
             };
             egui::Frame::new()
                 .fill(egui::Color32::from_rgba_unmultiplied(chip_color.r(), chip_color.g(), chip_color.b(), 26))
-                .corner_radius(egui::CornerRadius::same(999))
+                .corner_radius(egui::CornerRadius::same(255))
                 .inner_margin(egui::Margin::symmetric(10, 3))
                 .show(ui, |ui| {
                     ui.label(egui::RichText::new(chip_text).small().strong().color(chip_color));
                 });
-            if !draft.submitted && ui.add_enabled(!committing, egui::Button::new(egui::RichText::new(if conflict {"Replace server with my draft"} else {"Commit draft"}).small().strong().color(pal.text_on_accent)).fill(pal.accent).corner_radius(egui::CornerRadius::same(999)).min_size(egui::vec2(0.0, 26.0))).clicked() {action=1;}
-            if ui.add_enabled(!committing, egui::Button::new(egui::RichText::new("Use server version").small().color(pal.text)).fill(pal.pill_bg).corner_radius(egui::CornerRadius::same(999)).min_size(egui::vec2(0.0, 26.0))).clicked() {action=2;}
+            if !draft.submitted && ui.add_enabled(!committing, egui::Button::new(egui::RichText::new(if conflict {"Replace server with my draft"} else {"Commit draft"}).small().strong().color(pal.text_on_accent)).fill(pal.accent).corner_radius(egui::CornerRadius::same(255)).min_size(egui::vec2(0.0, 26.0))).clicked() {action=1;}
+            if ui.add_enabled(!committing, egui::Button::new(egui::RichText::new("Use server version").small().color(pal.text)).fill(pal.pill_bg).corner_radius(egui::CornerRadius::same(255)).min_size(egui::vec2(0.0, 26.0))).clicked() {action=2;}
         });
         if conflict {egui::CollapsingHeader::new(egui::RichText::new("Compare server and draft").small().strong()).show(ui,|ui| {
             ui.columns(2,|cols| {
