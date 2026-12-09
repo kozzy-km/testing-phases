@@ -692,26 +692,6 @@ impl Editor {
         if self.ui.tab != RibbonTab::Plugins {
             self.plugins_tab_hidden();
         }
-        // A tab switch dissolves the new button set in over ~0.2 s instead of
-        // popping it in flat on one frame.
-        let tab_tag = Id::new("ribbon_tab_swap_prev");
-        let swap_at = Id::new("ribbon_tab_swap_at");
-        let prev_tab = ctx.data(|d| d.get_temp::<u8>(tab_tag));
-        let now_tab = self.ui.tab as u8;
-        if prev_tab != Some(now_tab) {
-            ctx.data_mut(|d| {
-                d.insert_temp(tab_tag, now_tab);
-                d.insert_temp(swap_at, std::time::Instant::now());
-            });
-        }
-        let swap_t = ctx.data(|d| d.get_temp::<std::time::Instant>(swap_at));
-        let swap = match swap_t {
-            Some(at) => crate::motion::ease_out((at.elapsed().as_secs_f32() / 0.20).clamp(0.0, 1.0)),
-            None => 1.0,
-        };
-        if swap < 1.0 {
-            ctx.request_repaint();
-        }
         let a = &mut act;
         let ribbon_row = egui::ScrollArea::horizontal()
             .id_salt(("studio_ribbon_scroll", self.ui.tab as u8))
@@ -886,15 +866,37 @@ impl Editor {
             0.0
         };
         let natural_h = ribbon_row.inner + bar_h;
-        if swap < 1.0 {
-            // Dissolve-in: the ribbon's own chrome-coloured veil, lifting
-            // off as the new tab settles.
-            ui.painter().rect_filled(
-                ribbon_row.inner_rect,
-                0.0,
-                crate::motion::fade(theme::current().chrome, 1.0 - swap),
-            );
-            crate::motion::mark_ui_anim(ui.ctx());
+        // A tab switch dissolves the new button set in over ~0.2 s instead of
+        // popping it in flat on one frame. Computed here (after the row drew)
+        // so the very frame the click lands on is already veiled — no flash
+        // of the incoming tab before the dissolve starts.
+        {
+            let tab_tag = Id::new("ribbon_tab_swap_prev");
+            let swap_at = Id::new("ribbon_tab_swap_at");
+            let now_tab = self.ui.tab as u8;
+            let prev_tab = ctx.data(|d| d.get_temp::<u8>(tab_tag));
+            if prev_tab != Some(now_tab) {
+                ctx.data_mut(|d| {
+                    d.insert_temp(tab_tag, now_tab);
+                    d.insert_temp(swap_at, std::time::Instant::now());
+                });
+            }
+            let swap_t = ctx.data(|d| d.get_temp::<std::time::Instant>(swap_at));
+            let swap = match swap_t {
+                Some(at) => crate::motion::ease_out((at.elapsed().as_secs_f32() / 0.20).clamp(0.0, 1.0)),
+                None => 1.0,
+            };
+            if swap < 1.0 {
+                // Dissolve-in: the ribbon's own chrome-coloured veil, lifting
+                // off as the new tab settles.
+                ui.painter().rect_filled(
+                    ribbon_row.inner_rect,
+                    0.0,
+                    crate::motion::fade(theme::current().chrome, 1.0 - swap),
+                );
+                crate::motion::mark_ui_anim(ui.ctx());
+                ctx.request_repaint();
+            }
         }
         self.ribbon_color_popup(&ctx);
         if let Some(a) = act {
