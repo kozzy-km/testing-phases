@@ -2278,9 +2278,9 @@ impl Editor {
                 self.start_play(mode);
             }
         }
-        // The window title, as Studio's: the place's name.
+        // The window title: just the place's name.
         let dirty = if self.game.doc.dirty() { " •" } else { "" };
-        let title = format!("{}{dirty} - RForge", if self.game.doc.title.is_empty() { "Untitled" } else { &self.game.doc.title });
+        let title = format!("{}{dirty}", if self.game.doc.title.is_empty() { "Untitled" } else { &self.game.doc.title });
         if title != self.cloud.window_title {
             ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
             self.cloud.window_title = title;

@@ -87,6 +87,7 @@ pub mod hypr;
 pub mod studio_settings;
 pub mod fidelity;
 pub mod engine_tables;
+pub mod plush;
 pub mod icons;
 pub mod live_drafts;
 pub mod live_sync;

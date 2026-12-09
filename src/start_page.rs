@@ -1041,7 +1041,7 @@ impl Editor {
                     Vec2::splat(side),
                 );
                 p.rect_filled(tile, CornerRadius::same(12), crate::motion::mix(pal.accent, pal.accent_hover, 0.35 * hov));
-                rustudio_engine::ti::paint(
+                crate::plush::paint(
                     &p,
                     tile.shrink(side * 0.27),
                     if latest.is_some() { "clock" } else { "sparkles" },
@@ -1115,7 +1115,7 @@ impl Editor {
                     CornerRadius::same((xside * 0.5) as u8),
                     crate::motion::mix(pal.pill_bg, pal.pill_hover, xhov),
                 );
-                rustudio_engine::ti::paint(
+                crate::plush::paint(
                     &p,
                     Rect::from_center_size(x_center, Vec2::splat(13.0)),
                     "x",
@@ -1213,7 +1213,7 @@ impl Editor {
             crate::motion::mix(pal.accent_hero, Color32::WHITE, 0.10 * new_hov),
         );
         let ic = Rect::from_center_size(Pos2::new(new_r.min.x + 13.0 * scale + 6.0, new_r.center().y), Vec2::splat(16.0 * scale));
-        rustudio_engine::ti::paint(&p, ic, "plus", pal.text_on_accent);
+        crate::plush::paint(&p, ic, "plus", pal.text_on_accent);
         p.text(
             Pos2::new(ic.max.x + 7.0 * scale, new_r.center().y),
             egui::Align2::LEFT_CENTER,
@@ -1243,7 +1243,7 @@ impl Editor {
             if hov > 0.01 {
                 p.rect_filled(r, CornerRadius::same(9), crate::motion::fade(pal.pill_bg, 0.4 + 0.6 * hov));
             }
-            rustudio_engine::ti::paint(&p, r.shrink(side * 0.28), icon, crate::motion::mix(pal.text_muted, pal.text, hov));
+            crate::plush::paint(&p, r.shrink(side * 0.28), icon, crate::motion::mix(pal.text_muted, pal.text, hov));
             if resp.hovered() {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
             }
@@ -1303,7 +1303,7 @@ impl Editor {
             _ => {
                 p.circle_filled(head.center(), avatar * 0.5, pal.pill_bg);
                 p.circle_stroke(head.center(), avatar * 0.5, Stroke::new(1.0, crate::motion::mix(pal.border, pal.accent, 0.35 + 0.4 * phov)));
-                rustudio_engine::ti::paint(&p, head.shrink(avatar * 0.26), "user", if checking { pal.warning } else { pal.text_muted });
+                crate::plush::paint(&p, head.shrink(avatar * 0.26), "user", if checking { pal.warning } else { pal.text_muted });
             }
         }
         if !compact {
@@ -1415,7 +1415,7 @@ impl Editor {
                 crate::group_icons::paint(ui, Rect::from_center_size(r.center(), Vec2::splat(20.0 * scale)), gid);
             } else if let Some(icon) = icon_name {
                 let ir = Rect::from_center_size(r.center(), Vec2::splat(19.0 * scale));
-                rustudio_engine::ti::paint(&p, ir, icon, icon_color);
+                crate::plush::paint(&p, ir, icon, icon_color);
             }
             if resp.hovered() {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -1614,7 +1614,7 @@ impl Editor {
         if e.team_create {
             let b = Rect::from_min_size(hero.min + Vec2::new(12.0, 10.0), Vec2::new(96.0, 19.0));
             p.rect_filled(b, CornerRadius::same(9), Color32::from_black_alpha(150));
-            rustudio_engine::ti::paint(&p, Rect::from_center_size(b.min + Vec2::new(11.0, 9.5), Vec2::splat(12.0)), "users", Color32::WHITE);
+            crate::plush::paint(&p, Rect::from_center_size(b.min + Vec2::new(11.0, 9.5), Vec2::splat(12.0)), "users", Color32::WHITE);
             p.text(b.min + Vec2::new(22.0, 9.5), egui::Align2::LEFT_CENTER, "Team Create", crate::display::semibold(10.0), Color32::WHITE);
         }
         // ---- Facts strip ------------------------------------------------
@@ -1635,7 +1635,7 @@ impl Editor {
         let chip_r = Rect::from_min_size(Pos2::new(rect.min.x + 16.0, chip_y), Vec2::new(chip_w.min(rect.width() - 32.0), 20.0));
         p.rect_filled(chip_r, CornerRadius::same(10), pal.pill_bg);
         p.rect_stroke(chip_r, CornerRadius::same(10), Stroke::new(1.0, pal.border), egui::StrokeKind::Inside);
-        rustudio_engine::ti::paint(&p, Rect::from_center_size(Pos2::new(chip_r.min.x + 10.0, chip_r.center().y), Vec2::splat(12.0)), "copy", pal.text_dim);
+        crate::plush::paint(&p, Rect::from_center_size(Pos2::new(chip_r.min.x + 10.0, chip_r.center().y), Vec2::splat(12.0)), "copy", pal.text_dim);
         p.text(Pos2::new(chip_r.min.x + 19.0, chip_r.center().y), egui::Align2::LEFT_CENTER, chip_text, chip_font, pal.text_dim);
         let chip_resp = ui.interact(chip_r, egui::Id::new("place_expansion_copy"), Sense::click());
         if interactive && chip_resp.clicked() {
@@ -1663,7 +1663,7 @@ impl Editor {
         let jug_r2 = crate::motion::scale(jug_r, crate::motion::press_scale(jug_press));
         if e.place_id.is_some() {
             ui.painter().rect_filled(jug_r2, CornerRadius::same(12), crate::motion::mix(pal.accent_hero, Color32::WHITE, 0.10 * jug_hov));
-            rustudio_engine::ti::paint(ui.painter(), Rect::from_center_size(Pos2::new(jug_r2.min.x + 21.0, jug_r2.center().y), Vec2::splat(16.0)), "player-play", pal.text_on_accent);
+            crate::plush::paint(ui.painter(), Rect::from_center_size(Pos2::new(jug_r2.min.x + 21.0, jug_r2.center().y), Vec2::splat(16.0)), "player-play", pal.text_on_accent);
             ui.painter().text(jug_r2.center() + Vec2::new(6.0, 0.0), egui::Align2::CENTER_CENTER, "Jugar", crate::display::semibold(13.5), pal.text_on_accent);
             if interactive && jug_resp.clicked() {
                 if let Some(pid) = e.place_id {
@@ -1690,7 +1690,7 @@ impl Editor {
         ui.painter().rect_filled(ed_r2, CornerRadius::same(12), crate::motion::mix(pal.pill_bg, pal.pill_hover, ed_hov));
         ui.painter().rect_stroke(ed_r2, CornerRadius::same(12), Stroke::new(1.0, crate::motion::mix(pal.border, pal.border_strong, ed_hov)), egui::StrokeKind::Inside);
         let ed_fg = if ed_ok { pal.text } else { pal.text_dim };
-        rustudio_engine::ti::paint(ui.painter(), Rect::from_center_size(Pos2::new(ed_r2.min.x + 19.0, ed_r2.center().y), Vec2::splat(15.0)), "edit", ed_fg);
+        crate::plush::paint(ui.painter(), Rect::from_center_size(Pos2::new(ed_r2.min.x + 19.0, ed_r2.center().y), Vec2::splat(15.0)), "edit", ed_fg);
         ui.painter().text(ed_r2.center() + Vec2::new(6.0, 0.0), egui::Align2::CENTER_CENTER, "Editar", crate::display::semibold(13.5), ed_fg);
         if interactive && ed_ok && ed_resp.clicked() {
             if let Some(pid) = e.place_id {
@@ -1705,7 +1705,7 @@ impl Editor {
         let chev_r = Rect::from_center_size(Pos2::new(rect.center().x, rect.max.y - 6.5), Vec2::new(54.0, 11.0));
         let chev_id = egui::Id::new("place_expansion_close");
         let chev_resp = ui.interact(chev_r, chev_id, Sense::click());
-        rustudio_engine::ti::paint(ui.painter(), Rect::from_center_size(chev_r.center(), Vec2::splat(12.0)), "chevron-up", if chev_resp.hovered() { pal.text } else { pal.text_muted });
+        crate::plush::paint(ui.painter(), Rect::from_center_size(chev_r.center(), Vec2::splat(12.0)), "chevron-up", if chev_resp.hovered() { pal.text } else { pal.text_muted });
         if interactive && chev_resp.clicked() {
             e.closing_at = Some(now);
         }
@@ -1740,7 +1740,7 @@ impl Editor {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
         }
         let caret = if open { "caret-down-filled" } else { "caret-right-filled" };
-        rustudio_engine::ti::paint(
+        crate::plush::paint(
             p,
             Rect::from_center_size(Pos2::new(r.min.x + 12.0, r.center().y), Vec2::splat(12.0)),
             caret,
@@ -2292,7 +2292,7 @@ impl Editor {
             let badge = Rect::from_min_size(r.min + Vec2::new(10.0, 7.0), Vec2::new(32.0, 32.0));
             ui.painter().rect_filled(badge, CornerRadius::same(9), theme::current().pill_bg);
             let glyph = if p.is_dir() { "folder" } else { "file-code" };
-            rustudio_engine::ti::paint(ui.painter(), badge.shrink(8.0), glyph, theme::current().text_muted);
+            crate::plush::paint(ui.painter(), badge.shrink(8.0), glyph, theme::current().text_muted);
             let max_text_w = (r.max.x - (badge.max.x + 12.0) - 12.0).max(40.0);
             let name_font = crate::display::semibold(13.5);
             let name_elided = elide(ui.painter(), &name, &name_font, max_text_w);
@@ -2601,7 +2601,7 @@ fn command_bar(
         Color32::from_white_alpha(if pal.is_light { 64 } else { 20 }),
     );
     // Leading glyph, bare in the accent — no disc, no circle.
-    rustudio_engine::ti::paint(&p, Rect::from_center_size(Pos2::new(r.min.x + 21.0, r.center().y), Vec2::splat(18.0)), if parse.is_some() { "world" } else { "search" }, pal.accent);
+    crate::plush::paint(&p, Rect::from_center_size(Pos2::new(r.min.x + 21.0, r.center().y), Vec2::splat(18.0)), if parse.is_some() { "world" } else { "search" }, pal.accent);
     // Reserve the trailing slot.
     let right_pad = if busy {
         46.0
@@ -2662,7 +2662,7 @@ fn command_bar(
         let hov = crate::motion::hover(ui.ctx(), rresp.id.with("hov"), rresp.hovered());
         let p = ui.painter();
         p.rect_filled(rr, CornerRadius::same(8), crate::motion::mix(pal.pill_bg, pal.pill_hover, hov));
-        rustudio_engine::ti::paint(p, rr.shrink(6.0), "refresh", crate::motion::mix(pal.text_muted, pal.text, hov));
+        crate::plush::paint(p, rr.shrink(6.0), "refresh", crate::motion::mix(pal.text_muted, pal.text, hov));
         if rresp.hovered() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
         }
@@ -2695,7 +2695,7 @@ fn command_bar(
         if !value.is_empty() {
             let cr = Rect::from_center_size(Pos2::new(x - 9.0, r.center().y), Vec2::splat(18.0));
             let cresp = ui.interact(cr, edit_id.with("clear"), Sense::click());
-            rustudio_engine::ti::paint(
+            crate::plush::paint(
                 ui.painter(),
                 cr.shrink(3.0),
                 "x",
@@ -2896,7 +2896,7 @@ fn paint_card(ui: &egui::Ui, r: Rect, hov: bool, title: &str, sub: &str, tag: Op
     // The "open" affordance: a small chevron riding the bottom-right, only
     // while hovered — the card is a doorway, not just a button.
     if t > 0.02 {
-        rustudio_engine::ti::paint(
+        crate::plush::paint(
             &p,
             Rect::from_center_size(Pos2::new(cr.max.x - 18.0, cr.max.y - 16.0 * m.scale), Vec2::splat(13.0 * m.scale)),
             "chevron-down",

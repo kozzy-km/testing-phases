@@ -898,7 +898,7 @@ fn icon_button(ui: &mut egui::Ui, r: Rect, id: &str, icon: &str, tint: Color32) 
         egui::Stroke::new(1.0, crate::motion::mix(LINE, ACCENT, hover * 0.65)),
         egui::StrokeKind::Inside,
     );
-    rustudio_engine::ti::paint(
+    crate::plush::paint(
         &p,
         Rect::from_center_size(rr.center(), Vec2::splat(20.0)),
         icon,
@@ -940,7 +940,7 @@ fn rail_button(
     let ink = if selected { ON_ACCENT } else { crate::motion::mix(MUTED, TEXT, hover) };
     if labeled {
         let icon_r = Rect::from_center_size(Pos2::new(r.min.x + 27.0, r.center().y), Vec2::splat(22.0));
-        rustudio_engine::ti::paint(&p, icon_r, icon, ink);
+        crate::plush::paint(&p, icon_r, icon, ink);
         p.text(
             Pos2::new(r.min.x + 47.0, r.center().y),
             egui::Align2::LEFT_CENTER,
@@ -955,7 +955,7 @@ fn rail_button(
         }
     } else {
         let icon_r = Rect::from_center_size(Pos2::new(r.center().x, r.center().y - 8.0), Vec2::splat(23.0));
-        rustudio_engine::ti::paint(&p, icon_r, icon, ink);
+        crate::plush::paint(&p, icon_r, icon, ink);
         p.text(
             Pos2::new(r.center().x, r.max.y - 15.0),
             egui::Align2::CENTER_CENTER,
@@ -1004,7 +1004,7 @@ fn toggle_row(ui: &mut egui::Ui, key: &str, icon: &str, title: &str, caption: &s
     p.rect_stroke(r, egui::CornerRadius::same(16), egui::Stroke::new(1.0, LINE), egui::StrokeKind::Inside);
     let disc = Rect::from_center_size(Pos2::new(r.min.x + 32.0, r.center().y), Vec2::splat(40.0));
     p.circle_filled(disc.center(), 20.0, if on { crate::motion::mix(ACCENT_DEEP, ACCENT, 0.35 + 0.4 * hover) } else { CARD_HI });
-    rustudio_engine::ti::paint(&p, disc.shrink(9.0), icon, if on { ON_ACCENT } else { ACCENT });
+    crate::plush::paint(&p, disc.shrink(9.0), icon, if on { ON_ACCENT } else { ACCENT });
     let text_x = disc.max.x + 12.0;
     p.text(
         Pos2::new(text_x, r.min.y + 21.0),
@@ -1147,7 +1147,7 @@ fn preset_card(ui: &mut egui::Ui, def: &PresetCard, selected: bool, w: f32) -> b
     );
     let disc = Rect::from_center_size(Pos2::new(r.min.x + 40.0, r.center().y), Vec2::splat(54.0));
     p.circle_filled(disc.center(), 27.0, if selected { ACCENT } else { CARD_HI });
-    rustudio_engine::ti::paint(&p, disc.shrink(13.0), def.icon, if selected { ON_ACCENT } else { ACCENT });
+    crate::plush::paint(&p, disc.shrink(13.0), def.icon, if selected { ON_ACCENT } else { ACCENT });
     let tx = disc.max.x + 13.0;
     let name = t(def.name_key).into_owned();
     let name_font = crate::display::semibold(16.0);
@@ -1179,7 +1179,7 @@ fn preset_card(ui: &mut egui::Ui, def: &PresetCard, selected: bool, w: f32) -> b
     if selected {
         let chk_t = if anim { crate::motion::spring_value(ui.ctx(), id.with("chk"), true, 0.45) } else { 1.0 };
         p.circle_filled(radio.center(), 13.0, ACCENT);
-        rustudio_engine::ti::paint(&p, Rect::from_center_size(radio.center(), Vec2::splat(15.0 * chk_t.clamp(0.15, 1.3))), "check", ON_ACCENT);
+        crate::plush::paint(&p, Rect::from_center_size(radio.center(), Vec2::splat(15.0 * chk_t.clamp(0.15, 1.3))), "check", ON_ACCENT);
     } else {
         p.circle_stroke(radio.center(), 10.5, egui::Stroke::new(1.5, FAINT));
     }
@@ -1228,7 +1228,7 @@ fn theme_mini_card(
         p.rect_stroke(r, egui::CornerRadius::same(16), egui::Stroke::new(2.0, ACCENT), egui::StrokeKind::Inside);
         let cr = Rect::from_center_size(Pos2::new(r.max.x - 7.0, r.min.y + 7.0), Vec2::splat(20.0));
         p.circle_filled(cr.center(), 10.0, ACCENT);
-        rustudio_engine::ti::paint(&p, cr.shrink(4.5), "check", ON_ACCENT);
+        crate::plush::paint(&p, cr.shrink(4.5), "check", ON_ACCENT);
     } else {
         p.rect_stroke(r, egui::CornerRadius::same(16), egui::Stroke::new(1.0, LINE), egui::StrokeKind::Inside);
     }
@@ -1588,7 +1588,7 @@ impl Dialog {
                 p.rect_filled(r.translate(Vec2::new(0.0, 2.5)), egui::CornerRadius::same(21), SHADOW);
                 p.rect_filled(r, egui::CornerRadius::same(21), crate::motion::fade(CARD_HI, a));
                 p.rect_stroke(r, egui::CornerRadius::same(21), egui::Stroke::new(1.0, crate::motion::fade(ACCENT, a)), egui::StrokeKind::Inside);
-                rustudio_engine::ti::paint(&p, Rect::from_center_size(Pos2::new(r.min.x + 22.0, r.center().y), Vec2::splat(17.0)), "sparkles", crate::motion::fade(ACCENT_HI, a));
+                crate::plush::paint(&p, Rect::from_center_size(Pos2::new(r.min.x + 22.0, r.center().y), Vec2::splat(17.0)), "sparkles", crate::motion::fade(ACCENT_HI, a));
                 p.text(Pos2::new(r.min.x + 40.0, r.center().y), egui::Align2::LEFT_CENTER, text, font, crate::motion::fade(TEXT, a));
                 ui.ctx().request_repaint_after(std::time::Duration::from_millis(40));
             }
@@ -1604,7 +1604,7 @@ impl Dialog {
                     ui.label(egui::RichText::new(t("Language")).font(crate::display::extrabold(16.0)).color(TEXT));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         let (xr, xresp) = ui.allocate_exact_size(Vec2::splat(30.0), Sense::click());
-                        rustudio_engine::ti::paint(ui.painter(), xr.shrink(5.0), "x", if xresp.hovered() { TEXT } else { MUTED });
+                        crate::plush::paint(ui.painter(), xr.shrink(5.0), "x", if xresp.hovered() { TEXT } else { MUTED });
                         if xresp.clicked() {
                             dismiss = true;
                         }
@@ -1631,7 +1631,7 @@ impl Dialog {
                             TEXT,
                         );
                         if selected {
-                            rustudio_engine::ti::paint(&p, Rect::from_center_size(Pos2::new(r.max.x - 18.0, r.center().y), Vec2::splat(15.0)), "check", ACCENT);
+                            crate::plush::paint(&p, Rect::from_center_size(Pos2::new(r.max.x - 18.0, r.center().y), Vec2::splat(15.0)), "check", ACCENT);
                         }
                         if resp.clicked() {
                             picked = Some(lang);
@@ -1721,7 +1721,7 @@ impl Dialog {
                         let pp = ui.painter().clone();
                         pp.rect_filled(pr, egui::CornerRadius::same(9), Color32::from_rgba_unmultiplied(0xb9, 0xb5, 0xec, 0x1c));
                         pp.text(Pos2::new(pr.center().x + 5.0, pr.center().y), egui::Align2::CENTER_CENTER, name, font, ACCENT_HI);
-                        rustudio_engine::ti::paint(&pp, Rect::from_center_size(Pos2::new(pr.min.x + 9.0, pr.center().y), Vec2::splat(11.0)), "sparkles", ACCENT);
+                        crate::plush::paint(&pp, Rect::from_center_size(Pos2::new(pr.min.x + 9.0, pr.center().y), Vec2::splat(11.0)), "sparkles", ACCENT);
                     } else {
                         let font = crate::display::bold(9.0);
                         let name = t("Custom").into_owned();
@@ -1795,7 +1795,7 @@ impl Dialog {
                     let hh = gh.max(30.0) + 4.0;
                     let (nr, _) = ui.allocate_exact_size(Vec2::new(w, hh), Sense::hover());
                     let p = ui.painter().clone();
-                    rustudio_engine::ti::paint(&p, Rect::from_center_size(Pos2::new(nr.min.x + 12.0, nr.center().y), Vec2::splat(16.0)), "lock", FAINT);
+                    crate::plush::paint(&p, Rect::from_center_size(Pos2::new(nr.min.x + 12.0, nr.center().y), Vec2::splat(16.0)), "lock", FAINT);
                     p.galley(Pos2::new(nr.min.x + 28.0, nr.center().y - gh / 2.0), g, MUTED);
                     let br = Rect::from_center_size(Pos2::new(nr.max.x - bw / 2.0, nr.center().y), Vec2::new(bw, 30.0));
                     let bresp = ui.interact(br, egui::Id::new("graphics_locked_open_advanced"), Sense::click());
@@ -1825,7 +1825,7 @@ impl Dialog {
                     let p = ui.painter().clone();
                     p.rect_filled(r, egui::CornerRadius::same(13), crate::motion::fade(WARN, 0.10 + 0.10 * hover));
                     p.rect_stroke(r, egui::CornerRadius::same(13), egui::Stroke::new(1.0, crate::motion::fade(WARN, 0.35 + 0.4 * hover)), egui::StrokeKind::Inside);
-                    rustudio_engine::ti::paint(&p, Rect::from_center_size(Pos2::new(r.min.x + 13.0, r.center().y), Vec2::splat(12.0)), "adjustments-alt", WARN);
+                    crate::plush::paint(&p, Rect::from_center_size(Pos2::new(r.min.x + 13.0, r.center().y), Vec2::splat(12.0)), "adjustments-alt", WARN);
                     p.text(Pos2::new(r.min.x + 25.0, r.center().y), egui::Align2::LEFT_CENTER, btxt, bf, WARN);
                     if resp.clicked() {
                         self.set_section(0);
@@ -1880,7 +1880,7 @@ impl Dialog {
                     let ip = ui.painter().clone();
                     ip.rect_filled(ir, egui::CornerRadius::same(16), crate::motion::mix(CARD, CARD_HI, ihov));
                     ip.rect_stroke(ir, egui::CornerRadius::same(16), egui::Stroke::new(1.0, LINE), egui::StrokeKind::Inside);
-                    rustudio_engine::ti::paint(&ip, Rect::from_center_size(Pos2::new(ir.center().x, ir.center().y - 10.0), Vec2::splat(24.0)), "plus", crate::motion::mix(MUTED, ACCENT_HI, ihov));
+                    crate::plush::paint(&ip, Rect::from_center_size(Pos2::new(ir.center().x, ir.center().y - 10.0), Vec2::splat(24.0)), "plus", crate::motion::mix(MUTED, ACCENT_HI, ihov));
                     ip.text(Pos2::new(ir.center().x, ir.center().y + 14.0), egui::Align2::CENTER_CENTER, t("Import XML"), crate::display::semibold(10.5), crate::motion::mix(MUTED, TEXT, ihov));
                     if iresp.clicked() {
                         push_theme_ui_action(ThemeUiAction::ImportXmlTheme);
@@ -1956,10 +1956,10 @@ impl Dialog {
                 p.rect_stroke(r0, egui::CornerRadius::same(16), egui::Stroke::new(1.0, LINE), egui::StrokeKind::Inside);
                 let disc = Rect::from_center_size(Pos2::new(r0.min.x + 32.0, r0.center().y), Vec2::splat(40.0));
                 p.circle_filled(disc.center(), 20.0, CARD_HI);
-                rustudio_engine::ti::paint(&p, disc.shrink(9.0), "globe", ACCENT);
+                crate::plush::paint(&p, disc.shrink(9.0), "globe", ACCENT);
                 p.text(Pos2::new(disc.max.x + 12.0, r0.min.y + 21.0), egui::Align2::LEFT_CENTER, t("Language"), crate::display::semibold(13.0), TEXT);
                 p.text(Pos2::new(disc.max.x + 12.0, r0.min.y + 41.0), egui::Align2::LEFT_CENTER, rustudio_core::i18n::current().native_name(), crate::display::medium(10.0), MUTED);
-                rustudio_engine::ti::paint(&p, Rect::from_center_size(Pos2::new(r0.max.x - 22.0, r0.center().y), Vec2::splat(16.0)), "chevron-right", crate::motion::mix(MUTED, ACCENT_HI, hover));
+                crate::plush::paint(&p, Rect::from_center_size(Pos2::new(r0.max.x - 22.0, r0.center().y), Vec2::splat(16.0)), "chevron-right", crate::motion::mix(MUTED, ACCENT_HI, hover));
                 if resp.clicked() {
                     self.lang_open = true;
                 }
@@ -1975,7 +1975,7 @@ impl Dialog {
                     let hov = crate::motion::hover(ui.ctx(), resp.id.with("hov"), resp.hovered());
                     let p = ui.painter().clone();
                     p.rect_filled(r, egui::CornerRadius::same(17), crate::motion::fade(CARD_HI, hov * 0.8));
-                    rustudio_engine::ti::paint(&p, Rect::from_center_size(Pos2::new(r.min.x + 17.0, r.center().y), Vec2::splat(15.0)), "rotate-2", crate::motion::mix(MUTED, ACCENT_HI, hov));
+                    crate::plush::paint(&p, Rect::from_center_size(Pos2::new(r.min.x + 17.0, r.center().y), Vec2::splat(15.0)), "rotate-2", crate::motion::mix(MUTED, ACCENT_HI, hov));
                     p.text(Pos2::new(r.min.x + 30.0, r.center().y), egui::Align2::LEFT_CENTER, label, font, crate::motion::mix(MUTED, TEXT, hov));
                     if resp.clicked() {
                         rustudio_core::rustudio_settings::set_welcome_done(false);
@@ -2140,7 +2140,7 @@ impl Dialog {
                     let hov = crate::motion::hover(ui.ctx(), resp.id.with("hov"), resp.hovered());
                     let p = ui.painter().clone();
                     p.rect_filled(r, egui::CornerRadius::same(17), crate::motion::fade(CARD_HI, hov * 0.8));
-                    rustudio_engine::ti::paint(&p, Rect::from_center_size(Pos2::new(r.min.x + 17.0, r.center().y), Vec2::splat(15.0)), "rotate-2", crate::motion::mix(MUTED, ACCENT_HI, hov));
+                    crate::plush::paint(&p, Rect::from_center_size(Pos2::new(r.min.x + 17.0, r.center().y), Vec2::splat(15.0)), "rotate-2", crate::motion::mix(MUTED, ACCENT_HI, hov));
                     p.text(Pos2::new(r.min.x + 30.0, r.center().y), egui::Align2::LEFT_CENTER, label, font, crate::motion::mix(MUTED, TEXT, hov));
                     if resp.clicked() {
                         rs::request_virtual_mouse_reset();
@@ -2169,7 +2169,7 @@ impl Dialog {
         let icon_y = if wide_banner { br.center().y } else { br.min.y + 30.0 };
         let ic = Rect::from_center_size(Pos2::new(br.min.x + 30.0, icon_y), Vec2::splat(38.0));
         p.circle_filled(ic.center(), 19.0, Color32::from_rgba_unmultiplied(0xf2, 0xc1, 0x6d, 0x2c));
-        rustudio_engine::ti::paint(&p, ic.shrink(8.0), "alert-triangle", WARN);
+        crate::plush::paint(&p, ic.shrink(8.0), "alert-triangle", WARN);
         let text_x = br.min.x + 56.0;
         let bb_text = t("Back to Intelligent preset").into_owned();
         let bb_font = crate::display::bold(10.5);
@@ -2207,7 +2207,7 @@ impl Dialog {
         let bb_hov = crate::motion::hover(ui.ctx(), bb_id.with("hov"), bb_resp.hovered());
         p.rect_filled(bb, egui::CornerRadius::same(17), crate::motion::fade(ACCENT, 0.10 + 0.14 * bb_hov));
         p.rect_stroke(bb, egui::CornerRadius::same(17), egui::Stroke::new(1.0, crate::motion::fade(ACCENT, 0.45 + 0.35 * bb_hov)), egui::StrokeKind::Inside);
-        rustudio_engine::ti::paint(&p, Rect::from_center_size(Pos2::new(bb.min.x + 15.0, bb.center().y), Vec2::splat(14.0)), "sparkles", ACCENT_HI);
+        crate::plush::paint(&p, Rect::from_center_size(Pos2::new(bb.min.x + 15.0, bb.center().y), Vec2::splat(14.0)), "sparkles", ACCENT_HI);
         p.text(Pos2::new(bb.min.x + 26.0, bb.center().y), egui::Align2::LEFT_CENTER, bb_text, bb_font, ACCENT_HI);
         if bb_resp.clicked() {
             // Back to the managed preset: advanced mode goes off with it, so
@@ -2281,7 +2281,7 @@ impl Dialog {
             let p = ui.painter().clone();
             p.rect_filled(sr, egui::CornerRadius::same(10), CARD);
             p.rect_stroke(sr, egui::CornerRadius::same(10), egui::Stroke::new(1.0, LINE), egui::StrokeKind::Inside);
-            rustudio_engine::ti::paint(&p, Rect::from_center_size(Pos2::new(sr.min.x + 15.0, sr.center().y), Vec2::splat(14.0)), "search", FAINT);
+            crate::plush::paint(&p, Rect::from_center_size(Pos2::new(sr.min.x + 15.0, sr.center().y), Vec2::splat(14.0)), "search", FAINT);
             let te = Rect::from_min_max(Pos2::new(sr.min.x + 29.0, sr.min.y + 4.0), Pos2::new(sr.max.x - 26.0, sr.max.y - 4.0));
             let mut search = self.search.clone();
             ui.put(
@@ -2296,7 +2296,7 @@ impl Dialog {
             if !search.is_empty() {
                 let xr = Rect::from_center_size(Pos2::new(sr.max.x - 14.0, sr.center().y), Vec2::splat(14.0));
                 let x = ui.interact(xr, egui::Id::new("studio_settings_search_x"), Sense::click());
-                rustudio_engine::ti::paint(&p, xr, "x", if x.hovered() { TEXT } else { FAINT });
+                crate::plush::paint(&p, xr, "x", if x.hovered() { TEXT } else { FAINT });
                 if x.clicked() {
                     search.clear();
                 }
@@ -2330,7 +2330,7 @@ impl Dialog {
             p.rect_stroke(tr, egui::CornerRadius::same(16), egui::Stroke::new(1.0, LINE), egui::StrokeKind::Inside);
             let disc = Rect::from_center_size(Pos2::new(tr.center().x, tr.min.y + 62.0), Vec2::splat(56.0));
             p.circle_filled(disc.center(), 28.0, CARD_HI);
-            rustudio_engine::ti::paint(&p, disc.shrink(12.0), "lock", MUTED);
+            crate::plush::paint(&p, disc.shrink(12.0), "lock", MUTED);
             p.text(
                 Pos2::new(tr.center().x, tr.min.y + 118.0),
                 egui::Align2::CENTER_CENTER,
@@ -2394,7 +2394,7 @@ impl Dialog {
                     ui.spacing_mut().item_spacing.x = 12.0;
                     let (ic, _) = ui.allocate_exact_size(Vec2::splat(40.0), Sense::hover());
                     ui.painter().circle_filled(ic.center(), 20.0, Color32::from_rgba_unmultiplied(0xd9, 0x8a, 0x5a, 0x24));
-                    rustudio_engine::ti::paint(ui.painter(), ic.shrink(8.0), "alert-triangle", WARN);
+                    crate::plush::paint(ui.painter(), ic.shrink(8.0), "alert-triangle", WARN);
                     ui.add_space(2.0);
                     ui.label(
                         egui::RichText::new(t("This preset may be too heavy for this device"))
@@ -2418,7 +2418,7 @@ impl Dialog {
                     let (r, _) = ui.allocate_exact_size(Vec2::new(cw, 26.0), Sense::hover());
                     let p = ui.painter().clone();
                     p.rect_filled(r, egui::CornerRadius::same(13), Color32::from_rgba_unmultiplied(0xb9, 0xb5, 0xec, 0x1c));
-                    rustudio_engine::ti::paint(&p, Rect::from_center_size(Pos2::new(r.min.x + 14.0, r.center().y), Vec2::splat(13.0)), def.icon, ACCENT_HI);
+                    crate::plush::paint(&p, Rect::from_center_size(Pos2::new(r.min.x + 14.0, r.center().y), Vec2::splat(13.0)), def.icon, ACCENT_HI);
                     p.text(Pos2::new(r.min.x + 25.0, r.center().y), egui::Align2::LEFT_CENTER, name, font, ACCENT_HI);
                 }
                 ui.add_space(14.0);
@@ -2459,7 +2459,7 @@ impl Dialog {
                     ui.spacing_mut().item_spacing.x = 12.0;
                     let (ic, _) = ui.allocate_exact_size(Vec2::splat(40.0), Sense::hover());
                     ui.painter().circle_filled(ic.center(), 20.0, Color32::from_rgba_unmultiplied(0xb9, 0xb5, 0xec, 0x1c));
-                    rustudio_engine::ti::paint(ui.painter(), ic.shrink(9.0), "reload", ACCENT_HI);
+                    crate::plush::paint(ui.painter(), ic.shrink(9.0), "reload", ACCENT_HI);
                     ui.add_space(2.0);
                     ui.label(
                         egui::RichText::new(t("Restart required"))
@@ -2482,7 +2482,7 @@ impl Dialog {
                     let (r, _) = ui.allocate_exact_size(Vec2::new(cw, 26.0), Sense::hover());
                     let p = ui.painter().clone();
                     p.rect_filled(r, egui::CornerRadius::same(13), Color32::from_rgba_unmultiplied(0xb9, 0xb5, 0xec, 0x1c));
-                    rustudio_engine::ti::paint(&p, Rect::from_center_size(Pos2::new(r.min.x + 14.0, r.center().y), Vec2::splat(13.0)), def.icon, ACCENT_HI);
+                    crate::plush::paint(&p, Rect::from_center_size(Pos2::new(r.min.x + 14.0, r.center().y), Vec2::splat(13.0)), def.icon, ACCENT_HI);
                     p.text(Pos2::new(r.min.x + 25.0, r.center().y), egui::Align2::LEFT_CENTER, name, font, ACCENT_HI);
                 }
                 ui.add_space(14.0);
@@ -2616,7 +2616,7 @@ impl Dialog {
                 let br = Rect::from_center_size(Pos2::new(vx + 10.0, r.center().y), Vec2::splat(16.0));
                 if *b {
                     p.rect_filled(br, 3.0, t.accent);
-                    rustudio_engine::ti::paint(&p, br.shrink(2.0), "check", t.text_on_accent);
+                    crate::plush::paint(&p, br.shrink(2.0), "check", t.text_on_accent);
                 } else {
                     p.rect_filled(br, 3.0, t.checkbox_bg);
                     p.rect_stroke(br, 3.0, egui::Stroke::new(1.0, t.border), egui::StrokeKind::Inside);
@@ -2921,7 +2921,7 @@ impl Dialog {
                                 );
                                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                     let (xr, xresp) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::click());
-                                    rustudio_engine::ti::paint(
+                                    crate::plush::paint(
                                         ui.painter(),
                                         xr.shrink(2.0),
                                         "x",
@@ -3000,7 +3000,7 @@ impl Dialog {
                             if selected {
                                 let cr = Rect::from_center_size(Pos2::new(r.max.x - 18.0, r.min.y + 18.0), Vec2::splat(18.0));
                                 p.circle_filled(cr.center(), 9.0, t.accent);
-                                rustudio_engine::ti::paint(&p, cr.shrink(3.5), "check", t.text_on_accent);
+                                crate::plush::paint(&p, cr.shrink(3.5), "check", t.text_on_accent);
                             }
 
                             // Swatch strip (canvas, panel, accent, text)
@@ -3073,7 +3073,7 @@ impl Dialog {
                         if del_resp.hovered() {
                             p.rect_filled(del_r, 5.0, t.danger.gamma_multiply(0.2));
                         }
-                        rustudio_engine::ti::paint(
+                        crate::plush::paint(
                             p,
                             del_r.shrink(5.0),
                             "trash",
@@ -3084,7 +3084,7 @@ impl Dialog {
                         if selected {
                             let cr = Rect::from_center_size(Pos2::new(del_r.min.x - 16.0, r.center().y), Vec2::splat(18.0));
                             p.circle_filled(cr.center(), 9.0, t.accent);
-                            rustudio_engine::ti::paint(p, cr.shrink(3.5), "check", t.text_on_accent);
+                            crate::plush::paint(p, cr.shrink(3.5), "check", t.text_on_accent);
                         }
 
                         // Name & author/base subtitle
@@ -3254,7 +3254,7 @@ impl Dialog {
                     let on = if dim { t.text_dim } else { t.accent };
                     if b {
                         p.rect_filled(br, 3.0, on);
-                        rustudio_engine::ti::paint(&p, br.shrink(2.0), "check", t.text_on_accent);
+                        crate::plush::paint(&p, br.shrink(2.0), "check", t.text_on_accent);
                     } else {
                         p.rect_filled(br, 3.0, t.checkbox_bg);
                         p.rect_stroke(br, 3.0, egui::Stroke::new(1.0, t.border), egui::StrokeKind::Inside);
@@ -3316,7 +3316,7 @@ impl Dialog {
                             egui::Popup::open_id(ui.ctx(), id);
                         }
                     }
-                    rustudio_engine::ti::paint(&p, arrow.shrink(3.0), "caret-down-filled", if disabled { t.text_dim } else { tc });
+                    crate::plush::paint(&p, arrow.shrink(3.0), "caret-down-filled", if disabled { t.text_dim } else { tc });
                     let width = vr.width().clamp(140.0, 320.0);
                     let mut picked = None;
                     egui::Popup::new(id, ui.ctx().clone(), egui::PopupAnchor::Position(vr.left_bottom()), ui.layer_id())
@@ -3562,7 +3562,7 @@ fn paint_category(ui: &egui::Ui, r: Rect, cat: &str, open: bool) {
     let t = crate::studio_ui::theme::current();
     let p = ui.painter();
     let tri = Rect::from_center_size(Pos2::new(r.min.x + 9.0, r.center().y), Vec2::splat(12.0));
-    rustudio_engine::ti::paint(p, tri, if open { "caret-down-filled" } else { "caret-right-filled" }, t.text_muted);
+    crate::plush::paint(p, tri, if open { "caret-down-filled" } else { "caret-right-filled" }, t.text_muted);
     let mut job = egui::text::LayoutJob::default();
     job.append(
         cat,

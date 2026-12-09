@@ -381,7 +381,7 @@ fn finish_button(ui: &mut egui::Ui, width: f32, pal: &theme::ThemePalette) -> eg
         egui::pos2(start_x + icon_sz * 0.5, rect.center().y),
         Vec2::splat(icon_sz),
     );
-    rustudio_engine::ti::paint(p, icon_rect, "check", pal.text_on_accent);
+    crate::plush::paint(p, icon_rect, "check", pal.text_on_accent);
     p.galley(
         egui::pos2(start_x + icon_sz + gap, rect.center().y - galley.size().y * 0.5),
         galley,

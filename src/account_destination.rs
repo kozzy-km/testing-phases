@@ -1064,7 +1064,7 @@ fn paint_thumbnail(
     } else {
         let pal = theme::current();
         painter.rect_filled(bounds, 6.0, pal.pill_bg);
-        rustudio_engine::ti::paint(
+        crate::plush::paint(
             painter,
             bounds.shrink(bounds.width() * 0.28),
             placeholder,

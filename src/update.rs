@@ -151,7 +151,7 @@ fn hero_primary_button(ui: &mut egui::Ui, width: f32, icon: &str, label: &str) -
         egui::pos2(start_x + icon_sz * 0.5, rect.center().y),
         Vec2::splat(icon_sz),
     );
-    rustudio_engine::ti::paint(p, icon_rect, icon, pal.text_on_accent);
+    crate::plush::paint(p, icon_rect, icon, pal.text_on_accent);
     p.galley(
         egui::pos2(start_x + icon_sz + gap, rect.center().y - galley.size().y * 0.5),
         galley,

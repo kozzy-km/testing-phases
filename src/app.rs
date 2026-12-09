@@ -991,6 +991,28 @@ fn display_refresh_hz() -> f32 {
 /// active sound, animation editor playback, drags, screenshot/selftest,
 /// spinners the user is watching) keep full rate. Prints which arm is
 /// holding the editor awake, once per arm per app run.
+/// The centered document title, shortened symmetrically when the panel is
+/// too narrow for it: "A very long place nam…e" style, so both ends stay.
+fn elide_middle(s: &str, max_w: f32, measure: &dyn Fn(&str) -> f32) -> String {
+    if measure(s) <= max_w {
+        return s.to_string();
+    }
+    let chars: Vec<char> = s.chars().collect();
+    let mut keep = chars.len();
+    while keep > 8 {
+        keep -= 2;
+        let head = (keep + 1) / 2;
+        let tail = keep / 2;
+        let cand: String = chars[..head].iter().collect::<String>()
+            + "…"
+            + &chars[chars.len() - tail..].iter().collect::<String>();
+        if measure(&cand) <= max_w {
+            return cand;
+        }
+    }
+    s.chars().take(8).collect::<String>() + "…"
+}
+
 fn waiting_arm(ed: &Editor) -> Option<&'static str> {
     if ed.game.assets.busy() {
         return Some("assets");
@@ -5984,7 +6006,7 @@ impl RustudioApp {
                 )
                 .show(ui, |ui| {
                     let _p = rustudio_core::bench::scope("menu_bar");
-                    ui.horizontal(|ui| {
+                    let row = ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 6.0;
                         // RF monogram: the crab is too detailed to read at 18 px.
                         crate::icons::monogram(ui, 18.0);
@@ -5997,6 +6019,40 @@ impl RustudioApp {
                         ui.add_space(6.0);
                         ed.studio_menu_bar(ui);
                     });
+                    // The document title, centered on the chrome — just the
+                    // place's name, no brand on it. Painted absolute so it is
+                    // exactly centered regardless of the menus' width; only
+                    // shown when there is room for it beside them.
+                    let panel_rect = ui.max_rect();
+                    const MIN_CENTER_TITLE_W: f32 = 620.0;
+                    if panel_rect.width() >= MIN_CENTER_TITLE_W {
+                        let (title, hover) = ed.centered_title();
+                        let font = egui::FontId::proportional(12.5);
+                        let color = theme::current().text_dim;
+                        let max_w = panel_rect.width() * 0.52;
+                        let measure = |s: &str| {
+                            ui.fonts(|f| f.layout_no_wrap(s.to_string(), font.clone(), color)).size().x
+                        };
+                        let text = elide_middle(&title, max_w, &measure);
+                        let text_w = measure(&text);
+                        let cy = row.response.rect.center().y;
+                        let trect = egui::Rect::from_center_size(
+                            egui::Pos2::new(panel_rect.center().x, cy),
+                            egui::Vec2::new(text_w + 16.0, row.response.rect.height()),
+                        );
+                        let mut resp = ui.interact(trect, ui.id().with("doc_title_center"), egui::Sense::hover());
+                        ui.painter().text(
+                            egui::Pos2::new(panel_rect.center().x, cy),
+                            egui::Align2::CENTER_CENTER,
+                            &text,
+                            font,
+                            color,
+                        );
+                        if let Some(h) = hover {
+                            resp = resp.on_hover_text(h);
+                        }
+                        let _ = resp;
+                    }
                 });
             let mr = menu_resp.response.rect;
             ui.painter().hline(mr.x_range(), mr.max.y, egui::Stroke::new(1.0, theme::current().divider));
@@ -6184,7 +6240,7 @@ impl RustudioApp {
                                                 egui::pos2(plate.min.x + 11.0, plate.center().y),
                                                 egui::Vec2::splat(13.0 + 1.5 * h),
                                             );
-                                            rustudio_engine::ti::paint(
+                                            crate::plush::paint(
                                                 p,
                                                 icon_r,
                                                 icon,
@@ -6250,7 +6306,7 @@ impl RustudioApp {
                                         egui::Stroke::new(1.0, crate::motion::mix(pal.border_subtle, pal.accent_hero, h)),
                                         egui::StrokeKind::Inside,
                                     );
-                                    rustudio_engine::ti::paint(
+                                    crate::plush::paint(
                                         p,
                                         plate.shrink(5.0 - 1.0 * h),
                                         icon,
@@ -6308,7 +6364,7 @@ impl RustudioApp {
                                         egui::Stroke::new(1.0, crate::motion::mix(pal.border_subtle, pal.accent_hero, h)),
                                         egui::StrokeKind::Inside,
                                     );
-                                    rustudio_engine::ti::paint(
+                                    crate::plush::paint(
                                         p,
                                         plate.shrink(5.0 - 1.0 * h),
                                         icon,
@@ -7605,7 +7661,7 @@ impl Editor {
                             egui::pos2(r.min.x + 15.0, r.center().y),
                             Vec2::splat(13.0),
                         );
-                        rustudio_engine::ti::paint(
+                        crate::plush::paint(
                             p,
                             icon_r,
                             if is_open { "movie" } else { "movie-off" },
@@ -7653,7 +7709,7 @@ impl Editor {
                         egui::pos2(r.min.x + 17.0, r.center().y),
                         Vec2::splat(14.0),
                     );
-                    rustudio_engine::ti::paint(p, icon_r, "arrows-minimize", pal.text);
+                    crate::plush::paint(p, icon_r, "arrows-minimize", pal.text);
                     p.text(
                         egui::pos2(r.min.x + 29.0, r.center().y),
                         egui::Align2::LEFT_CENTER,

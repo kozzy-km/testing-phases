@@ -2,7 +2,7 @@
 //! account) and the ribbon tabs' buttons, as in an offline Studio
 //! (checks/ui/studio/ribbon-*.png).
 
-use egui::{Color32, Rect, Sense, Vec2};
+use egui::{Color32, Id, Rect, Sense, Vec2};
 
 use crate::app::{Editor, Tool};
 use crate::studio_ui::{run_type_key, tab_rect_key, RibbonTab, RunType};
@@ -67,7 +67,7 @@ pub fn ribbon_button(ui: &mut egui::Ui, icon: &str, label: &str, active: bool, e
     let icon_color = if enabled { icon_color } else { icon_color.gamma_multiply(0.55) };
     let icon_r = Rect::from_center_size(r.center() - Vec2::new(0.0, 8.0), Vec2::splat(24.0));
     let icon_r = crate::motion::scale(crate::motion::lift(icon_r, hover_t, 2.0), squeeze);
-    rustudio_engine::ti::paint(&p, icon_r, icon, icon_color);
+    crate::plush::paint(&p, icon_r, icon, icon_color);
     let text_r = crate::motion::scale(
         Rect::from_center_size(egui::pos2(r.center().x, r.max.y - 7.0), Vec2::new(w, 14.0)),
         squeeze,
@@ -134,9 +134,9 @@ fn top_icon(ui: &mut egui::Ui, icon: &str, color: Color32, enabled: bool) -> egu
         }
         let col = crate::motion::mix(color, pal.accent_hero, a * 0.85);
         let icon_r = crate::motion::scale(r.shrink2(Vec2::new(6.0, 4.0)), crate::motion::press_scale(a));
-        rustudio_engine::ti::paint(&p, icon_r, icon, col);
+        crate::plush::paint(&p, icon_r, icon, col);
     } else {
-        rustudio_engine::ti::paint(&p, r.shrink2(Vec2::new(6.0, 4.0)), icon, color.gamma_multiply(0.35));
+        crate::plush::paint(&p, r.shrink2(Vec2::new(6.0, 4.0)), icon, color.gamma_multiply(0.35));
     }
     resp
 }
@@ -198,7 +198,7 @@ fn cluster_menu_row(ui: &mut egui::Ui, item: &crate::top_cluster::Item) -> egui:
         ui.painter().rect_filled(r, egui::CornerRadius::same(7), crate::motion::fade(pal.hover, hov));
     }
     let ir = Rect::from_center_size(egui::pos2(r.min.x + 18.0, r.center().y), Vec2::splat(16.0));
-    rustudio_engine::ti::paint(
+    crate::plush::paint(
         ui.painter(),
         ir,
         item.action.icon(),
@@ -466,22 +466,48 @@ impl Editor {
             let pill = Rect::from_min_size(egui::pos2(pill_x, y), egui::vec2(tab_w - 4.0, 24.0));
             tab_p.rect_filled(pill, 6.0, pal.tab_active);
             tab_p.rect_stroke(pill, 6.0, egui::Stroke::new(1.0, pal.border_strong), egui::StrokeKind::Inside);
+            // A soft top light on the pill, so it reads as a raised pillow
+            // rather than a flat fill.
+            tab_p.hline(
+                (pill.min.x + 8.0)..=(pill.max.x - 8.0),
+                pill.min.y + 1.5,
+                egui::Stroke::new(1.5, crate::motion::fade(pal.accent_hero, 0.55)),
+            );
+            // Set while any tab's pop animation is still travelling, so the
+            // 3D view reuses its cached texture instead of re-rendering.
+            let mut tab_settling = false;
             for (i, t) in RibbonTab::ALL.into_iter().enumerate() {
                 let r = Rect::from_min_size(egui::pos2(x0 + i as f32 * tab_w, y), egui::vec2(tab_w - 4.0, 24.0));
                 let resp = ui.interact(r, egui::Id::new(("ribbon_tab", i)), Sense::click());
                 let active = self.ui.tab == t;
+                // The tab pops: its label swells with a soft spring on the
+                // way in, settles back, and fades out when another tab wins.
+                let on = crate::motion::spring_value(
+                    ui.ctx(),
+                    egui::Id::new(("ribbon_tab_pop", i)),
+                    active,
+                    crate::motion::CARD,
+                );
+                if (on - if active { 1.0 } else { 0.0 }).abs() > 0.02 {
+                    tab_settling = true;
+                }
                 // Hover wash fades in over the sliding pill.
                 let h = crate::motion::hover(ui.ctx(), resp.id.with("mv"), resp.hovered() && !active);
                 if h > 0.0 {
                     tab_p.rect_filled(r, 6.0, crate::motion::fade(pal.tab_hover, h));
                 }
-                let col = crate::motion::mix(pal.text_muted, pal.text, if active { 1.0 } else { h * 0.6 });
-                let font = egui::FontId::proportional(13.0);
-                tab_p.text(r.center(), egui::Align2::CENTER_CENTER, rustudio_core::i18n::t(t.label()), font, col);
+                let col = crate::motion::mix(pal.text_muted, pal.text, on.max(h * 0.6));
+                // The spring overshoots a touch past 1; that is the pop.
+                let font = egui::FontId::proportional(12.4 + 1.6 * on.max(0.0));
+                let lifted = r.center() - egui::Vec2::new(0.0, 0.8 * on.max(0.0));
+                tab_p.text(lifted, egui::Align2::CENTER_CENTER, rustudio_core::i18n::t(t.label()), font, col);
                 self.ui_rects.insert(tab_rect_key(t), r);
                 if resp.clicked() {
                     self.ui.tab = t;
                 }
+            }
+            if tab_settling {
+                crate::motion::mark_ui_anim(ui.ctx());
             }
             let plus = Rect::from_min_size(egui::pos2(x0 + 6.0 * tab_w + 26.0, y), egui::vec2(24.0, 24.0));
             let font = egui::FontId::proportional(15.0);
@@ -643,101 +669,12 @@ impl Editor {
             let r = self.rb(ui, icon, label, a, on, act);
             self.ui_rects.insert(tool_key(tool), r);
             self.hud.toolbar_buttons += 1;
-            if tool == Tool::Select {
-                // Right after Select: this is where the old split arrow lived.
-                self.interact_button(ui, act);
-            }
         }
         self.rb(ui, "transform", "Transform", "transform", self.tool == Tool::Transform, act);
         divider(ui);
         self.movement_mode_button(ui);
         self.snap_widget(ui);
         divider(ui);
-    }
-
-    /// The Interact button (Home tab, next to Select), a dropdown in the
-    /// shape of the UI tab's "Layout" button: one press opens the menu, one
-    /// entry toggles the "Interact with the Interface" tool — the edit
-    /// view's StarterGui owns the pointer and the wheel like a running
-    /// game's (drag ScrollingFrames, press buttons, type in TextBoxes), so
-    /// the UI can be tried without leaving edit mode. Not an always-on
-    /// behavior: the tool is on only while its ribbon button shows the
-    /// check, and the 2D editing overlay pauses while it is on.
-    fn interact_button(&mut self, ui: &mut egui::Ui, act: &mut Option<String>) {
-        let pal = theme::current();
-        let (enabled, active) = self.action_state("tool_interact");
-        let on = active == Some(true);
-        let label_cow = rustudio_core::i18n::t("Interact");
-        let label = label_cow.as_ref();
-        let font = egui::FontId::proportional(11.5);
-        let tw = ui.fonts_mut(|f| f.layout_no_wrap(label.into(), font.clone(), pal.text).size().x);
-        let chev_w = 14.0;
-        let w = (tw + 10.0 + chev_w).max(58.0);
-        let sense = if enabled { Sense::click() } else { Sense::hover() };
-        let (r, resp) = ui.allocate_exact_size(Vec2::new(w, 50.0), sense);
-        let p = ui.painter();
-        if on {
-            p.rect_filled(r, 6.0, pal.tab_active);
-            p.rect_stroke(
-                r,
-                6.0,
-                egui::Stroke::new(1.0, pal.border_strong),
-                egui::StrokeKind::Inside,
-            );
-        } else if enabled && resp.hovered() {
-            p.rect_filled(r, 6.0, pal.hover);
-        }
-        let content_cx = r.left() + (r.width() - chev_w) * 0.5;
-        let icon_r = Rect::from_center_size(egui::pos2(content_cx, r.center().y - 8.0), Vec2::splat(24.0));
-        let icon_color = ribbon_icon_color("hand-click", &pal);
-        let icon_color = if enabled { icon_color } else { icon_color.gamma_multiply(0.55) };
-        rustudio_engine::ti::paint(p, icon_r, "hand-click", icon_color);
-        let text_col = if enabled { pal.text } else { pal.text_dim };
-        p.text(egui::pos2(content_cx, r.max.y - 7.0), egui::Align2::CENTER_CENTER, label, font, text_col);
-        let chev_col = if enabled { pal.text_muted } else { pal.text_dim };
-        let chev = Rect::from_center_size(egui::pos2(r.right() - chev_w * 0.5, r.center().y - 4.0), Vec2::splat(11.0));
-        rustudio_engine::ti::paint(p, chev, "chevron-down", chev_col);
-        self.ui_rects.insert("tool_interact", r);
-        self.hud.toolbar_buttons += 1;
-        if !enabled {
-            resp.on_hover_text(format!("{}: {}", label, rustudio_core::i18n::t("stop Play to edit the interface")));
-            return;
-        }
-        let resp = resp.on_hover_text(rustudio_core::i18n::t(
-            "Interact with the Interface: the StarterGui is live — drag ScrollingFrames, press buttons, type in TextBoxes (not the property grid). The editing tools pause while it is on.",
-        ));
-        egui::Popup::menu(&resp)
-            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-            .show(|ui| {
-                ui.set_min_width(216.0);
-                let row_label = rustudio_core::i18n::t("Interact with the Interface");
-                let (row_r, row_resp) = ui.allocate_exact_size(
-                    Vec2::new(ui.available_width().max(216.0), 30.0),
-                    Sense::click(),
-                );
-                if row_resp.hovered() {
-                    ui.painter().rect_filled(row_r, 4.0, pal.hover);
-                }
-                // The check marks the entry that is on.
-                let icon_r = Rect::from_center_size(
-                    egui::pos2(row_r.left() + 15.0, row_r.center().y),
-                    Vec2::splat(17.0),
-                );
-                if on {
-                    rustudio_engine::ti::paint(ui.painter(), icon_r, "check", pal.accent);
-                }
-                ui.painter().text(
-                    egui::pos2(row_r.left() + 30.0, row_r.center().y),
-                    egui::Align2::LEFT_CENTER,
-                    row_label.as_ref(),
-                    egui::FontId::proportional(13.0),
-                    pal.text,
-                );
-                if row_resp.clicked() {
-                    *act = Some("tool_interact".into());
-                    ui.close();
-                }
-            });
     }
 
     /// The selected ribbon tab's buttons, grouped with dividers like Studio's.
@@ -754,6 +691,26 @@ impl Editor {
         let mut act: Option<String> = None;
         if self.ui.tab != RibbonTab::Plugins {
             self.plugins_tab_hidden();
+        }
+        // A tab switch dissolves the new button set in over ~0.2 s instead of
+        // popping it in flat on one frame.
+        let tab_tag = Id::new("ribbon_tab_swap_prev");
+        let swap_at = Id::new("ribbon_tab_swap_at");
+        let prev_tab = ctx.data(|d| d.get_temp::<u8>(tab_tag));
+        let now_tab = self.ui.tab as u8;
+        if prev_tab != Some(now_tab) {
+            ctx.data_mut(|d| {
+                d.insert_temp(tab_tag, now_tab);
+                d.insert_temp(swap_at, std::time::Instant::now());
+            });
+        }
+        let swap_t = ctx.data(|d| d.get_temp::<std::time::Instant>(swap_at));
+        let swap = match swap_t {
+            Some(at) => crate::motion::ease_out((at.elapsed().as_secs_f32() / 0.20).clamp(0.0, 1.0)),
+            None => 1.0,
+        };
+        if swap < 1.0 {
+            ctx.request_repaint();
         }
         let a = &mut act;
         let ribbon_row = egui::ScrollArea::horizontal()
@@ -869,6 +826,15 @@ impl Editor {
                     divider(ui);
                     self.ui_anchor_button(ui);
                     divider(ui);
+                    // The Interactive mode tool: only the UI tab owns it —
+                    // the StarterGui is live while it is on (drag
+                    // ScrollingFrames, press buttons, type in TextBoxes);
+                    // the 2D editing overlay pauses too.
+                    let inter_on = self.action_state("tool_interact").1 == Some(true);
+                    let r = self.rb(ui, "hand-click", "Interact", "tool_interact", inter_on, a);
+                    self.ui_rects.insert("tool_interact", r);
+                    self.hud.toolbar_buttons += 1;
+                    divider(ui);
                     let style_on = self.action_state("style_editor").1 == Some(true);
                     self.rb(ui, "brush", "Style Editor", "style_editor", style_on, a);
                 }
@@ -920,6 +886,16 @@ impl Editor {
             0.0
         };
         let natural_h = ribbon_row.inner + bar_h;
+        if swap < 1.0 {
+            // Dissolve-in: the ribbon's own chrome-coloured veil, lifting
+            // off as the new tab settles.
+            ui.painter().rect_filled(
+                ribbon_row.inner_rect,
+                0.0,
+                crate::motion::fade(theme::current().chrome, 1.0 - swap),
+            );
+            crate::motion::mark_ui_anim(ui.ctx());
+        }
         self.ribbon_color_popup(&ctx);
         if let Some(a) = act {
             self.ui_action(&ctx, &a);
@@ -1003,13 +979,28 @@ impl Editor {
         let (r, resp) = ui.allocate_exact_size(Vec2::new(w, 50.0), sense);
         let ctx = ui.ctx().clone();
         let p = ui.painter().clone();
-        let icon_r = Rect::from_center_size(r.center() - Vec2::new(0.0, 8.0), Vec2::splat(24.0));
-        let pill_r = r.shrink(1.0);
-        if active {
-            p.rect_filled(pill_r, 6.0, pal.tab_active);
-            p.rect_stroke(pill_r, 6.0, egui::Stroke::new(1.0, pal.border_strong), egui::StrokeKind::Inside);
-        } else if enabled && resp.hovered() {
-            p.rect_filled(pill_r, 6.0, pal.hover);
+        // The same motion the Plugins tab's button has, for every ribbon tool:
+        // the pill eases in on activation, the icon lifts on hover and the
+        // whole cell squeezes while held.
+        let hover_t = crate::motion::hover(ui.ctx(), resp.id.with("rb_h"), enabled && resp.hovered());
+        let press_t = crate::motion::press(ui.ctx(), resp.id.with("rb_p"), enabled && resp.is_pointer_button_down_on());
+        let active_t = crate::motion::flip(ui.ctx(), resp.id.with("rb_a"), active, crate::motion::CARD);
+        let squeeze = crate::motion::press_scale(press_t);
+        let pill_r = crate::motion::scale(r.shrink(1.0), squeeze);
+        if active_t > 0.01 {
+            p.rect_filled(pill_r, 6.0, crate::motion::fade(pal.tab_active, active_t));
+            p.rect_stroke(
+                pill_r,
+                6.0,
+                egui::Stroke::new(1.0, crate::motion::fade(pal.border_strong, active_t)),
+                egui::StrokeKind::Inside,
+            );
+        }
+        if enabled && hover_t > 0.01 {
+            p.rect_filled(pill_r, 6.0, crate::motion::fade(pal.hover, hover_t * (1.0 - active_t)));
+        }
+        if press_t > 0.01 {
+            p.rect_filled(pill_r, 6.0, crate::motion::fade(pal.accent_soft, press_t * 0.8));
         }
         let col = if !enabled {
             pal.text_dim
@@ -1017,13 +1008,19 @@ impl Editor {
             pal.text
         };
         let tint = if enabled { Color32::WHITE } else { Color32::WHITE.gamma_multiply(0.45) };
+        let icon_r0 = Rect::from_center_size(r.center() - Vec2::new(0.0, 8.0), Vec2::splat(24.0));
+        let icon_r = crate::motion::scale(crate::motion::lift(icon_r0, hover_t, 2.0), squeeze);
         let painted = plugin_icon.is_some_and(|uri| self.paint_builtin_icon(&ctx, &p, icon_r, uri, tint));
         if !painted {
             let icon_color = ribbon_icon_color(fallback_icon, &pal);
             let icon_color = if enabled { icon_color } else { icon_color.gamma_multiply(0.55) };
-            rustudio_engine::ti::paint(&p, icon_r, fallback_icon, icon_color);
+            crate::plush::paint(&p, icon_r, fallback_icon, icon_color);
         }
-        p.text(egui::pos2(r.center().x, r.max.y - 7.0), egui::Align2::CENTER_CENTER, label, font, col);
+        let text_r = crate::motion::scale(
+            Rect::from_center_size(egui::pos2(r.center().x, r.max.y - 7.0), Vec2::new(w, 14.0)),
+            squeeze,
+        );
+        p.text(text_r.center(), egui::Align2::CENTER_CENTER, label, font, col);
         resp
     }
 
@@ -1034,11 +1031,19 @@ impl Editor {
         let resp = self.rb_icon(ui, icon, plugin_icon.as_deref(), label, active, enabled);
         let rect = resp.rect;
         if enabled {
+            if action == "tool_interact" {
+                resp.on_hover_text(rustudio_core::i18n::t(
+                    "Interact with the Interface: the StarterGui is live — drag ScrollingFrames, press buttons, type in TextBoxes (not the property grid). The editing tools pause while it is on.",
+                ));
+            }
             if resp.clicked() {
                 *act = Some(action.to_string());
             }
         } else {
             let tip = match action {
+                "tool_interact" => {
+                    format!("{}: {}", rustudio_core::i18n::t(label), rustudio_core::i18n::t("stop Play to edit the interface"))
+                }
                 "toolbox" | "terrain_editor" | "character" | "material" | "tool_select" | "tool_move" | "tool_scale" | "tool_rotate"
                     if self.builtin_tools.plugins_enabled =>
                 {
@@ -1063,7 +1068,7 @@ impl Editor {
         let resp = self.rb_icon(ui, "file-import", icon_uri.as_deref(), "Import", active, true);
         self.ui_rects.insert("home.import", resp.rect);
         let arrow = Rect::from_min_size(resp.rect.right_top() + Vec2::new(-13.0, 18.0), Vec2::splat(12.0));
-        rustudio_engine::ti::paint(ui.painter(), arrow, "chevron-down", theme::current().text_muted);
+        crate::plush::paint(ui.painter(), arrow, "chevron-down", theme::current().text_muted);
         let ar = ui.interact(arrow, egui::Id::new("import_arrow"), Sense::click());
         if resp.clicked() && !ar.hovered() {
             *act = Some("import_3d".into());
@@ -1118,7 +1123,7 @@ impl Editor {
         let resp = self.rb_icon(ui, "circle-dot", icon_uri.as_deref(), "Attachment", active, enabled);
         self.ui_rects.insert("model.attachment", resp.rect);
         let arrow = Rect::from_min_size(resp.rect.right_top() + Vec2::new(-13.0, 18.0), Vec2::splat(12.0));
-        rustudio_engine::ti::paint(ui.painter(), arrow, "chevron-down", theme::current().text_muted);
+        crate::plush::paint(ui.painter(), arrow, "chevron-down", theme::current().text_muted);
         let ar = ui.interact(arrow, egui::Id::new("attachment_arrow"), Sense::click());
         if enabled && resp.clicked() && !ar.hovered() {
             *act = Some("attachment".into());
@@ -1135,7 +1140,7 @@ impl Editor {
                     let (ir, _) = ui.allocate_exact_size(Vec2::splat(18.0), Sense::hover());
                     let p = ui.painter().clone();
                     if !self.paint_builtin_icon(&ctx, &p, ir, &icon, Color32::WHITE) {
-                        rustudio_engine::ti::paint(&p, ir, "circle-dot", ribbon_icon_color("circle-dot", &theme::current()));
+                        crate::plush::paint(&p, ir, "circle-dot", ribbon_icon_color("circle-dot", &theme::current()));
                     }
                     if ui.selectable_label(item_on, label).clicked() {
                         *act = Some(format!("constraint:{tb}"));
@@ -1156,7 +1161,7 @@ impl Editor {
             let resp = self.rb_icon(ui, "link", None, "Constraint", false, enabled);
             self.ui_rects.insert("model.constraint", resp.rect);
             let arrow = Rect::from_min_size(resp.rect.right_top() + Vec2::new(-13.0, 18.0), Vec2::splat(12.0));
-            rustudio_engine::ti::paint(ui.painter(), arrow, "chevron-down", theme::current().text_muted);
+            crate::plush::paint(ui.painter(), arrow, "chevron-down", theme::current().text_muted);
             if !enabled {
                 resp.on_hover_text(format!("{}: {}", rustudio_core::i18n::t("Constraint"), rustudio_core::i18n::t("select one or more parts first")));
                 return;
@@ -1206,7 +1211,7 @@ impl Editor {
         let resp = self.rb_icon(ui, "link", active_icon.as_deref(), "Constraint", active == Some(true), true);
         self.ui_rects.insert("model.constraint", resp.rect);
         let arrow = Rect::from_min_size(resp.rect.right_top() + Vec2::new(-13.0, 18.0), Vec2::splat(12.0));
-        rustudio_engine::ti::paint(ui.painter(), arrow, "chevron-down", theme::current().text_muted);
+        crate::plush::paint(ui.painter(), arrow, "chevron-down", theme::current().text_muted);
         let ctx = ui.ctx().clone();
         egui::Popup::menu(&resp)
             .id(egui::Id::new(CONSTRAINT_MENU_ID))
@@ -1225,7 +1230,7 @@ impl Editor {
                         let (ir, _) = ui.allocate_exact_size(Vec2::splat(18.0), Sense::hover());
                         let p = ui.painter().clone();
                         if !self.paint_builtin_icon(&ctx, &p, ir, &btn.icon, Color32::WHITE) {
-                            rustudio_engine::ti::paint(&p, ir, "link", ribbon_icon_color("link", &theme::current()));
+                            crate::plush::paint(&p, ir, "link", ribbon_icon_color("link", &theme::current()));
                         }
                         if ui.selectable_label(btn.active, rustudio_core::i18n::t(label)).clicked() {
                             *act = Some(format!("constraint:{tb}"));
@@ -1275,7 +1280,7 @@ impl Editor {
 
         let resp = ribbon_button(ui, "layout-grid", "Anchor", false, edit);
         let arrow = Rect::from_min_size(resp.rect.right_top() + Vec2::new(-13.0, 18.0), Vec2::splat(12.0));
-        rustudio_engine::ti::paint(ui.painter(), arrow, "chevron-down", theme::current().text_muted);
+        crate::plush::paint(ui.painter(), arrow, "chevron-down", theme::current().text_muted);
         let resp = resp.on_hover_text(if has_gui {
             rustudio_core::i18n::t("AnchorPoint & Alignment presets for selected GuiObjects")
         } else {
@@ -1420,7 +1425,7 @@ impl Editor {
         } else {
             pal.text_dim
         };
-        rustudio_engine::ti::paint(ui.painter(), chevron_r, "chevron-down", chevron_col);
+        crate::plush::paint(ui.painter(), chevron_r, "chevron-down", chevron_col);
         ui.add_space(2.0);
 
         if !enabled {
@@ -1493,12 +1498,12 @@ impl Editor {
         let icon_r = Rect::from_center_size(egui::pos2(content_cx, r.center().y - 8.0), Vec2::splat(24.0));
         let icon_color = ribbon_icon_color(icon, &pal);
         let icon_color = if enabled { icon_color } else { icon_color.gamma_multiply(0.55) };
-        rustudio_engine::ti::paint(p, icon_r, icon, icon_color);
+        crate::plush::paint(p, icon_r, icon, icon_color);
         let text_col = if enabled { pal.text } else { pal.text_dim };
         p.text(egui::pos2(content_cx, r.max.y - 7.0), egui::Align2::CENTER_CENTER, label, font, text_col);
         let chev_col = if enabled { pal.text_muted } else { pal.text_dim };
         let chev = Rect::from_center_size(egui::pos2(r.right() - chev_w * 0.5, r.center().y - 4.0), Vec2::splat(11.0));
-        rustudio_engine::ti::paint(p, chev, "chevron-down", chev_col);
+        crate::plush::paint(p, chev, "chevron-down", chev_col);
         if !enabled {
             resp.on_hover_text(format!("{label}: {}", rustudio_core::i18n::t("select where it goes first")));
             return;
@@ -1544,7 +1549,7 @@ impl Editor {
         self.ui_rects.insert("insert.part", resp.rect);
         self.hud.toolbar_buttons += 1;
         let arrow = Rect::from_min_size(resp.rect.right_top() + Vec2::new(-13.0, 18.0), Vec2::splat(12.0));
-        rustudio_engine::ti::paint(ui.painter(), arrow, "chevron-down", theme::current().text_muted);
+        crate::plush::paint(ui.painter(), arrow, "chevron-down", theme::current().text_muted);
         let ar = ui.interact(arrow, egui::Id::new("part_arrow"), Sense::click());
         if enabled && resp.clicked() && !ar.hovered() {
             *act = Some("part".into());
@@ -1575,7 +1580,7 @@ impl Editor {
         let resp = ribbon_button(ui, if self.physical_drag { "atom-2" } else { "geometry" }, mode, false, true);
         self.ui_rects.insert("model.geometric", resp.rect);
         let arrow = Rect::from_min_size(resp.rect.right_top() + Vec2::new(-13.0, 18.0), Vec2::splat(12.0));
-        rustudio_engine::ti::paint(ui.painter(), arrow, "chevron-down", theme::current().text_muted);
+        crate::plush::paint(ui.painter(), arrow, "chevron-down", theme::current().text_muted);
         let resp = resp.on_hover_text(rustudio_core::i18n::t("Dragger settings: movement mode, collisions, joins and snapping"));
         egui::Popup::menu(&resp)
             .id(egui::Id::new(DRAGGER_MENU_ID))
@@ -1641,7 +1646,7 @@ impl Editor {
             ui.horizontal(|ui| {
                 ui.checkbox(&mut self.game.snap_move, "").on_hover_text(rustudio_core::i18n::t("Snap moves to the grid"));
                 let (r, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
-                rustudio_engine::ti::paint(ui.painter(), r, "arrows-move", theme::current().text_muted);
+                crate::plush::paint(ui.painter(), r, "arrows-move", theme::current().text_muted);
                 let dv = egui::DragValue::new(&mut self.game.move_inc).range(0.01..=512.0).speed(0.1).suffix(" studs");
                 if ui.add(dv).changed() && self.game.move_inc > 0.0 {
                     self.game.snap_move = true;
@@ -1650,7 +1655,7 @@ impl Editor {
             ui.horizontal(|ui| {
                 ui.checkbox(&mut self.game.snap_rotate, "").on_hover_text(rustudio_core::i18n::t("Snap rotation"));
                 let (r, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
-                rustudio_engine::ti::paint(ui.painter(), r, "rotate", theme::current().text_muted);
+                crate::plush::paint(ui.painter(), r, "rotate", theme::current().text_muted);
                 let dv = egui::DragValue::new(&mut self.game.rotate_inc).range(0.1..=180.0).speed(0.5).suffix("°");
                 if ui.add(dv).changed() && self.game.rotate_inc > 0.0 {
                     self.game.snap_rotate = true;

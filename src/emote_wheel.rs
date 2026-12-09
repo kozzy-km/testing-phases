@@ -132,7 +132,7 @@ impl Editor {
                     painter.image(t.id(), r.shrink(cell * 0.1), Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
                 }
                 None => {
-                    crate::ti::paint(&painter, Rect::from_center_size(r.center(), Vec2::splat(cell * 0.42)), "mood-happy", if hot { pal.text_on_accent } else { pal.text });
+                    crate::crate::plush::paint(&painter, Rect::from_center_size(r.center(), Vec2::splat(cell * 0.42)), "mood-happy", if hot { pal.text_on_accent } else { pal.text });
                 }
             }
             painter.text(r.min + Vec2::new(8.0, 6.0), egui::Align2::LEFT_TOP, slot.to_string(), egui::FontId::proportional(13.0), if hot { pal.text_on_accent } else { pal.text_muted });

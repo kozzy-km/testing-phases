@@ -590,7 +590,7 @@ impl Editor {
                         let more = ui
                             .add(egui::Button::new(String::default()).min_size(Vec2::new(24.0, 20.0)))
                             .on_hover_text(t("Output Settings"));
-                        rustudio_engine::ti::paint(ui.painter(), more.rect.shrink(2.0), "settings", pal.text);
+                        crate::plush::paint(ui.painter(), more.rect.shrink(2.0), "settings", pal.text);
                         egui::Popup::menu(&more)
                             .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
                             .show(|ui| {
@@ -624,7 +624,7 @@ impl Editor {
                         let clear = ui
                             .add(egui::Button::new(String::default()).min_size(Vec2::new(24.0, 20.0)))
                             .on_hover_text(t("Clear Output"));
-                        rustudio_engine::ti::paint(ui.painter(), clear.rect.shrink(2.0), "trash", pal.text);
+                        crate::plush::paint(ui.painter(), clear.rect.shrink(2.0), "trash", pal.text);
                         if clear.clicked() {
                             cleared = true;
                         }

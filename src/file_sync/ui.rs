@@ -670,7 +670,7 @@ impl Editor {
             let x0 = rect.min.x + 4.0;
             if script {
                 let tri = Rect::from_center_size(Pos2::new(x0 + 6.0, rect.center().y), Vec2::splat(12.0));
-                rustudio_engine::ti::paint(&painter, tri, if open { "caret-down-filled" } else { "caret-right-filled" }, crate::studio_ui::theme::current().text_dim);
+                crate::plush::paint(&painter, tri, if open { "caret-down-filled" } else { "caret-right-filled" }, crate::studio_ui::theme::current().text_dim);
             }
             let (ch, col) = letter(l.kind);
             painter.text(Pos2::new(x0 + 19.0, rect.center().y), egui::Align2::CENTER_CENTER, ch, FontId::new(11.5, egui::FontFamily::Name("mono-bold".into())), col);
@@ -860,7 +860,7 @@ impl Editor {
             let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), ROW_H), Sense::hover());
             let painter = ui.painter_at(rect);
             let x0 = rect.min.x + 4.0;
-            rustudio_engine::ti::paint(&painter, Rect::from_center_size(Pos2::new(x0 + 6.0, rect.center().y), Vec2::splat(12.0)), "caret-down-filled", crate::studio_ui::theme::current().text_dim);
+            crate::plush::paint(&painter, Rect::from_center_size(Pos2::new(x0 + 6.0, rect.center().y), Vec2::splat(12.0)), "caret-down-filled", crate::studio_ui::theme::current().text_dim);
             crate::icons::paint_class_icon(&painter, Rect::from_center_size(Pos2::new(x0 + 22.0, rect.center().y), Vec2::splat(16.0)), &service);
             painter.text(Pos2::new(x0 + 34.0, rect.center().y), egui::Align2::LEFT_CENTER, &service, FontId::proportional(13.0), crate::studio_ui::theme::current().text);
             for m in rows {
@@ -1021,7 +1021,7 @@ impl Editor {
             });
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let (r, c) = ui.allocate_exact_size(Vec2::new(24.0, 20.0), Sense::click());
-                rustudio_engine::ti::paint(ui.painter(), r.shrink(2.0), "clear-all", crate::studio_ui::theme::current().text);
+                crate::plush::paint(ui.painter(), r.shrink(2.0), "clear-all", crate::studio_ui::theme::current().text);
                 clear = c.on_hover_text("Clear the log").clicked();
                 ui.add(egui::TextEdit::singleline(&mut text).hint_text("Filter...").desired_width((ui.available_width() - 4.0).clamp(60.0, 240.0)));
             });
@@ -1082,7 +1082,7 @@ fn band(ui: &mut egui::Ui, name: &str, folded: bool) -> bool {
     let painter = ui.painter();
     painter.rect_filled(r, 0.0, BAND);
     let tri = Rect::from_center_size(Pos2::new(r.min.x + 10.0, r.center().y), Vec2::splat(12.0));
-    rustudio_engine::ti::paint(painter, tri, if folded { "caret-right-filled" } else { "caret-down-filled" }, P_TEXT);
+    crate::plush::paint(painter, tri, if folded { "caret-right-filled" } else { "caret-down-filled" }, P_TEXT);
     painter.text(Pos2::new(r.min.x + P_INDENT, r.center().y), egui::Align2::LEFT_CENTER, name, FontId::new(FONT, egui::FontFamily::Name("bold".into())), P_TEXT);
     resp.clicked()
 }

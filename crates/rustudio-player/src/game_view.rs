@@ -40,6 +40,86 @@ fn ui_anim_now(ctx: &egui::Context) -> bool {
     })
 }
 
+/// The Ruppy veil shown over the 3D view while it is not ready yet.
+///
+/// `fade` is 0..1 (in, then out). The art bobs gently and drifts upward as it
+/// leaves; the backdrop is painted so it reads as a warm, deliberate screen
+/// rather than "a hung viewport with an error on it".
+fn paint_compile_veil(
+    painter: &egui::Painter,
+    rect: Rect,
+    fade: f32,
+    progress: Option<(usize, usize)>,
+    time: f64,
+    art: Option<&egui::TextureHandle>,
+) {
+    let fade = fade.clamp(0.0, 1.0);
+    let ease = 1.0 - (1.0 - fade) * (1.0 - fade);
+    let alpha_mul = |a: f32| (a * ease * 255.0).round().clamp(0.0, 255.0) as u8;
+    // Backdrop: the app canvas with a soft accent pool low behind the art.
+    painter.rect_filled(rect, 0.0, theme::BG.gamma_multiply(ease));
+    let glow_c = Pos2::new(rect.center().x, rect.center().y + rect.height() * 0.18);
+    for (r_mul, a) in [(0.62_f32, 0.05_f32), (0.42, 0.07), (0.24, 0.09)] {
+        let r = rect.height().min(rect.width()) * r_mul;
+        painter.circle_filled(
+            glow_c,
+            r,
+            Color32::from_rgba_unmultiplied(95, 117, 235, alpha_mul(a)),
+        );
+    }
+    let art_h = rect.height().clamp(240.0, 640.0) * 0.34;
+    let art_w = art_h * 1.5;
+    let bob = (time * 1.7).sin() as f32 * 5.0;
+    let exit_drift = (1.0 - ease) * 26.0;
+    let center = Pos2::new(rect.center().x, rect.center().y - rect.height() * 0.10 + bob - exit_drift);
+    let art_rect = Rect::from_center_size(center, Vec2::new(art_w, art_h));
+    if let Some(art) = art {
+        painter.image(
+            art.id(),
+            art_rect,
+            Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+            Color32::from_white_alpha(alpha_mul(1.0)),
+        );
+    }
+    // Copy: nothing about pipelines or shaders.
+    let text_y = rect.center().y + art_h * 0.5 - rect.height() * 0.02 + bob * 0.4;
+    painter.text(
+        Pos2::new(rect.center().x, text_y),
+        egui::Align2::CENTER_CENTER,
+        "Getting your world ready…",
+        egui::FontId::proportional(17.0),
+        Color32::from_rgba_unmultiplied(theme::TEXT.r(), theme::TEXT.g(), theme::TEXT.b(), alpha_mul(0.92)),
+    );
+    painter.text(
+        Pos2::new(rect.center().x, text_y + 21.0),
+        egui::Align2::CENTER_CENTER,
+        "Just a moment.",
+        egui::FontId::proportional(12.0),
+        Color32::from_rgba_unmultiplied(theme::TEXT_DIM.r(), theme::TEXT_DIM.g(), theme::TEXT_DIM.b(), alpha_mul(0.9)),
+    );
+    // A single calm progress line, no numbers.
+    if let Some((done, total)) = progress.filter(|(_, t)| *t > 0) {
+        let frac = (done.min(total) as f32 / total as f32).clamp(0.0, 1.0);
+        let bar_w = (rect.width() * 0.42).clamp(140.0, 240.0);
+        let bar_h = 4.0;
+        let bar = Rect::from_center_size(
+            Pos2::new(rect.center().x, text_y + 44.0),
+            Vec2::new(bar_w, bar_h),
+        );
+        painter.rect_filled(bar, bar_h * 0.5, Color32::from_rgba_unmultiplied(44, 45, 51, alpha_mul(0.9)));
+        let fill = Rect::from_min_size(bar.min, Vec2::new(bar.width() * frac, bar_h));
+        painter.rect_filled(fill, bar_h * 0.5, Color32::from_rgba_unmultiplied(110, 130, 245, alpha_mul(0.95)));
+        // A soft travelling highlight along the filled part.
+        let shimmer_pos = bar.min.x + ((time * 0.55).fract() as f32) * bar.width();
+        let band = Rect::from_center_size(Pos2::new(shimmer_pos, bar.center().y), Vec2::new(34.0, bar_h));
+        painter.rect_filled(
+            band.intersect(fill),
+            bar_h * 0.5,
+            Color32::from_rgba_unmultiplied(180, 192, 255, alpha_mul(0.5)),
+        );
+    }
+}
+
 impl WireCache {
     fn refresh(&mut self, doc: &rustudio_core::doc::Document) {
         // The document id is part of the key: two freshly opened places can
@@ -2759,6 +2839,24 @@ impl Game {
         self.quality_cpu_ms = now.elapsed().as_secs_f32() * 1_000.0;
         // The 3D view behind the GUI (UIBlur samples it).
         rustudio_engine::gui::share().scene = tex.map(|id| (id, rect));
+        // The compile veil's state: 1 while the pipelines build, decaying to
+        // 0 (a smooth exit) once they finish.
+        let compiling = self.renderer.as_ref().is_some_and(|r| r.pipelines_compiling());
+        let progress = if compiling {
+            self.renderer.as_ref().and_then(|r| r.pipelines_progress())
+        } else {
+            None
+        };
+        let veil_dt = ctx.input(|i| i.unstable_dt).clamp(0.0, 0.1);
+        if compiling {
+            self.compile_fade = (self.compile_fade + veil_dt / 0.22).min(1.0);
+        } else if self.compile_fade > 0.0 {
+            self.compile_fade = (self.compile_fade - veil_dt / 0.45).max(0.0);
+        }
+        if self.compile_fade > 0.0 {
+            // Keep animating the veil in/out.
+            ctx.request_repaint();
+        }
         match tex {
             Some(id) => {
                 painter.image(
@@ -2770,54 +2868,52 @@ impl Game {
                 self.viewport_drawn = true;
             }
             None => {
-                let compiling = self.renderer.as_ref().is_some_and(|r| r.pipelines_compiling());
-                let progress = if compiling {
-                    self.renderer.as_ref().and_then(|r| r.pipelines_progress())
-                } else {
-                    None
-                };
-                if compiling {
-                    ctx.request_repaint();
-                }
                 painter.rect_filled(rect, 0.0, theme::BG);
-                let label = if compiling {
-                    match progress {
-                        Some((done, total)) if total > 0 => {
-                            format!("Compiling shaders ({done}/{total})...")
-                        }
-                        _ => "Compiling shaders...".to_string(),
-                    }
-                } else {
-                    "3D viewport unavailable (no wgpu device)".to_string()
-                };
-                let text_pos = if progress.is_some_and(|(_, total)| total > 0) {
-                    Pos2::new(rect.center().x, rect.center().y - 12.0)
-                } else {
-                    rect.center()
-                };
-                painter.text(
-                    text_pos,
-                    egui::Align2::CENTER_CENTER,
-                    label,
-                    egui::FontId::proportional(16.0),
-                    theme::TEXT_DIM,
-                );
-                if let Some((done, total)) = progress.filter(|(_, total)| *total > 0) {
-                    let frac = (done.min(total) as f32) / (total as f32);
-                    let bar_w = (rect.width() * 0.45).clamp(120.0, 260.0);
-                    let bar_h = 6.0;
-                    let bar_rect = Rect::from_center_size(
-                        Pos2::new(rect.center().x, rect.center().y + 12.0),
-                        Vec2::new(bar_w, bar_h),
+                // While the pipelines build the Ruppy veil (painted after the
+                // match) covers this; only the no-device case still needs text.
+                if !compiling {
+                    painter.text(
+                        rect.center(),
+                        egui::Align2::CENTER_CENTER,
+                        "3D viewport unavailable (no wgpu device)",
+                        egui::FontId::proportional(16.0),
+                        theme::TEXT_DIM,
                     );
-                    painter.rect_filled(bar_rect, 3.0, theme::PANEL_ALT);
-                    let fill_rect = Rect::from_min_size(
-                        bar_rect.min,
-                        Vec2::new(bar_rect.width() * frac, bar_h),
-                    );
-                    painter.rect_filled(fill_rect, 3.0, theme::ACCENT);
                 }
             }
+        }
+
+        // The "getting your world ready" veil: painted over the whole view
+        // (it covers the not-yet-drawn 3D scene and, on the way out, is the
+        // only thing standing between the user and it).
+        if self.compile_fade > 0.001 {
+            if self.compile_art.is_none() {
+                let bytes = include_bytes!("../../../assets/ruppy/ruppy_compiling.png");
+                match image::load_from_memory(bytes) {
+                    Ok(decoded) => {
+                        let rgba = decoded.to_rgba8();
+                        let size = [rgba.width() as usize, rgba.height() as usize];
+                        let img = egui::ColorImage::from_rgba_unmultiplied(size, rgba.as_raw());
+                        self.compile_art = Some(ctx.load_texture(
+                            "ruppy_compiling",
+                            img,
+                            egui::TextureOptions::LINEAR,
+                        ));
+                    }
+                    Err(_) => {
+                        // No art: the painted backdrop + text below still carry it.
+                        self.compile_fade = self.compile_fade.min(0.999);
+                    }
+                }
+            }
+            paint_compile_veil(
+                painter,
+                rect,
+                self.compile_fade,
+                progress,
+                ctx.input(|i| i.time),
+                self.compile_art.as_ref(),
+            );
         }
 
         // Wireframe text: monospace, baseline-left on the point (Studio).

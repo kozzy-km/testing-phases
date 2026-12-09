@@ -584,7 +584,7 @@ impl Editor {
             let icon_s = 24.0;
             let total = icon_s + 10.0 + galley.size().x;
             let x0 = r.center().x - total / 2.0;
-            crate::ti::paint(
+            crate::crate::plush::paint(
                 painter,
                 Rect::from_min_size(Pos2::new(x0, r.center().y - icon_s / 2.0), Vec2::splat(icon_s)),
                 icon,
@@ -720,7 +720,7 @@ impl Editor {
             MenuPage::Captures => {
                 let pal = crate::studio_ui::theme::current();
                 let c = Pos2::new(view.center().x, top.y + 120.0);
-                crate::ti::paint(&p, Rect::from_center_size(c, Vec2::splat(48.0)), "photo", pal.text_dim);
+                crate::crate::plush::paint(&p, Rect::from_center_size(c, Vec2::splat(48.0)), "photo", pal.text_dim);
                 p.text(
                     c + Vec2::new(0.0, 48.0),
                     egui::Align2::CENTER_CENTER,
@@ -1103,7 +1103,7 @@ impl Editor {
                 if dim { pal.text_dim } else { pal.text },
             );
             if n < 3 {
-                crate::ti::paint(
+                crate::crate::plush::paint(
                     p,
                     Rect::from_center_size(Pos2::new(d.max.x - 20.0, d.center().y), Vec2::splat(18.0)),
                     "chevron-down",
