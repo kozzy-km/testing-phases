@@ -278,7 +278,7 @@ fn draw(cv: &Cv, p: &egui::Painter, name: &str, c: Color32) {
         }
         "arrow-forward-up" => {
             bead_arc(cv, p, 0.45, 0.60, 0.235, std::f32::consts::PI + 0.35, -0.55, 0.055, c);
-            let a = -0.55;
+            let a: f32 = -0.55;
             let end = (0.45 + 0.235 * a.cos(), 0.60 + 0.235 * a.sin());
             tri_head(cv, p, (end.0 + 0.15, end.1 - 0.05), (end.0 - 0.02, end.1 + 0.10), 0.085, c);
         }

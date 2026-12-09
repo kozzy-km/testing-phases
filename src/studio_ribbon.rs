@@ -1033,11 +1033,13 @@ impl Editor {
         let resp = self.rb_icon(ui, icon, plugin_icon.as_deref(), label, active, enabled);
         let rect = resp.rect;
         if enabled {
-            if action == "tool_interact" {
+            let resp = if action == "tool_interact" {
                 resp.on_hover_text(rustudio_core::i18n::t(
                     "Interact with the Interface: the StarterGui is live — drag ScrollingFrames, press buttons, type in TextBoxes (not the property grid). The editing tools pause while it is on.",
-                ));
-            }
+                ))
+            } else {
+                resp
+            };
             if resp.clicked() {
                 *act = Some(action.to_string());
             }
