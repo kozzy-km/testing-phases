@@ -45,6 +45,8 @@ const WORD_STAGGER: f32 = 0.055;
 const PAGE_SECS: f32 = 0.34;
 /// Seconds of launch flourish between "Finish" and the Start Page.
 const LAUNCH_SECS: f32 = 1.05;
+/// The flourish's exit: the Start Page fades in under a dying veil.
+const LEAVE_SECS: f32 = 0.45;
 /// Indices into [`ruppy_textures`].
 const R_WELCOME: usize = 0;
 const R_CONFIGURATION: usize = 1;
@@ -172,6 +174,10 @@ pub struct Welcome {
     launch_at: Option<Instant>,
     /// Some while the spark-burst on the CTA is travelling.
     burst_at: Option<Instant>,
+    /// Some while the flourish fades out over the Start Page. The wizard
+    /// stops blocking the editor but keeps painting a dying veil until the
+    /// fade is done (app draws it after the next screen).
+    leaving: Option<Instant>,
 }
 
 impl Default for Welcome {
@@ -198,6 +204,7 @@ impl Welcome {
             ruppy: None,
             launch_at: None,
             burst_at: None,
+            leaving: None,
         }
     }
 
@@ -209,7 +216,13 @@ impl Welcome {
     }
 
     pub fn is_active(&self) -> bool {
-        self.active
+        self.active && self.leaving.is_none()
+    }
+
+    /// True while the flourish is fading out over the Start Page: the
+    /// wizard no longer owns the frame, only the veil.
+    pub fn is_leaving(&self) -> bool {
+        self.leaving.is_some()
     }
 
     /// Writes the step-2 draft. The other steps already applied live.
@@ -221,11 +234,16 @@ impl Welcome {
         });
     }
 
+    /// Persist and hand over to the Start Page: the screen stays up for a
+    /// few frames as a dying veil ([`Welcome::is_leaving`]) instead of
+    /// popping out of existence.
     fn finish(&mut self) -> WelcomeAction {
         self.commit_scale();
         rs::set_welcome_done(true);
-        self.active = false;
-        WelcomeAction::Finished
+        self.launch_at = None;
+        self.burst_at = None;
+        self.leaving = Some(Instant::now());
+        WelcomeAction::None
     }
 
     /// The "Finish" path plays a short launch flourish first: Ruppy catches the
@@ -308,6 +326,53 @@ impl Welcome {
         let mut action = WelcomeAction::None;
 
         let ruppy = self.ruppy_textures(ctx);
+
+        // The exit: the flourish's last pose fades out over whatever comes
+        // next (the Start Page). Called every frame; once the veil is gone
+        // the wizard is truly over.
+        if let Some(at) = self.leaving {
+            let et = at.elapsed().as_secs_f32();
+            let lt = if anim { (et / LEAVE_SECS).clamp(0.0, 1.0) } else { 1.0 };
+            if lt >= 1.0 {
+                self.leaving = None;
+                self.active = false;
+                return WelcomeAction::Finished;
+            }
+            let alpha = 1.0 - motion::ease_out(lt);
+            let order = if account.dialog_open { egui::Order::Middle } else { egui::Order::Foreground };
+            egui::Area::new(egui::Id::new("rforge_welcome_leave"))
+                .order(order)
+                .fixed_pos(screen.min)
+                .constrain_to(screen)
+                .show(ctx, |ui| {
+                    ui.set_min_size(screen.size());
+                    ui.set_max_size(screen.size());
+                    let _ = ui.interact(screen, ui.id().with("blocker"), Sense::click_and_drag());
+                    let mut p = ui.painter().clone();
+                    p.set_opacity(alpha);
+                    paint_backdrop(&p, screen, open_elapsed + 40.0, anim);
+                    let glow_r = screen.width().min(screen.height()) * 0.74;
+                    motion::radial_glow(&p, screen.center(), glow_r, ACCENT, 0.30);
+                    let img_h = screen.height().clamp(300.0, 560.0) * 0.62;
+                    paint_ruppy(
+                        &p,
+                        &ruppy[R_LAUNCH],
+                        Pos2::new(screen.center().x, screen.center().y - screen.height() * 0.075),
+                        Vec2::splat(img_h),
+                        1.0,
+                        1.0,
+                    );
+                    p.text(
+                        Pos2::new(screen.center().x, screen.max.y - screen.height() * 0.155),
+                        egui::Align2::CENTER_CENTER,
+                        t("Let's build!"),
+                        crate::display::extrabold(30.0),
+                        motion::fade(TEXT, 1.0),
+                    );
+                });
+            ctx.request_repaint();
+            return WelcomeAction::None;
+        }
 
         // The launch flourish after "Finish": Ruppy catches the rocket for a
         // beat, then this returns `Finished` and the Start Page opens under
