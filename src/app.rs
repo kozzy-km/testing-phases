@@ -6031,7 +6031,7 @@ impl RustudioApp {
                         let color = theme::current().text_dim;
                         let max_w = panel_rect.width() * 0.52;
                         let measure = |s: &str| {
-                            ui.fonts(|f| f.layout_no_wrap(s.to_string(), font.clone(), color)).size().x
+                            ui.fonts_mut(|f| f.layout_no_wrap(s.to_string(), font.clone(), color)).size().x
                         };
                         let text = elide_middle(&title, max_w, &measure);
                         let text_w = measure(&text);

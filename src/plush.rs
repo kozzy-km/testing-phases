@@ -840,12 +840,12 @@ pub fn has(name: &str) -> bool {
 /// this set covers it, the Tabler glyph otherwise. Drop-in for `ti::paint`.
 pub fn paint(p: &egui::Painter, r: Rect, name: &str, color: Color32) {
     if !drawn(name) {
-        crate::plush::paint(p, r, name, color);
+        rustudio_engine::ti::paint(p, r, name, color);
         return;
     }
     // Plushy fills read larger than the Tabler outline glyphs; inset a touch.
     let side = r.width().min(r.height());
-    let r = r.shrink(Vec2::splat(side * 0.06));
+    let r = r.shrink(side * 0.06);
     let cv = Cv { r };
     draw(&cv, p, name, color);
 }
