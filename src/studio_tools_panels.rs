@@ -205,9 +205,9 @@ pub struct StudioToolsState {
     // Command Bar
     cmd_input: String,
     cmd_multiline: bool,
-    cmd_target: EvalTarget,
-    cmd_history: Vec<String>,
-    cmd_history_idx: Option<usize>,
+    pub(crate) cmd_target: EvalTarget,
+    pub(crate) cmd_history: Vec<String>,
+    pub(crate) cmd_history_idx: Option<usize>,
     cmd_last_result: Option<(bool, String)>,
 
     // Insert Object
