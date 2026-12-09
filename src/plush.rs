@@ -153,6 +153,73 @@ fn refresh_arrow(cv: &Cv, p: &egui::Painter, c: Color32, clockwise: bool) {
     tri_head(cv, p, tip, back, 0.10, c);
 }
 
+// ---------------------------------------------------------------- polygons
+
+/// Signed area; positive means counter-clockwise.
+fn signed_area(pts: &[(f32, f32)]) -> f32 {
+    let mut a = 0.0;
+    for i in 0..pts.len() {
+        let p = pts[i];
+        let q = pts[(i + 1) % pts.len()];
+        a += p.0 * q.1 - q.0 * p.1;
+    }
+    a / 2.0
+}
+
+fn cross3(a: (f32, f32), b: (f32, f32), c: (f32, f32)) -> f32 {
+    (b.0 - a.0) * (c.1 - a.1) - (b.1 - a.1) * (c.0 - a.0)
+}
+
+fn point_in_tri(p: (f32, f32), t: [(f32, f32); 3]) -> bool {
+    let d1 = cross3(t[0], t[1], p);
+    let d2 = cross3(t[1], t[2], p);
+    let d3 = cross3(t[2], t[0], p);
+    let has_neg = d1 < 0.0 || d2 < 0.0 || d3 < 0.0;
+    let has_pos = d1 > 0.0 || d2 > 0.0 || d3 > 0.0;
+    !(has_neg && has_pos)
+}
+
+/// Ear-clipping triangulation: fills simple (even concave) polygons.
+fn triangulate(pts: &[(f32, f32)]) -> Vec<[usize; 3]> {
+    let n = pts.len();
+    let mut out = Vec::with_capacity(n.saturating_sub(2));
+    if n < 3 {
+        return out;
+    }
+    let mut idx: Vec<usize> = (0..n).collect();
+    if signed_area(pts) < 0.0 {
+        idx.reverse();
+    }
+    let mut guard = 0;
+    while idx.len() > 3 && guard < 4096 {
+        guard += 1;
+        let m = idx.len();
+        let mut cut = usize::MAX;
+        for i in 0..m {
+            let (a, b, c) = (idx[(i + m - 1) % m], idx[i], idx[(i + 1) % m]);
+            if cross3(pts[a], pts[b], pts[c]) <= 0.0 {
+                continue;
+            }
+            let tri = [pts[a], pts[b], pts[c]];
+            if idx.iter().any(|&j| j != a && j != b && j != c && point_in_tri(pts[j], tri)) {
+                continue;
+            }
+            cut = i;
+            break;
+        }
+        if cut == usize::MAX {
+            break;
+        }
+        let m = idx.len();
+        out.push([idx[(cut + m - 1) % m], idx[cut], idx[(cut + 1) % m]]);
+        idx.remove(cut);
+    }
+    if idx.len() == 3 {
+        out.push([idx[0], idx[1], idx[2]]);
+    }
+    out
+}
+
 /// The checkered dispatch. Returns nothing; every glyph ends here.
 fn draw(cv: &Cv, p: &egui::Painter, name: &str, c: Color32) {
     match name {
@@ -581,72 +648,6 @@ fn draw(cv: &Cv, p: &egui::Painter, name: &str, c: Color32) {
             cv.rrect(p, 0.727, 0.24, 0.873, 0.283, 3.0, shaded(c));
             cv.rrect(p, 0.753, 0.19, 0.847, 0.333, 3.0, shaded(c));
         }
-// ---------------------------------------------------------------- polygons
-
-/// Signed area; positive means counter-clockwise.
-fn signed_area(pts: &[(f32, f32)]) -> f32 {
-    let mut a = 0.0;
-    for i in 0..pts.len() {
-        let p = pts[i];
-        let q = pts[(i + 1) % pts.len()];
-        a += p.0 * q.1 - q.0 * p.1;
-    }
-    a / 2.0
-}
-
-fn cross3(a: (f32, f32), b: (f32, f32), c: (f32, f32)) -> f32 {
-    (b.0 - a.0) * (c.1 - a.1) - (b.1 - a.1) * (c.0 - a.0)
-}
-
-fn point_in_tri(p: (f32, f32), t: [(f32, f32); 3]) -> bool {
-    let d1 = cross3(t[0], t[1], p);
-    let d2 = cross3(t[1], t[2], p);
-    let d3 = cross3(t[2], t[0], p);
-    let has_neg = d1 < 0.0 || d2 < 0.0 || d3 < 0.0;
-    let has_pos = d1 > 0.0 || d2 > 0.0 || d3 > 0.0;
-    !(has_neg && has_pos)
-}
-
-/// Ear-clipping triangulation: fills simple (even concave) polygons.
-fn triangulate(pts: &[(f32, f32)]) -> Vec<[usize; 3]> {
-    let n = pts.len();
-    let mut out = Vec::with_capacity(n.saturating_sub(2));
-    if n < 3 {
-        return out;
-    }
-    let mut idx: Vec<usize> = (0..n).collect();
-    if signed_area(pts) < 0.0 {
-        idx.reverse();
-    }
-    let mut guard = 0;
-    while idx.len() > 3 && guard < 4096 {
-        guard += 1;
-        let m = idx.len();
-        let mut cut = usize::MAX;
-        for i in 0..m {
-            let (a, b, c) = (idx[(i + m - 1) % m], idx[i], idx[(i + 1) % m]);
-            if cross3(pts[a], pts[b], pts[c]) <= 0.0 {
-                continue;
-            }
-            let tri = [pts[a], pts[b], pts[c]];
-            if idx.iter().any(|&j| j != a && j != b && j != c && point_in_tri(pts[j], tri)) {
-                continue;
-            }
-            cut = i;
-            break;
-        }
-        if cut == usize::MAX {
-            break;
-        }
-        let m = idx.len();
-        out.push([idx[(cut + m - 1) % m], idx[cut], idx[(cut + 1) % m]]);
-        idx.remove(cut);
-    }
-    if idx.len() == 3 {
-        out.push([idx[0], idx[1], idx[2]]);
-    }
-    out
-}
         // ---------------------------------------------- generic chrome
         "check" => {
             cv.beads(p, &[(0.22, 0.53), (0.42, 0.72), (0.80, 0.29)], 0.072, c);
