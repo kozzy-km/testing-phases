@@ -1313,27 +1313,107 @@ impl Editor {
         let pal = crate::studio_ui::theme::current();
         let Some(buf) = self.scripts.bufs.get_mut(&r) else { return };
 
-        // Top toolbar: script info + syntax status + Portrait/Landscape toggle + Maximize/Exit Fullscreen.
+        // A slim status bar pinned to the bottom edge: caret position on the
+        // left, document facts on the right. Reads the TextEdit state before
+        // this frame's edit lands, so the caret can lag by a frame — gentle.
+        {
+            let cursor_idx = egui::TextEdit::load_state(ui.ctx(), editor_id)
+                .and_then(|st| st.cursor.char_range())
+                .map(|cr| cr.primary.index.0);
+            let (line_no, col_no, total_lines) = match cursor_idx {
+                Some(idx) => {
+                    let mut line = 1usize;
+                    let mut col = 1usize;
+                    for (pos, ch) in buf.text.chars().enumerate() {
+                        if pos >= idx {
+                            break;
+                        }
+                        if ch == '\n' {
+                            line += 1;
+                            col = 1;
+                        } else {
+                            col += 1;
+                        }
+                    }
+                    (line, col, buf.text.split('\n').count().max(1))
+                }
+                None => (1, 1, buf.text.split('\n').count().max(1)),
+            };
+            egui::Panel::bottom(egui::Id::new(("script_status_bar", r)))
+                .exact_size(22.0)
+                .frame(
+                    egui::Frame::new()
+                        .fill(pal.script_gutter)
+                        .stroke(Stroke::new(1.0, pal.border_subtle))
+                        .inner_margin(egui::Margin::symmetric(10, 3)),
+                )
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        ui.label(
+                            RichText::new(format!("Ln {line_no}, Col {col_no}"))
+                                .monospace()
+                                .size(10.5)
+                                .color(pal.text_dim),
+                        );
+                        ui.separator();
+                        ui.label(
+                            RichText::new(format!("{total_lines} lines")).small().color(pal.text_dim),
+                        );
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            ui.spacing_mut().item_spacing.x = 6.0;
+                            ui.label(
+                                RichText::new(&class).small().color(pal.text_dim),
+                            );
+                            ui.separator();
+                            ui.label(
+                                RichText::new(if buf.error.is_some() { "●  errors" } else { "●  clean" })
+                                    .small()
+                                    .color(if buf.error.is_some() { pal.danger } else { pal.success }),
+                            );
+                        });
+                    });
+                });
+        }
+
+        // Top toolbar: identity + quiet syntax status + Fullscreen / Portrait / Find.
         egui::Frame::new()
             .fill(pal.bar)
-            .inner_margin(egui::Margin::symmetric(8, 4))
+            .inner_margin(egui::Margin::symmetric(10, 6))
             .show(ui, |ui| {
         ui.horizontal(|ui| {
             icons::class_icon(ui, &class, 16.0);
-            ui.label(RichText::new(&full_name).strong().color(pal.text));
-            ui.label(
-                RichText::new(format!("{} lines", buf.text.lines().count().max(1)))
-                    .small()
-                    .color(pal.text_dim),
-            );
+            // The breadcrumb in its own soft pill so it reads as a location, not a word.
+            egui::Frame::new()
+                .fill(pal.pill_bg)
+                .corner_radius(egui::CornerRadius::same(999))
+                .inner_margin(egui::Margin::symmetric(10, 3))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        ui.label(RichText::new(&full_name).small().strong().color(pal.text));
+                        ui.label(
+                            RichText::new(format!("· {} lines", buf.text.lines().count().max(1)))
+                                .small()
+                                .color(pal.text_dim),
+                        );
+                    });
+                });
             match &buf.error {
                 Some((_, msg)) => {
-                    ui.label(RichText::new(format!("⚠ {msg}")).color(pal.danger));
+                    // One quiet chip; the ⚠ stays but dimmed, text is the message.
+                    egui::Frame::new()
+                        .fill(Color32::from_rgba_unmultiplied(pal.danger.r(), pal.danger.g(), pal.danger.b(), 26))
+                        .corner_radius(egui::CornerRadius::same(999))
+                        .inner_margin(egui::Margin::symmetric(10, 3))
+                        .show(ui, |ui| {
+                            ui.label(RichText::new(format!("⚠ {msg}")).small().color(pal.danger));
+                        });
                 }
                 None => {
-                    let color = pal.success;
-                    ui.label(rustudio_engine::ti::text("check", 12.0).color(color));
-                    ui.label(RichText::new("no syntax errors").small().color(color));
+                    // A calm dot instead of shouting "no syntax errors".
+                    ui.label(RichText::new("●").size(10.0).color(pal.success))
+                        .on_hover_text("no syntax errors");
                 }
             }
 
@@ -1342,17 +1422,19 @@ impl Editor {
                 if cfg!(target_os = "android") {
                     ui.add_space(16.0);
                 }
-                ui.spacing_mut().item_spacing.x = 8.0;
-                ui.spacing_mut().button_padding = egui::vec2(12.0, 6.0);
-                let btn_h = if cfg!(target_os = "android") { 34.0 } else { 26.0 };
+                ui.spacing_mut().item_spacing.x = 6.0;
+                ui.spacing_mut().button_padding = egui::vec2(14.0, 7.0);
+                let btn_h = if cfg!(target_os = "android") { 34.0 } else { 27.0 };
                 let max_btn = if is_maximized {
-                    egui::Button::new(RichText::new("⤡ Exit").size(13.0).strong().color(pal.text_on_accent))
+                    egui::Button::new(RichText::new("⤡  Done").size(12.5).strong().color(pal.text_on_accent))
                         .fill(pal.accent)
-                        .min_size(egui::vec2(72.0, btn_h))
+                        .corner_radius(egui::CornerRadius::same(999))
+                        .min_size(egui::vec2(70.0, btn_h))
                 } else {
-                    egui::Button::new(RichText::new("⛶ Full").size(13.0).color(pal.text))
+                    egui::Button::new(RichText::new("⛶  Full").size(12.5).color(pal.text))
                         .fill(pal.pill_bg)
-                        .min_size(egui::vec2(72.0, btn_h))
+                        .corner_radius(egui::CornerRadius::same(999))
+                        .min_size(egui::vec2(70.0, btn_h))
                 };
                 if ui
                     .add(max_btn)
@@ -1363,12 +1445,14 @@ impl Editor {
                 }
 
                 let orient_btn = if is_portrait {
-                    egui::Button::new(RichText::new("↻ Port").size(13.0).strong().color(pal.text_on_accent))
+                    egui::Button::new(RichText::new("↻  Portrait").size(12.5).strong().color(pal.text_on_accent))
                         .fill(pal.accent)
-                        .min_size(egui::vec2(74.0, btn_h))
+                        .corner_radius(egui::CornerRadius::same(999))
+                        .min_size(egui::vec2(84.0, btn_h))
                 } else {
-                    egui::Button::new(RichText::new("↻ Land").size(13.0).color(pal.text))
+                    egui::Button::new(RichText::new("↻  Land").size(12.5).color(pal.text))
                         .fill(pal.pill_bg)
+                        .corner_radius(egui::CornerRadius::same(999))
                         .min_size(egui::vec2(74.0, btn_h))
                 };
                 if ui
@@ -1380,13 +1464,15 @@ impl Editor {
                 }
 
                 let find_btn = if buf.find.open {
-                    egui::Button::new(RichText::new("Find").size(13.0).strong().color(pal.text_on_accent))
+                    egui::Button::new(RichText::new("Find").size(12.5).strong().color(pal.text_on_accent))
                         .fill(pal.accent)
-                        .min_size(egui::vec2(56.0, btn_h))
+                        .corner_radius(egui::CornerRadius::same(999))
+                        .min_size(egui::vec2(58.0, btn_h))
                 } else {
-                    egui::Button::new(RichText::new("Find").size(13.0).color(pal.text))
+                    egui::Button::new(RichText::new("Find").size(12.5).color(pal.text))
                         .fill(pal.pill_bg)
-                        .min_size(egui::vec2(56.0, btn_h))
+                        .corner_radius(egui::CornerRadius::same(999))
+                        .min_size(egui::vec2(58.0, btn_h))
                 };
                 if ui
                     .add(find_btn)
@@ -1533,13 +1619,14 @@ impl Editor {
             egui::Frame::new()
                 .fill(pal.bar)
                 .stroke(Stroke::new(1.0, pal.border))
-                .corner_radius(4.0)
-                .inner_margin(egui::Margin::symmetric(8, 4))
+                .corner_radius(egui::CornerRadius::same(12.0))
+                .inner_margin(egui::Margin::symmetric(10, 6))
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 8.0;
                         let arrow = if buf.find.show_replace { "▾" } else { "▸" };
                         if ui
-                            .small_button(arrow)
+                            .add(egui::Button::new(arrow).corner_radius(egui::CornerRadius::same(8.0)).min_size(egui::vec2(28.0, 28.0)))
                             .on_hover_text("Toggle Replace (Ctrl+H)")
                             .clicked()
                         {
@@ -1607,20 +1694,20 @@ impl Editor {
                         }
 
                         if ui
-                            .add_enabled(!matches.is_empty(), egui::Button::new("◀").small())
+                            .add_enabled(!matches.is_empty(), egui::Button::new("◀").corner_radius(egui::CornerRadius::same(8.0)).min_size(egui::vec2(30.0, 28.0)))
                             .on_hover_text("Previous Match (Shift+Enter)")
                             .clicked()
                         {
                             jump_delta = Some(-1);
                         }
                         if ui
-                            .add_enabled(!matches.is_empty(), egui::Button::new("▶").small())
+                            .add_enabled(!matches.is_empty(), egui::Button::new("▶").corner_radius(egui::CornerRadius::same(8.0)).min_size(egui::vec2(30.0, 28.0)))
                             .on_hover_text("Next Match (Enter)")
                             .clicked()
                         {
                             jump_delta = Some(1);
                         }
-                        if ui.small_button("✕").on_hover_text("Close (Esc)").clicked() {
+                        if ui.add(egui::Button::new("✕").corner_radius(egui::CornerRadius::same(8.0)).min_size(egui::vec2(28.0, 28.0))).on_hover_text("Close (Esc)").clicked() {
                             close_find = true;
                         }
                     });
@@ -1760,11 +1847,11 @@ impl Editor {
             egui::Frame::new()
                 .fill(pal.bar)
                 .stroke(Stroke::new(1.0, pal.border))
-                .corner_radius(4.0)
-                .inner_margin(egui::Margin::symmetric(8, 4))
+                .corner_radius(egui::CornerRadius::same(12.0))
+                .inner_margin(egui::Margin::symmetric(10, 6))
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new("Go to Line:").small().color(pal.text_dim));
+                        ui.label(RichText::new("Go to Line").small().strong().color(pal.text_dim));
                         let resp = ui.add(
                             egui::TextEdit::singleline(&mut buf.goto_bar.input)
                                 .id(goto_id)
@@ -2637,8 +2724,8 @@ impl Editor {
 
         // Render touch-friendly Luau autocomplete popup when open.
         if buf.ac.open && !buf.ac.items.is_empty() {
-            let popup_w = 270.0_f32;
-            let row_height = 30.0_f32; // >= 28pt for Android touch ergonomics
+            let popup_w = 300.0_f32;
+            let row_height = 34.0_f32; // comfortable tap target on tablets/phones
             let visible_rows = buf.ac.items.len().min(7);
             let est_h = (visible_rows as f32 * row_height + 12.0).min(230.0);
             let screen = ui.ctx().content_rect();
@@ -2659,8 +2746,8 @@ impl Editor {
                     egui::Frame::popup(ui.style())
                         .fill(pal.popup_bg)
                         .stroke(Stroke::new(1.0, pal.border))
-                        .corner_radius(6.0)
-                        .inner_margin(egui::Margin::same(4))
+                        .corner_radius(egui::CornerRadius::same(14.0))
+                        .inner_margin(egui::Margin::same(6))
                         .show(ui, |ui| {
                             ui.set_min_width(popup_w);
                             ui.set_max_width(popup_w);
@@ -2673,7 +2760,7 @@ impl Editor {
                                     for (idx, item) in buf.ac.items.iter().enumerate() {
                                         let is_sel = idx == buf.ac.selected;
                                         let (rect, resp) = ui.allocate_exact_size(
-                                            egui::vec2(popup_w - 8.0, row_height),
+                                            egui::vec2(popup_w - 12.0, row_height),
                                             egui::Sense::click(),
                                         );
                                         if is_sel || resp.hovered() {
@@ -2682,16 +2769,16 @@ impl Editor {
                                             } else {
                                                 pal.hover
                                             };
-                                            ui.painter().rect_filled(rect, 4.0, fill);
+                                            ui.painter().rect_filled(rect, 9.0, fill);
                                         }
                                         let (badge, badge_color) = item.kind.badge();
                                         let badge_rect = egui::Rect::from_min_size(
-                                            egui::pos2(rect.left() + 4.0, rect.center().y - 9.0),
-                                            egui::vec2(28.0, 18.0),
+                                            egui::pos2(rect.left() + 5.0, rect.center().y - 10.0),
+                                            egui::vec2(30.0, 20.0),
                                         );
                                         ui.painter().rect_filled(
                                             badge_rect,
-                                            3.0,
+                                            egui::CornerRadius::same(6.0),
                                             Color32::from_rgba_unmultiplied(
                                                 badge_color.r(),
                                                 badge_color.g(),
