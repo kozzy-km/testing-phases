@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use egui::text::{LayoutJob, TextFormat};
-use egui::{Color32, FontId, RichText, Stroke};
+use egui::{Color32, FontId, RichText, Stroke, Vec2};
 use rbx_dom_weak::types::{Ref, Variant};
 
 use crate::app::Editor;

@@ -688,10 +688,10 @@ impl Editor {
                     self.game.log.clear();
                     st.log_cleared();
                 }
+                if chip_clicked {
+                    self.open_sync_warning_dialog();
+                }
             });
-        if chip_clicked {
-            self.open_sync_warning_dialog();
-        }
         // The Run row: a Luau line wired to the real edit-VM eval path
         // (the same one the Command Bar uses).
         egui::Panel::bottom(egui::Id::new("output_cmd_row"))
