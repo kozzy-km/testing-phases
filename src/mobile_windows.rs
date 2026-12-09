@@ -51,7 +51,7 @@ pub const RESIZE_EDGE_HIT_TOUCH: f32 = 18.0;
 /// Edge resize strip thickness in desktop mode.
 pub const RESIZE_EDGE_HIT_DESKTOP: f32 = 8.0;
 
-const WINDOW_CORNER_RADIUS: u8 = 6;
+const WINDOW_CORNER_RADIUS: u8 = 10;
 const PLACEMENT_MARGIN: f32 = 10.0;
 const PLACEMENT_GAP: f32 = 8.0;
 /// Fast ease-out cubic animation duration (155ms) for window appear and collapse/expand.
@@ -1358,10 +1358,10 @@ impl MobileWindowManager {
                     } else {
                         pal.panel_alt
                     };
-                    painter.rect_filled(layout.min_rect, CornerRadius::same(4), min_fill);
+                    painter.rect_filled(layout.min_rect, CornerRadius::same(7), min_fill);
                     painter.rect_stroke(
                         layout.min_rect,
-                        CornerRadius::same(4),
+                        CornerRadius::same(7),
                         Stroke::new(1.0, pal.border),
                         StrokeKind::Inside,
                     );
@@ -1387,10 +1387,10 @@ impl MobileWindowManager {
                     } else {
                         pal.panel_alt
                     };
-                    painter.rect_filled(layout.dock_rect, CornerRadius::same(4), dock_fill);
+                    painter.rect_filled(layout.dock_rect, CornerRadius::same(7), dock_fill);
                     painter.rect_stroke(
                         layout.dock_rect,
-                        CornerRadius::same(4),
+                        CornerRadius::same(7),
                         Stroke::new(1.0, pal.border),
                         StrokeKind::Inside,
                     );
@@ -1418,10 +1418,10 @@ impl MobileWindowManager {
                     } else {
                         pal.panel_alt
                     };
-                    painter.rect_filled(layout.close_rect, CornerRadius::same(4), close_fill);
+                    painter.rect_filled(layout.close_rect, CornerRadius::same(7), close_fill);
                     painter.rect_stroke(
                         layout.close_rect,
-                        CornerRadius::same(4),
+                        CornerRadius::same(7),
                         Stroke::new(1.0, pal.border),
                         StrokeKind::Inside,
                     );

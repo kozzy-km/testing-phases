@@ -4952,7 +4952,11 @@ impl RustudioApp {
                 w.track(&vctx);
                 let key = w.key.clone();
                 egui::CentralPanel::default()
-                    .frame(egui::Frame::new().fill(theme::current().canvas))
+                    .frame(
+                        egui::Frame::new()
+                            .fill(theme::current().canvas)
+                            .stroke(egui::Stroke::new(1.0, theme::current().border)),
+                    )
                     .show(ui, |ui| {
                         DockArea::new(&mut w.dock)
                             .id(egui::Id::new(("panel_window_dock", &key)))

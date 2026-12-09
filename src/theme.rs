@@ -855,8 +855,8 @@ pub fn visuals_for(p: &ThemePalette) -> egui::Visuals {
     v.panel_fill = p.panel;
     v.window_fill = p.popup_bg;
     v.window_stroke = Stroke::new(1.0, p.border);
-    v.window_corner_radius = CornerRadius::same(8);
-    v.menu_corner_radius = CornerRadius::same(6);
+    v.window_corner_radius = CornerRadius::same(12);
+    v.menu_corner_radius = CornerRadius::same(8);
     let shadow_color = p
         .overlay_scrim
         .gamma_multiply(if p.is_light { 0.45 } else { 0.72 });
@@ -957,8 +957,8 @@ pub fn dock_style_for_style(style: &egui::Style) -> egui_dock::Style {
     s.tab_bar.hline_color = p.divider;
     s.tab_bar.height = if cfg!(target_os = "android") { 28.0 } else { 26.0 };
     s.tab_bar.corner_radius = CornerRadius {
-        nw: 8,
-        ne: 8,
+        nw: 10,
+        ne: 10,
         sw: 0,
         se: 0,
     };
@@ -968,8 +968,8 @@ pub fn dock_style_for_style(style: &egui::Style) -> egui_dock::Style {
     s.tab.active.text_color = p.text;
     s.tab.active.outline_color = p.border;
     s.tab.active.corner_radius = CornerRadius {
-        nw: 6,
-        ne: 6,
+        nw: 8,
+        ne: 8,
         sw: 0,
         se: 0,
     };
@@ -977,8 +977,8 @@ pub fn dock_style_for_style(style: &egui::Style) -> egui_dock::Style {
     s.tab.focused.text_color = p.text;
     s.tab.focused.outline_color = p.accent;
     s.tab.focused.corner_radius = CornerRadius {
-        nw: 6,
-        ne: 6,
+        nw: 8,
+        ne: 8,
         sw: 0,
         se: 0,
     };
@@ -992,8 +992,8 @@ pub fn dock_style_for_style(style: &egui::Style) -> egui_dock::Style {
     s.tab.tab_body.corner_radius = CornerRadius {
         nw: 0,
         ne: 0,
-        sw: 8,
-        se: 8,
+        sw: 10,
+        se: 10,
     };
     s.tab.tab_body.inner_margin = egui::Margin::same(4);
     s.separator.width = if cfg!(target_os = "android") { 6.0 } else { 4.0 };
