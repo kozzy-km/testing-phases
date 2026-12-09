@@ -530,6 +530,10 @@ impl Editor {
         self.ui_rects.insert("output.panel", ui.max_rect());
         self.flush_output_changes();
         let pal = crate::studio_ui::theme::current();
+        // Owned values taken before `st` borrows the view, so the header
+        // closure doesn't need conflicting `&self`/`&mut self` captures.
+        let live_chip = self.live_chip();
+        let mut chip_clicked = false;
         let st = &mut self.output_view;
         egui::Frame::new()
             .fill(pal.bar)
@@ -587,8 +591,6 @@ impl Editor {
                 };
 
         let mut cleared = false;
-        let live_chip = self.live_chip();
-        let mut chip_clicked = false;
         let paint_chip = |ui: &mut egui::Ui, live_chip: &Option<crate::cloud_ui::live_status::LiveChip>, chip_clicked: &mut bool| {
             let Some(chip) = live_chip else { return };
             if chip.clickable {
@@ -688,10 +690,10 @@ impl Editor {
                     self.game.log.clear();
                     st.log_cleared();
                 }
-                if chip_clicked {
-                    self.open_sync_warning_dialog();
-                }
             });
+        if chip_clicked {
+            self.open_sync_warning_dialog();
+        }
         // The Run row: a Luau line wired to the real edit-VM eval path
         // (the same one the Command Bar uses).
         egui::Panel::bottom(egui::Id::new("output_cmd_row"))
