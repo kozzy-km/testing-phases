@@ -521,6 +521,20 @@ pub mod touch {
         });
     }
 
+    /// The zoom "Auto" aims for: [`FIT_POINTS`] across the screen's longer
+    /// side, rounded to 0.05, clamped to [`ZOOM_RANGE`]. `None` when the
+    /// viewport isn't known yet.
+    pub(crate) fn auto_zoom_target(ctx: &egui::Context) -> Option<f32> {
+        let rect = ctx.content_rect();
+        if !rect.is_positive() {
+            return None;
+        }
+        let native = ctx.native_pixels_per_point().unwrap_or(1.0).max(0.5);
+        let longer_px = rect.width().max(rect.height()) * ctx.pixels_per_point();
+        let zoom = (longer_px / (native * FIT_POINTS)).clamp(*ZOOM_RANGE.start(), *ZOOM_RANGE.end());
+        Some((zoom * 20.0).round() / 20.0)
+    }
+
     /// The first frame with a window: the zoom that fits [`FIT_POINTS`]
     /// across the longer side of the screen (landscape), once per fresh
     /// layout.
@@ -544,15 +558,10 @@ pub mod touch {
         if !ed.auto_zoom {
             return;
         }
-        let rect = ctx.content_rect();
-        if !rect.is_positive() {
+        let Some(zoom) = auto_zoom_target(ctx) else {
             return;
-        }
-        let native = ctx.native_pixels_per_point().unwrap_or(1.0).max(0.5);
-        let longer_px = rect.width().max(rect.height()) * ctx.pixels_per_point();
-        let zoom = (longer_px / (native * FIT_POINTS)).clamp(*ZOOM_RANGE.start(), *ZOOM_RANGE.end());
-        let zoom = (zoom * 20.0).round() / 20.0;
-        log::info!("first run: {longer_px:.0} px across at density {native:.2}: zoom {zoom:.2}");
+        };
+        log::info!("first run: zoom {zoom:.2}");
         ed.ui.zoom = zoom;
         ed.auto_zoom = false;
     }

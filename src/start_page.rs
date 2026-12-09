@@ -94,6 +94,8 @@ pub struct StartPage {
     lists: HashMap<ExperienceSource, Paged>,
     groups: Option<Result<Vec<GroupInfo>, String>>,
     icons: HashMap<u64, egui::TextureHandle>,
+    /// When each icon landed, for its fade-in from the skeleton.
+    icon_fades: HashMap<u64, std::time::Instant>,
     icons_asked: HashSet<u64>,
     /// Whether the lists were loaded for a signed-in session yet.
     loaded_signed_in: bool,
@@ -254,6 +256,7 @@ impl Default for StartPage {
             lists: HashMap::new(),
             groups: None,
             icons: HashMap::new(),
+            icon_fades: HashMap::new(),
             icons_asked: HashSet::new(),
             loaded_signed_in: false,
             templates: templates::measured(),
@@ -341,6 +344,8 @@ impl StartPage {
     }
 
     fn poll(&mut self, ctx: &egui::Context) -> Vec<Experience> {
+        // Fade bookkeeping for icons that finished fading in long ago.
+        self.icon_fades.retain(|_, t| t.elapsed().as_secs_f32() < 2.0);
         let mut arrived_experiences = Vec::new();
         while let Ok(m) = self.rx.try_recv() {
             match m {
@@ -363,6 +368,7 @@ impl StartPage {
                 Msg::Icon(u, img) => {
                     let t = ctx.load_texture(format!("start_icon_{u}"), img, egui::TextureOptions::LINEAR);
                     self.icons.insert(u, t);
+                    self.icon_fades.insert(u, std::time::Instant::now());
                 }
                 Msg::Templates(Ok(list)) => self.templates = list,
                 Msg::Templates(Err(_)) => {}
@@ -1828,7 +1834,12 @@ impl Editor {
                         .unwrap_or(o.experience.as_str());
                     let sub = format!("Opened {}", ago(now, recent[i].opened_at));
                     let icon = self.start.icons.get(&o.universe_id).map(|t| (t.id(), t.size_vec2()));
-                    let r = card(ui, card_w, &display_name, &sub, |p, rect| icon_thumb(p, rect, icon, &display_name));
+                    let fade = icon_fade(&self.start.icon_fades, o.universe_id);
+                    let shimmer_time = ui.ctx().input(|i| i.time);
+                    if icon.is_none() || fade < 1.0 {
+                        ui.ctx().request_repaint_after(std::time::Duration::from_millis(16));
+                    }
+                    let r = card(ui, card_w, &display_name, &sub, |p, rect| icon_thumb(p, rect, icon, &display_name, fade, shimmer_time));
                     let r = r.on_hover_text(format!(
                         "{} by {}\nplace {} · universe {}",
                         exp_title,
@@ -2069,10 +2080,21 @@ impl Editor {
         let allow_dnd = !cfg!(target_os = "android") || rustudio_engine::touch_input::kbm_active();
         let sense = if allow_dnd { Sense::click_and_drag() } else { Sense::click() };
         let (r, resp) = ui.allocate_exact_size(Vec2::new(card_w, CARD_H * crate::start_fx::metrics().scale), sense);
+        let icon_id = match e {
+            Entry::Roblox(t) => Some(t.universe_id),
+            Entry::Custom(_) => None,
+        };
         let thumb = match e {
             Entry::Roblox(t) => self.start.icons.get(&t.universe_id).map(|x| (x.id(), x.size_vec2())),
             Entry::Custom(c) => c.thumb.clone().or(c.preview.clone()).and_then(|p| self.template_thumb(ui.ctx(), &p)),
         };
+        // The baseplate's art fades in from the skeleton the moment it
+        // lands; until then the card shimmers instead of showing letters.
+        let fade = icon_id.map_or(1.0, |id| icon_fade(&self.start.icon_fades, id));
+        let shimmer_time = ui.ctx().input(|i| i.time);
+        if thumb.is_none() || fade < 1.0 {
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(16));
+        }
         let sub = match e {
             Entry::Roblox(t) => rustudio_core::i18n::t(t.kind.label()).to_uppercase(),
             Entry::Custom(_) => rustudio_core::i18n::t("My Template").to_uppercase(),
@@ -2084,7 +2106,7 @@ impl Editor {
         let hov = ui.rect_contains_pointer(r) && !dragging && !carrying;
         let title = if renaming { "" } else { e.name() };
         paint_card(ui, r, hov, title, "", Some(&sub), |p, tr| match e {
-            Entry::Roblox(t) => icon_thumb(p, tr, thumb, &t.name),
+            Entry::Roblox(t) => icon_thumb(p, tr, thumb, &t.name, fade, shimmer_time),
             Entry::Custom(c) => custom_thumb(p, tr, thumb, c.thumb.is_none() && c.preview.is_some(), &c.name),
         });
         let p = ui.painter().with_clip_rect(r.expand(GAP));
@@ -2422,8 +2444,13 @@ impl Editor {
                 format!("Updated {}", e.updated.get(..10).unwrap_or(&e.updated))
             };
             let icon = self.start.icons.get(&e.id).map(|t| (t.id(), t.size_vec2()));
+            let fade = icon_fade(&self.start.icon_fades, e.id);
+            let shimmer_time = ui.ctx().input(|i| i.time);
+            if icon.is_none() || fade < 1.0 {
+                ui.ctx().request_repaint_after(std::time::Duration::from_millis(16));
+            }
             let r = card(ui, card_w, &e.name, &sub, |p, rect| {
-                icon_thumb(p, rect, icon, &e.name);
+                icon_thumb(p, rect, icon, &e.name, fade, shimmer_time);
                 if e.team_create == Some(true) {
                     let b = Rect::from_min_size(rect.min + Vec2::new(6.0, 6.0), Vec2::new(86.0, 18.0));
                     p.rect_filled(b, CornerRadius::same(3), Color32::from_black_alpha(180));
@@ -3031,30 +3058,57 @@ fn group_id(key: &str) -> Option<u64> {
 
 /// The experience's art, full-bleed: the card IS the picture. A square
 /// thumbnail cover-crops to the card's shape (no stretching), over a soft
-/// glow; until it loads, a tinted letter tile fills the same frame. The
-/// darkened name plate is painted by `paint_card` on top.
-fn icon_thumb(p: &egui::Painter, r: Rect, icon: Option<(egui::TextureId, Vec2)>, name: &str) {
+/// glow, fading up as the art lands; until it does, a shimmer sweeps the
+/// frame instead of a letter. The darkened name plate is painted by
+/// `paint_card` on top.
+fn icon_thumb(p: &egui::Painter, r: Rect, icon: Option<(egui::TextureId, Vec2)>, _name: &str, fade: f32, time: f64) {
     p.rect_filled(r, CornerRadius::same(16), theme::current().panel_alt);
     crate::motion::radial_glow(p, Pos2::new(r.center().x, r.min.y + r.height() * 0.38), r.width() * 0.78, Color32::WHITE, 0.05);
-    let uv = icon.map(|(_, size)| cover_uv_src(r, size)).unwrap_or_else(|| cover_uv(r));
     match icon {
-        Some((t, _)) => {
-            p.add(egui::epaint::RectShape::filled(r, CornerRadius::same(16), Color32::WHITE).with_texture(t, uv));
+        Some((t, size)) => {
+            // The art lands: fade it up from the skeleton rather than
+            // popping the card over in one frame (the shape tint carries
+            // the fade: this painter is shared, not mutable).
+            let tint = if fade < 0.999 {
+                egui::Color32::from_white_alpha((fade.clamp(0.0, 1.0) * 255.0) as u8)
+            } else {
+                Color32::WHITE
+            };
+            p.add(egui::epaint::RectShape::filled(r, CornerRadius::same(16), tint).with_texture(t, cover_uv_src(r, size)));
         }
-        None => {
-            let h = name.bytes().fold(7u32, |a, b| a.wrapping_mul(31).wrapping_add(b as u32));
-            let c = Color32::from_rgb(60 + (h % 90) as u8, 70 + ((h >> 8) % 80) as u8, 110 + ((h >> 16) % 100) as u8);
-            p.rect_filled(r, CornerRadius::same(16), c);
-            let letter: String = name.chars().next().map(|c| c.to_uppercase().collect()).unwrap_or_default();
-            p.text(
-                Pos2::new(r.center().x, r.center().y - r.height() * 0.10),
-                egui::Align2::CENTER_CENTER,
-                letter,
-                egui::FontId::proportional(46.0),
-                Color32::from_white_alpha(235),
-            );
-        }
+        None => skeleton_shimmer(p, r, time),
     }
+}
+
+/// Time since the icon landed, eased over ~0.38 s — 1.0 once it has fully
+/// faded in, or immediately for custom art that was never loading.
+fn icon_fade(fades: &std::collections::HashMap<u64, std::time::Instant>, id: u64) -> f32 {
+    fades
+        .get(&id)
+        .copied()
+        .map(|t| crate::motion::progress(t.elapsed().as_secs_f32(), 0.38))
+        .unwrap_or(1.0)
+}
+
+/// The placeholder while a baseplate's thumbnail is still in flight: a
+/// brand-lit band sweeping across the card, so it reads as loading instead
+/// of as a missing asset or a broken initial.
+fn skeleton_shimmer(p: &egui::Painter, r: Rect, time: f64) {
+    // ~1.6 s per sweep; the band re-enters only once it has fully exited,
+    // so the wrap is never seen.
+    let period = 1.6;
+    let t = ((time % period) / period) as f32;
+    let band_w = (r.width() * 0.42).max(60.0);
+    let travel = r.width() + 2.0 * band_w;
+    let x = r.min.x - band_w + t * travel;
+    let clip = p.with_clip_rect(r);
+    let band = Rect::from_min_max(Pos2::new(x, r.min.y), Pos2::new(x + band_w, r.max.y));
+    clip.rect_filled(band, CornerRadius::same(16), Color32::from_white_alpha(17));
+    let core = Rect::from_min_max(
+        Pos2::new(x + band_w * 0.30, r.min.y),
+        Pos2::new(x + band_w * 0.70, r.max.y),
+    );
+    clip.rect_filled(core, CornerRadius::same(16), Color32::from_white_alpha(15));
 }
 
 #[cfg(test)]

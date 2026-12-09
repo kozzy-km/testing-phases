@@ -5752,10 +5752,24 @@ impl RustudioApp {
             }
         }
         let ed = &mut self.ed;
-        if let Some(scale) = rustudio_core::rustudio_settings::ui_scale() {
-            ed.ui.zoom = scale;
-            ed.auto_zoom = false;
+        // Auto (the default) fits the screen again every frame instead of
+        // sticking at whatever pin Interface size was set to last: Android's
+        // fit-to-viewport zoom, 1.0 on desktop. Applies immediately with no
+        // restart, in both directions.
+        match rustudio_core::rustudio_settings::ui_scale() {
+            Some(scale) => ed.ui.zoom = scale,
+            None => {
+                #[cfg(target_os = "android")]
+                {
+                    ed.ui.zoom = crate::android::touch::auto_zoom_target(&ctx).unwrap_or(1.0);
+                }
+                #[cfg(not(target_os = "android"))]
+                {
+                    ed.ui.zoom = 1.0;
+                }
+            }
         }
+        ed.auto_zoom = false;
         if (ctx.zoom_factor() - ed.ui.zoom).abs() > 1e-3 {
             ctx.set_zoom_factor(ed.ui.zoom);
             ctx.request_repaint();
@@ -5841,6 +5855,17 @@ impl RustudioApp {
             }
             self.watchdog.complete();
             return;
+        }
+        // The first-launch flourish fading out: the Start Page draws under it
+        // (we fell through), the dying veil sits on top and input passes to
+        // the page once this finishes.
+        if self.welcome.is_leaving() {
+            let status = crate::welcome::AccountStatus {
+                signed_in: ed.game.account.signed_in(),
+                busy: ed.game.account.busy(),
+                dialog_open: ed.game.account.open,
+            };
+            self.welcome.show(&ctx, status);
         }
         // The Start Page replaces the editor's chrome until something opens.
         if ed.start_page_ui(ui) {
