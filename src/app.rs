@@ -5919,6 +5919,24 @@ impl RustudioApp {
             };
             #[cfg(not(target_os = "android"))]
             let top_notch: i8 = 0;
+            // The Script Editor's status bar is rendered on the root (not
+            // inside the fullscreen panel): its child frame overflows below
+            // the screen on edge-to-edge Android, and the bar is
+            // unreachable. On the root it sits flush at the window's bottom
+            // edge and everything above shares what's left.
+            if let Some(r) = self.ed.maximized_script() {
+                let editor_id = egui::Id::new(("script_text", r));
+                let class = self
+                    .ed
+                    .game
+                    .doc
+                    .dom
+                    .get_by_ref(r)
+                    .map(|i| i.class.to_string())
+                    .unwrap_or_else(|| "Script".to_string());
+                let pal = theme::current();
+                self.ed.script_status_bar_ui(ui, r, editor_id, &class, &pal);
+            }
             egui::CentralPanel::default()
                 .frame(
                     egui::Frame::new()

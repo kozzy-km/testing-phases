@@ -1432,6 +1432,79 @@ impl Editor {
         true
     }
 
+    /// Renders the slim status bar as a bottom panel of the provided `ui`
+    /// (the root of the window for the maximized Script Editor, a docked
+    /// panel's own ui otherwise): caret position on the left, document facts
+    /// on the right. Reads the TextEdit state before this frame's edit lands,
+    /// so the caret can lag by a frame — gentle.
+    pub fn script_status_bar_ui(
+        &mut self,
+        ui: &mut egui::Ui,
+        r: Ref,
+        editor_id: egui::Id,
+        class: &str,
+        pal: &crate::studio_ui::theme::ThemePalette,
+    ) {
+        let Some(buf) = self.scripts.bufs.get(&r) else { return };
+        let cursor_idx = egui::TextEdit::load_state(ui.ctx(), editor_id)
+            .and_then(|st| st.cursor.char_range())
+            .map(|cr| cr.primary.index.0);
+        let (line_no, col_no, total_lines) = match cursor_idx {
+            Some(idx) => {
+                let mut line = 1usize;
+                let mut col = 1usize;
+                for (pos, ch) in buf.text.chars().enumerate() {
+                    if pos >= idx {
+                        break;
+                    }
+                    if ch == '\n' {
+                        line += 1;
+                        col = 1;
+                    } else {
+                        col += 1;
+                    }
+                }
+                (line, col, buf.text.split('\n').count().max(1))
+            }
+            None => (1, 1, buf.text.split('\n').count().max(1)),
+        };
+        egui::Panel::bottom(egui::Id::new(("script_status_bar", r)))
+            .exact_size(22.0)
+            .frame(
+                egui::Frame::new()
+                    .fill(pal.script_gutter)
+                    .stroke(Stroke::new(1.0, pal.border_subtle))
+                    .inner_margin(egui::Margin::symmetric(8, 3)),
+            )
+            .show(ui, |ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new(format!("Ln {line_no}, Col {col_no}"))
+                            .monospace()
+                            .size(10.0)
+                            .color(pal.text_dim),
+                    );
+                    ui.separator();
+                    ui.label(
+                        RichText::new(format!("{total_lines} lines")).size(9.5).color(pal.text_dim),
+                    );
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.spacing_mut().item_spacing.x = 4.0;
+                        ui.label(
+                            RichText::new(class).size(9.5).color(pal.text_dim),
+                        );
+                        ui.separator();
+                        ui.label(
+                            RichText::new(if buf.error.is_some() { "●  errors" } else { "●  clean" })
+                                .size(9.5)
+                                .color(if buf.error.is_some() { pal.danger } else { pal.success }),
+                        );
+                    });
+                });
+            });
+    }
+
     /// Returns whether the user prefers Portrait orientation while scripting.
     pub fn is_script_portrait(&self) -> bool {
         self.scripts.script_portrait
@@ -1619,71 +1692,18 @@ impl Editor {
         let mut toggle_maximize = false;
         let mut toggle_portrait = false;
 
-        let pal = crate::studio_ui::theme::current();
-        let Some(buf) = self.scripts.bufs.get_mut(&r) else { return };
-
         // A slim status bar pinned to the bottom edge: caret position on the
         // left, document facts on the right. Reads the TextEdit state before
         // this frame's edit lands, so the caret can lag by a frame — gentle.
-        {
-            let cursor_idx = egui::TextEdit::load_state(ui.ctx(), editor_id)
-                .and_then(|st| st.cursor.char_range())
-                .map(|cr| cr.primary.index.0);
-            let (line_no, col_no, total_lines) = match cursor_idx {
-                Some(idx) => {
-                    let mut line = 1usize;
-                    let mut col = 1usize;
-                    for (pos, ch) in buf.text.chars().enumerate() {
-                        if pos >= idx {
-                            break;
-                        }
-                        if ch == '\n' {
-                            line += 1;
-                            col = 1;
-                        } else {
-                            col += 1;
-                        }
-                    }
-                    (line, col, buf.text.split('\n').count().max(1))
-                }
-                None => (1, 1, buf.text.split('\n').count().max(1)),
-            };
-            egui::Panel::bottom(egui::Id::new(("script_status_bar", r)))
-                .exact_size(22.0)
-                .frame(
-                    egui::Frame::new()
-                        .fill(pal.script_gutter)
-                        .stroke(Stroke::new(1.0, pal.border_subtle))
-                        .inner_margin(egui::Margin::symmetric(8, 3)),
-                )
-                .show(ui, |ui| {
-                    ui.spacing_mut().item_spacing.x = 4.0;
-                    ui.horizontal(|ui| {
-                        ui.label(
-                            RichText::new(format!("Ln {line_no}, Col {col_no}"))
-                                .monospace()
-                                .size(10.0)
-                                .color(pal.text_dim),
-                        );
-                        ui.separator();
-                        ui.label(
-                            RichText::new(format!("{total_lines} lines")).size(9.5).color(pal.text_dim),
-                        );
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            ui.spacing_mut().item_spacing.x = 4.0;
-                            ui.label(
-                                RichText::new(&class).size(9.5).color(pal.text_dim),
-                            );
-                            ui.separator();
-                            ui.label(
-                                RichText::new(if buf.error.is_some() { "●  errors" } else { "●  clean" })
-                                    .size(9.5)
-                                    .color(if buf.error.is_some() { pal.danger } else { pal.success }),
-                            );
-                        });
-                    });
-                });
+        // The maximized Script Editor renders it on the root instead (its
+        // child frame overflows below the screen on edge-to-edge Android).
+        if self.scripts.maximized != Some(r) {
+            let pal = crate::studio_ui::theme::current();
+            self.script_status_bar_ui(ui, r, editor_id, &class, &pal);
         }
+
+        let pal = crate::studio_ui::theme::current();
+        let Some(buf) = self.scripts.bufs.get_mut(&r) else { return };
 
         // Symbol Outline (right column): declarations in the open script,
         // click a row to jump. Toggled from the toolbar.
