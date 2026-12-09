@@ -729,7 +729,7 @@ impl Editor {
                         if xh.hovered() {
                             ui.painter().rect_filled(xr, 6.0, pal.pill_hover);
                         }
-                        rustudio_engine::ti::paint(ui.painter(), xr.shrink(4.0), "x", if xh.hovered() { pal.text } else { pal.text_muted });
+                        crate::plush::paint(ui.painter(), xr.shrink(4.0), "x", if xh.hovered() { pal.text } else { pal.text_muted });
                         if xh.clicked() {
                             a.confirm_remove = Some(x.id);
                         }
@@ -862,7 +862,7 @@ impl Editor {
             }
         }
         let icon_col = if signed { pal.text_on_accent } else { pal.text };
-        rustudio_engine::ti::paint(ui.painter(), r.shrink(5.0), "user", icon_col);
+        crate::plush::paint(ui.painter(), r.shrink(5.0), "user", icon_col);
     }
 
 }
@@ -932,7 +932,7 @@ fn browser_signin_button(ui: &mut egui::Ui, enabled: bool) -> egui::Response {
     // Leading world chip.
     let chip = Rect::from_center_size(Pos2::new(r.min.x + 15.0 + 15.0, r.center().y), Vec2::splat(30.0));
     p.circle_filled(chip.center(), 15.0, crate::motion::fade(if enabled { pal.text_on_accent } else { pal.text_dim }, 0.18));
-    rustudio_engine::ti::paint(p, chip.shrink(8.0), "world", if enabled { pal.text_on_accent } else { pal.text_dim });
+    crate::plush::paint(p, chip.shrink(8.0), "world", if enabled { pal.text_on_accent } else { pal.text_dim });
     let tx = chip.max.x + 11.0;
     let fg = if enabled { pal.text_on_accent } else { pal.text_muted };
     p.text(Pos2::new(tx, r.center().y - 8.0), egui::Align2::LEFT_CENTER, t("Sign in with your browser"), crate::display::semibold(13.0), fg);
@@ -945,7 +945,7 @@ fn browser_signin_button(ui: &mut egui::Ui, enabled: bool) -> egui::Response {
     );
     // Trailing chevron, sliding a touch on hover.
     let ax = r.max.x - 16.0 - 4.0 * hov;
-    rustudio_engine::ti::paint(p, Rect::from_center_size(Pos2::new(ax, r.center().y), Vec2::splat(15.0)), "arrow-right", fg);
+    crate::plush::paint(p, Rect::from_center_size(Pos2::new(ax, r.center().y), Vec2::splat(15.0)), "arrow-right", fg);
     if resp.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
@@ -962,7 +962,7 @@ fn quiet_toggle(ui: &mut egui::Ui, open: bool, label: &str) -> egui::Response {
         ui.painter().rect_filled(r, egui::CornerRadius::same(7), crate::motion::fade(pal.hover, hov));
     }
     let col = crate::motion::mix(pal.text_muted, pal.text, hov);
-    rustudio_engine::ti::paint(ui.painter(), Rect::from_center_size(Pos2::new(r.min.x + 8.0 + 6.5, r.center().y), Vec2::splat(13.0)), if open { "chevron-up" } else { "chevron-down" }, col);
+    crate::plush::paint(ui.painter(), Rect::from_center_size(Pos2::new(r.min.x + 8.0 + 6.5, r.center().y), Vec2::splat(13.0)), if open { "chevron-up" } else { "chevron-down" }, col);
     ui.painter().text(Pos2::new(r.min.x + 25.0, r.center().y), egui::Align2::LEFT_CENTER, t(label), egui::FontId::proportional(11.5), col);
     if resp.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -994,7 +994,7 @@ fn key_signin_button(ui: &mut egui::Ui, enabled: bool, label: &str, pal: &theme:
     let lw = ui.painter().layout_no_wrap(label.to_string(), font.clone(), fg).size().x;
     let total = 14.0 + 5.0 + lw;
     let ix = r.center().x - total * 0.5;
-    rustudio_engine::ti::paint(p, Rect::from_center_size(Pos2::new(ix + 7.0, r.center().y), Vec2::splat(13.0)), "key", fg);
+    crate::plush::paint(p, Rect::from_center_size(Pos2::new(ix + 7.0, r.center().y), Vec2::splat(13.0)), "key", fg);
     p.text(Pos2::new(ix + 14.0 + 5.0, r.center().y), egui::Align2::LEFT_CENTER, label, font, fg);
     if resp.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -1025,7 +1025,7 @@ fn capsule_action(ui: &mut egui::Ui, icon: &str, label: &str, w: f32) -> egui::R
     let lw = ui.painter().layout_no_wrap(label.to_string(), font.clone(), pal.text).size().x;
     let total = 14.0 + 6.0 + lw;
     let ix = r.center().x - total * 0.5;
-    rustudio_engine::ti::paint(p, egui::Rect::from_center_size(egui::pos2(ix + 7.0, r.center().y), egui::vec2(14.0, 14.0)), icon, crate::motion::mix(pal.text_muted, pal.text, hov));
+    crate::plush::paint(p, egui::Rect::from_center_size(egui::pos2(ix + 7.0, r.center().y), egui::vec2(14.0, 14.0)), icon, crate::motion::mix(pal.text_muted, pal.text, hov));
     p.text(
         egui::pos2(ix + 14.0 + 6.0, r.center().y),
         egui::Align2::LEFT_CENTER,
@@ -1093,7 +1093,7 @@ fn pop_row(ui: &mut egui::Ui, icon: &str, label: &str, enabled: bool) -> egui::R
     }
     let c = if enabled { pal.text } else { pal.text_dim };
     let ir = egui::Rect::from_center_size(egui::pos2(r.min.x + 30.0, r.center().y), egui::vec2(17.0, 17.0));
-    rustudio_engine::ti::paint(ui.painter(), ir, icon, if enabled { pal.text_muted } else { pal.divider });
+    crate::plush::paint(ui.painter(), ir, icon, if enabled { pal.text_muted } else { pal.divider });
     ui.painter().text(egui::pos2(r.min.x + 52.0, r.center().y), egui::Align2::LEFT_CENTER, label, crate::display::regular(13.0), c);
     resp.on_hover_cursor(if enabled { egui::CursorIcon::PointingHand } else { egui::CursorIcon::Default })
 }

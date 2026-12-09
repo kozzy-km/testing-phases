@@ -43,7 +43,7 @@ fn medium(size: f32) -> FontId {
 }
 
 fn icon(p: &egui::Painter, r: Rect, name: &str, c: Color32) {
-    rustudio_engine::ti::paint(p, r, name, c);
+    crate::plush::paint(p, r, name, c);
 }
 
 fn kind_color(k: AssetKind) -> Color32 {

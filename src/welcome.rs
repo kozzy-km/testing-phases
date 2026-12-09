@@ -852,7 +852,7 @@ impl Welcome {
             p.rect_stroke(r, CornerRadius::same(18), Stroke::new(1.0, LINE), egui::StrokeKind::Inside);
             let badge = Rect::from_center_size(Pos2::new(r.min.x + 44.0, r.center().y), Vec2::splat(52.0));
             p.rect_filled(badge, CornerRadius::same(26), motion::fade(ACCENT, 0.16));
-            rustudio_engine::ti::paint(&p, badge.shrink(13.0), "pointer", ACCENT_HI);
+            crate::plush::paint(&p, badge.shrink(13.0), "pointer", ACCENT_HI);
             p.text(
                 Pos2::new(badge.max.x + 14.0, r.center().y - 10.0),
                 egui::Align2::LEFT_CENTER,
@@ -909,7 +909,7 @@ impl Welcome {
             p.rect_stroke(r, CornerRadius::same(18), Stroke::new(1.5, motion::fade(ACCENT, 0.6)), egui::StrokeKind::Inside);
             let badge = Rect::from_center_size(Pos2::new(r.min.x + 46.0, r.center().y), Vec2::splat(54.0));
             p.rect_filled(badge, CornerRadius::same(27), motion::fade(ACCENT, 0.16));
-            rustudio_engine::ti::paint(&p, badge.shrink(12.0), "circle-check", ACCENT_HI);
+            crate::plush::paint(&p, badge.shrink(12.0), "circle-check", ACCENT_HI);
             p.text(
                 Pos2::new(badge.max.x + 14.0, r.center().y - 10.0),
                 egui::Align2::LEFT_CENTER,
@@ -937,7 +937,7 @@ impl Welcome {
             p.rect_stroke(r, CornerRadius::same(18), Stroke::new(1.5, motion::fade(ACCENT, 0.55 + 0.35 * hover)), egui::StrokeKind::Inside);
             let badge = Rect::from_center_size(Pos2::new(r.min.x + 46.0, r.center().y), Vec2::splat(52.0));
             p.rect_filled(badge, CornerRadius::same(26), motion::fade(ACCENT, 0.18));
-            rustudio_engine::ti::paint(&p, badge.shrink(12.0), "cloud", ACCENT_HI);
+            crate::plush::paint(&p, badge.shrink(12.0), "cloud", ACCENT_HI);
             p.text(
                 Pos2::new(badge.max.x + 14.0, r.center().y - 10.0),
                 egui::Align2::LEFT_CENTER,
@@ -952,7 +952,7 @@ impl Welcome {
                 crate::display::medium(11.5),
                 MUTED,
             );
-            rustudio_engine::ti::paint(
+            crate::plush::paint(
                 &p,
                 Rect::from_center_size(Pos2::new(r.max.x - 22.0, r.center().y), Vec2::splat(18.0)),
                 "chevron-right",
@@ -973,7 +973,7 @@ impl Welcome {
             p.rect_stroke(r, CornerRadius::same(18), Stroke::new(1.0, LINE), egui::StrokeKind::Inside);
             let badge = Rect::from_center_size(Pos2::new(r.min.x + 46.0, r.center().y), Vec2::splat(52.0));
             p.rect_filled(badge, CornerRadius::same(26), CARD_HI);
-            rustudio_engine::ti::paint(&p, badge.shrink(12.0), "device-floppy", MUTED);
+            crate::plush::paint(&p, badge.shrink(12.0), "device-floppy", MUTED);
             p.text(
                 Pos2::new(badge.max.x + 14.0, r.center().y - 10.0),
                 egui::Align2::LEFT_CENTER,
@@ -988,7 +988,7 @@ impl Welcome {
                 crate::display::medium(11.5),
                 MUTED,
             );
-            rustudio_engine::ti::paint(
+            crate::plush::paint(
                 &p,
                 Rect::from_center_size(Pos2::new(r.max.x - 22.0, r.center().y), Vec2::splat(18.0)),
                 "chevron-right",
@@ -1077,7 +1077,7 @@ fn circle_button(ui: &mut egui::Ui, icon: &str, h: f32) -> bool {
         Stroke::new(1.0, LINE),
         egui::StrokeKind::Inside,
     );
-    rustudio_engine::ti::paint(
+    crate::plush::paint(
         ui.painter(),
         Rect::from_center_size(r.center(), Vec2::splat(24.0)),
         icon,
@@ -1459,7 +1459,7 @@ fn theme_card(ui: &mut egui::Ui, c: &ThemeChoice, selected: bool, w: f32) -> egu
     if selected {
         let tick = Rect::from_center_size(Pos2::new(r.max.x - 16.0, r.min.y + 16.0), Vec2::splat(21.0));
         p.circle_filled(tick.center(), 10.5, ACCENT);
-        rustudio_engine::ti::paint(&p, tick.shrink(3.0), "check", ON_ACCENT);
+        crate::plush::paint(&p, tick.shrink(3.0), "check", ON_ACCENT);
     }
     resp
 }

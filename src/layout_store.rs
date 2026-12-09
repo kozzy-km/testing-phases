@@ -22,7 +22,7 @@ use crate::app::{Editor, Harness, Tab};
 use crate::panels::{Home, Panels, Popped};
 use crate::studio_ui::{RibbonTab, RunType};
 
-const VERSION: u32 = 3;
+const VERSION: u32 = 5;
 /// How often a changed layout is written while running (and on exit).
 const SAVE_EVERY: Duration = Duration::from_secs(2);
 /// Minimum interval between full JSON change checks in `Saver::tick`.
@@ -214,21 +214,31 @@ pub fn enabled(h: &Harness) -> bool {
 
 /// Migrates an older saved layout to the current schema version.
 ///
-/// v2 -> v3 resets the dock tree, saved homes, popped windows, and minimized tray so
-/// upgraded users automatically receive the organized default dock layout (Explorer/Toolbox
-/// top-left, Output bottom-left, Properties/Asset Manager right, RuANIMATOR bottom), while
+/// v2/v3 -> v4 resets the dock tree, saved homes, popped windows, and minimized tray so
+/// upgraded users automatically receive the organized default dock layout (Output
+/// full-width at the very bottom row — the old bottom status line was removed), while
 /// preserving all user preferences (zoom, grid, snapping, dragger, joystick, virtual mouse,
 /// window geometry) and future user rearrangements.
+///
+/// v4 -> v5 repeats the reset for the Roblox Studio default arrangement: Explorer docked
+/// on the right above Properties, Toolbox on the left, Output full-width at the bottom and
+/// starting minimized on the bottom rail (fresh default). Floating windows
+/// (`floating_windows`) are reset as well, so windows placed by the old default (Explorer on
+/// the left) do not defeat the new positions. Preferences are preserved.
 pub fn migrate_layout(mut layout: Layout) -> Option<Layout> {
     match layout.version {
         VERSION => Some(layout),
-        2 => {
+        // 2, 3 and 4 reset the dock tree; v3 -> v4 additionally moved Output from the left
+        // column to the full-width bottom row; v4 -> v5 moves Explorer to the right column
+        // above Properties and starts Output minimized by default.
+        2 | 3 | 4 => {
             layout.version = VERSION;
             layout.dock = None;
             layout.homes.clear();
             layout.popped.clear();
             layout.minimized.clear();
             layout.minimized_sides.clear();
+            layout.floating_windows.clear();
             Some(layout)
         }
         _ => None,
@@ -685,25 +695,40 @@ mod tests {
     }
 
     #[test]
-    fn v2_layout_migrates_to_v3_preserving_preferences() {
-        let mut homes = HashMap::new();
-        homes.insert("output".into(), Home::With(vec!["explorer".into()]));
-        let v2 = Layout {
-            version: 2,
-            dock: Some(saved_dock(&default_dock())),
-            homes,
-            zoom: Some(1.35),
-            show_grid: Some(false),
-            minimized: vec![SavedTab::Output],
-            ..Default::default()
-        };
-        let migrated = migrate_layout(v2).expect("v2 should migrate to v3");
-        assert_eq!(migrated.version, VERSION);
-        assert!(migrated.dock.is_none(), "v2 dock should reset to organized default");
-        assert!(migrated.homes.is_empty());
-        assert!(migrated.minimized.is_empty());
-        assert_eq!(migrated.zoom, Some(1.35));
-        assert_eq!(migrated.show_grid, Some(false));
+    fn v2_v3_and_v4_layouts_migrate_to_current_preserving_preferences() {
+        for old_version in [2, 3, 4] {
+            let mut homes = HashMap::new();
+            homes.insert("output".into(), Home::With(vec!["explorer".into()]));
+            let v2 = Layout {
+                version: old_version,
+                dock: Some(saved_dock(&default_dock())),
+                homes,
+                zoom: Some(1.35),
+                show_grid: Some(false),
+                minimized: vec![SavedTab::Output],
+                floating_windows: vec![crate::mobile_windows::SavedFloatingWindow {
+                    id: "explorer".into(),
+                    tab: SavedTab::Explorer,
+                    title: "Explorer".into(),
+                    pos: [10.0, 10.0],
+                    size: [280.0, 220.0],
+                    min_size: [176.0, 116.0],
+                    collapsed: false,
+                    minimized: false,
+                    rail_side: Some(crate::panels::RailSide::Left),
+                    z_order: 1,
+                }],
+                ..Default::default()
+            };
+            let migrated = migrate_layout(v2).expect("old dock layout should migrate");
+            assert_eq!(migrated.version, VERSION);
+            assert!(migrated.dock.is_none(), "dock should reset to organized default");
+            assert!(migrated.homes.is_empty());
+            assert!(migrated.minimized.is_empty());
+            assert!(migrated.floating_windows.is_empty(), "floating windows reset with the dock");
+            assert_eq!(migrated.zoom, Some(1.35));
+            assert_eq!(migrated.show_grid, Some(false));
+        }
     }
 
     #[test]

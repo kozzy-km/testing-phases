@@ -108,7 +108,6 @@ pub struct HudStats {
     pub output_lines: usize,
     pub viewport_drawn: bool,
     pub toolbar_buttons: usize,
-    pub status_drawn: bool,
 }
 
 pub struct Harness {
@@ -505,7 +504,9 @@ pub struct RustudioApp {
 }
 
 /// Studio's starting layout, from the placement table (src/panels.rs):
-/// Explorer right, Properties under it, Output under the 3D view.
+/// Explorer right, Properties under it (Roblox Studio's default), Output
+/// full-width at the bottom (minimized onto the rail in fresh layouts; see
+/// `new_in`), Toolbox on the left.
 pub fn default_dock() -> DockState<Tab> {
     default_dock_for(rustudio_core::rustudio_settings::BuiltinToolChoices::default())
 }
@@ -513,10 +514,13 @@ pub fn default_dock() -> DockState<Tab> {
 pub fn default_dock_for(choices: rustudio_core::rustudio_settings::BuiltinToolChoices) -> DockState<Tab> {
     let mut dock = DockState::new(vec![Tab::Viewport]);
     let none = HashMap::new();
-    crate::panels::place(&mut dock, Tab::Explorer, &none);
+    // Toolbox first: Splits from the root are compounding fractions, so the
+    // right column (Explorer above Properties, Roblox Studio's default) lands
+    // last and keeps its absolute share.
     if choices.use_native(rustudio_core::rustudio_settings::BuiltinTool::Toolbox) {
         crate::panels::place(&mut dock, Tab::Toolbox, &none);
     }
+    crate::panels::place(&mut dock, Tab::Explorer, &none);
     for t in [Tab::Properties, Tab::Output] {
         crate::panels::place(&mut dock, t, &none);
     }
@@ -793,12 +797,24 @@ impl RustudioApp {
         let mut mobile_windows = crate::mobile_windows::MobileWindowManager::new().with_touch_mode(
             cfg!(target_os = "android") || rustudio_core::rustudio_settings::mobile_floating_windows(),
         );
+        // A fresh install — or one whose saved layout was reset by a schema
+        // migration (v4 -> v5: dock none) — starts the way Roblox Studio does:
+        // Explorer docked on the right above Properties, Output full-width at
+        // the bottom but closed — minimized onto the bottom rail, one tap to
+        // restore.
+        let mut fresh_layout = true;
         if !ed.harness.run.no_ui && crate::layout_store::enabled(&ed.harness) {
             let saved = crate::layout_store::load();
             if let Some(l) = &saved {
                 l.apply(&mut ed);
-                if let Some(d) = l.dock() {
-                    dock = d;
+                match l.dock() {
+                    Some(d) => {
+                        dock = d;
+                        fresh_layout = false;
+                    }
+                    // Migrated/reset layout: the default dock applies again, so
+                    // the fresh arrangement (Output minimized) applies too.
+                    None => {}
                 }
                 panels = l.panels(&dock);
                 if !l.floating_windows.is_empty() {
@@ -811,6 +827,15 @@ impl RustudioApp {
             layout = Some(crate::layout_store::Saver::new(saved.as_ref()));
             // (plugin widgets' restore state beside layout.json)
             crate::plugin_host::widgets_ui::set_persist_dir(Some(rustudio_core::paths::config().join("rustudio")));
+            if fresh_layout {
+                // Roblox Studio's out-of-box layout: Output is closed, resting on
+                // the bottom rail (restorable in one tap), not docked open.
+                if panels.minimize(&mut dock, Tab::Output)
+                    && !ed.ui.minimized_tabs.contains(&Tab::Output)
+                {
+                    ed.ui.minimized_tabs.push(Tab::Output);
+                }
+            }
         }
         // Decided before the struct literal below moves `ed`.
         #[cfg(target_os = "android")]
@@ -991,6 +1016,28 @@ fn display_refresh_hz() -> f32 {
 /// active sound, animation editor playback, drags, screenshot/selftest,
 /// spinners the user is watching) keep full rate. Prints which arm is
 /// holding the editor awake, once per arm per app run.
+/// The centered document title, shortened symmetrically when the panel is
+/// too narrow for it: "A very long place nam…e" style, so both ends stay.
+fn elide_middle(s: &str, max_w: f32, measure: &dyn Fn(&str) -> f32) -> String {
+    if measure(s) <= max_w {
+        return s.to_string();
+    }
+    let chars: Vec<char> = s.chars().collect();
+    let mut keep = chars.len();
+    while keep > 8 {
+        keep -= 2;
+        let head = (keep + 1) / 2;
+        let tail = keep / 2;
+        let cand: String = chars[..head].iter().collect::<String>()
+            + "…"
+            + &chars[chars.len() - tail..].iter().collect::<String>();
+        if measure(&cand) <= max_w {
+            return cand;
+        }
+    }
+    s.chars().take(8).collect::<String>() + "…"
+}
+
 fn waiting_arm(ed: &Editor) -> Option<&'static str> {
     if ed.game.assets.busy() {
         return Some("assets");
@@ -3999,42 +4046,6 @@ impl Editor {
 // --------------------------------------------------------------- menus & bars
 
 impl Editor {
-    fn status_bar(&mut self, ui: &mut egui::Ui) {
-        self.hud.status_drawn = true;
-        ui.horizontal(|ui| {
-            self.live_status_ui(ui);
-            let sel = self.game.doc.selection.len();
-            if let Some(s) = self.game.play_status() {
-                ui.label(RichText::new(format!("● {s}")).color(theme::current().danger).strong());
-                ui.separator();
-            }
-            let tool_label = if self.builtin_tools.use_roblox(rustudio_core::rustudio_settings::BuiltinTool::Draggers)
-                && self.tool == Tool::None
-            {
-                self.active_roblox_dragger_label().unwrap_or(self.tool.label())
-            } else {
-                self.tool.label()
-            };
-            ui.label(RichText::new(format!("{tool_label} tool")).color(theme::current().accent));
-            ui.separator();
-            ui.label(format!("{sel} selected"));
-            ui.separator();
-            ui.label(format!("{} parts", self.game.scene.parts.len()));
-            ui.separator();
-            let p = self.game.cam.pos;
-            ui.label(format!("Camera {:.1}, {:.1}, {:.1}", p.x, p.y, p.z));
-            ui.separator();
-            ui.label(if self.game.snap_move {
-                format!("Snap {} st / {}°", self.game.move_inc, self.game.rotate_inc)
-            } else {
-                "Snap off".into()
-            });
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.label(RichText::new(if self.fps >= 0.5 { format!("{:.0} fps", self.fps) } else { "idle".into() }).color(theme::current().text_dim));
-            });
-        });
-    }
-
     /// Opens requested scripts as tabs next to the viewport (or focuses
     /// them, in a panel window too).
     fn open_script_tabs(&mut self, dock: &mut DockState<Tab>, panels: &mut crate::panels::Panels) {
@@ -4930,7 +4941,11 @@ impl RustudioApp {
                 w.track(&vctx);
                 let key = w.key.clone();
                 egui::CentralPanel::default()
-                    .frame(egui::Frame::new().fill(theme::current().canvas))
+                    .frame(
+                        egui::Frame::new()
+                            .fill(theme::current().canvas)
+                            .stroke(egui::Stroke::new(1.0, theme::current().border)),
+                    )
                     .show(ui, |ui| {
                         DockArea::new(&mut w.dock)
                             .id(egui::Id::new(("panel_window_dock", &key)))
@@ -5533,7 +5548,7 @@ impl RustudioApp {
         let dt = now.duration_since(ed.last_frame).as_secs_f32();
         ed.last_frame = now;
         rustudio_core::load_trace::frame(ed.game.frame_no.saturating_sub(1) as u64, dt as f64 * 1000.0);
-        // The status bar's fps counts the frames that followed the frame
+        // The fps meter counts the frames that followed the frame
         // before at once — asked for by it, or brought by input — not the
         // ones a timer woke the editor for (a poll, a tooltip, a sway) or
         // the first after an idle pause: eframe draws on request, and on a
@@ -5930,6 +5945,24 @@ impl RustudioApp {
             };
             #[cfg(not(target_os = "android"))]
             let top_notch: i8 = 0;
+            // The Script Editor's status bar is rendered on the root (not
+            // inside the fullscreen panel): its child frame overflows below
+            // the screen on edge-to-edge Android, and the bar is
+            // unreachable. On the root it sits flush at the window's bottom
+            // edge and everything above shares what's left.
+            if let Some(r) = self.ed.maximized_script() {
+                let editor_id = egui::Id::new(("script_text", r));
+                let class = self
+                    .ed
+                    .game
+                    .doc
+                    .dom
+                    .get_by_ref(r)
+                    .map(|i| i.class.to_string())
+                    .unwrap_or_else(|| "Script".to_string());
+                let pal = theme::current();
+                self.ed.script_status_bar_ui(ui, r, editor_id, &class, &pal);
+            }
             egui::CentralPanel::default()
                 .frame(
                     egui::Frame::new()
@@ -5984,7 +6017,7 @@ impl RustudioApp {
                 )
                 .show(ui, |ui| {
                     let _p = rustudio_core::bench::scope("menu_bar");
-                    ui.horizontal(|ui| {
+                    let row = ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 6.0;
                         // RF monogram: the crab is too detailed to read at 18 px.
                         crate::icons::monogram(ui, 18.0);
@@ -5997,6 +6030,40 @@ impl RustudioApp {
                         ui.add_space(6.0);
                         ed.studio_menu_bar(ui);
                     });
+                    // The document title, centered on the chrome — just the
+                    // place's name, no brand on it. Painted absolute so it is
+                    // exactly centered regardless of the menus' width; only
+                    // shown when there is room for it beside them.
+                    let panel_rect = ui.max_rect();
+                    const MIN_CENTER_TITLE_W: f32 = 620.0;
+                    if panel_rect.width() >= MIN_CENTER_TITLE_W {
+                        let (title, hover) = ed.centered_title();
+                        let font = egui::FontId::proportional(12.5);
+                        let color = theme::current().text_dim;
+                        let max_w = panel_rect.width() * 0.52;
+                        let measure = |s: &str| {
+                            ui.fonts_mut(|f| f.layout_no_wrap(s.to_string(), font.clone(), color)).size().x
+                        };
+                        let text = elide_middle(&title, max_w, &measure);
+                        let text_w = measure(&text);
+                        let cy = row.response.rect.center().y;
+                        let trect = egui::Rect::from_center_size(
+                            egui::Pos2::new(panel_rect.center().x, cy),
+                            egui::Vec2::new(text_w + 16.0, row.response.rect.height()),
+                        );
+                        let mut resp = ui.interact(trect, ui.id().with("doc_title_center"), egui::Sense::hover());
+                        ui.painter().text(
+                            egui::Pos2::new(panel_rect.center().x, cy),
+                            egui::Align2::CENTER_CENTER,
+                            &text,
+                            font,
+                            color,
+                        );
+                        if let Some(h) = hover {
+                            resp = resp.on_hover_text(h);
+                        }
+                        let _ = resp;
+                    }
                 });
             let mr = menu_resp.response.rect;
             ui.painter().hline(mr.x_range(), mr.max.y, egui::Stroke::new(1.0, theme::current().divider));
@@ -6061,15 +6128,11 @@ impl RustudioApp {
                 #[cfg(not(target_os = "android"))]
                 let _ = toolbar_resp;
             }
-            let status_resp = egui::Panel::bottom("status")
-                .frame(
-                    egui::Frame::new()
-                        .fill(theme::current().bar)
-                        .inner_margin(egui::Margin::symmetric(10, 4)),
-                )
-                .show(ui, |ui| ed.status_bar(ui));
-            let sr = status_resp.response.rect;
-            ui.painter().hline(sr.x_range(), sr.min.y, egui::Stroke::new(1.0, theme::current().divider));
+            // The old bottom status line (Select tool | selection | parts |
+            // camera | snap | fps) is gone: the Output tab docks full-width
+            // at the very bottom of the window in its place. The bottom edge
+            // rail below renders at the window's bottom edge when a panel is
+            // minimized there (Output starts there when minimized).
             // Keep any currently-open tab out of minimized_tabs, and surface missing
             // default panels on their corresponding side-edge collapse rails.
             let is_tab_open = |t: &Tab| {
@@ -6100,7 +6163,7 @@ impl RustudioApp {
             if !self.ed.plugin_mode && self.ed.game.play.is_none() {
                 enum RailEntry {
                     Docked { tab: Tab, label: String, icon: &'static str },
-                    Floating { id: String, label: String, icon: &'static str },
+                    Floating { id: String, label: String, icon: &'static str, tab: Tab },
                 }
                 let mut left_items: Vec<RailEntry> = Vec::new();
                 let mut right_items: Vec<RailEntry> = Vec::new();
@@ -6123,6 +6186,7 @@ impl RustudioApp {
                         id: id.clone(),
                         label: title.clone(),
                         icon: tab.icon_name(),
+                        tab: *tab,
                     };
                     match side {
                         crate::panels::RailSide::Left => left_items.push(entry),
@@ -6155,6 +6219,16 @@ impl RustudioApp {
                                                 RailEntry::Docked { label, icon, .. }
                                                 | RailEntry::Floating { label, icon, .. } => (label.as_str(), *icon),
                                             };
+                                            // A minimized Output chip doubles as the Team
+                                            // Create indicator: tinted when anything is
+                                            // not on the server (the bottom status line is gone).
+                                            let live_tint = match item {
+                                                RailEntry::Docked { tab: Tab::Output, .. }
+                                                | RailEntry::Floating { tab: Tab::Output, .. } => {
+                                                    self.ed.live_indicator_color()
+                                                }
+                                                _ => None,
+                                            };
                                             let font = egui::FontId::proportional(11.5);
                                             let text_w = ui.fonts_mut(|f| {
                                                 f.layout_no_wrap(label.to_string(), font.clone(), pal.text).size().x
@@ -6184,11 +6258,11 @@ impl RustudioApp {
                                                 egui::pos2(plate.min.x + 11.0, plate.center().y),
                                                 egui::Vec2::splat(13.0 + 1.5 * h),
                                             );
-                                            rustudio_engine::ti::paint(
+                                            crate::plush::paint(
                                                 p,
                                                 icon_r,
                                                 icon,
-                                                crate::motion::mix(pal.text_muted, pal.accent_hero, h),
+                                                live_tint.unwrap_or_else(|| crate::motion::mix(pal.text_muted, pal.accent_hero, h)),
                                             );
                                             p.text(
                                                 egui::pos2(plate.min.x + 21.0, plate.center().y),
@@ -6250,7 +6324,7 @@ impl RustudioApp {
                                         egui::Stroke::new(1.0, crate::motion::mix(pal.border_subtle, pal.accent_hero, h)),
                                         egui::StrokeKind::Inside,
                                     );
-                                    rustudio_engine::ti::paint(
+                                    crate::plush::paint(
                                         p,
                                         plate.shrink(5.0 - 1.0 * h),
                                         icon,
@@ -6308,7 +6382,7 @@ impl RustudioApp {
                                         egui::Stroke::new(1.0, crate::motion::mix(pal.border_subtle, pal.accent_hero, h)),
                                         egui::StrokeKind::Inside,
                                     );
-                                    rustudio_engine::ti::paint(
+                                    crate::plush::paint(
                                         p,
                                         plate.shrink(5.0 - 1.0 * h),
                                         icon,
@@ -7605,7 +7679,7 @@ impl Editor {
                             egui::pos2(r.min.x + 15.0, r.center().y),
                             Vec2::splat(13.0),
                         );
-                        rustudio_engine::ti::paint(
+                        crate::plush::paint(
                             p,
                             icon_r,
                             if is_open { "movie" } else { "movie-off" },
@@ -7653,7 +7727,7 @@ impl Editor {
                         egui::pos2(r.min.x + 17.0, r.center().y),
                         Vec2::splat(14.0),
                     );
-                    rustudio_engine::ti::paint(p, icon_r, "arrows-minimize", pal.text);
+                    crate::plush::paint(p, icon_r, "arrows-minimize", pal.text);
                     p.text(
                         egui::pos2(r.min.x + 29.0, r.center().y),
                         egui::Align2::LEFT_CENTER,

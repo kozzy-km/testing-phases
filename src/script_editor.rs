@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use egui::text::{LayoutJob, TextFormat};
-use egui::{Color32, FontId, RichText, Stroke};
+use egui::{Color32, FontId, RichText, Stroke, Vec2};
 use rbx_dom_weak::types::{Ref, Variant};
 
 use crate::app::Editor;
@@ -82,6 +82,308 @@ const GLOBALS: &[&str] = &[
 use crate::luau_intellisense::{AcContext, AcItem};
 #[cfg(test)]
 use crate::luau_intellisense::AcKind;
+
+/// Which kind of declaration an outline row stands for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SymKind {
+    LocalFn,
+    Fn,
+    VarFn,
+    Local,
+    Var,
+}
+
+impl SymKind {
+    fn tag(self) -> &'static str {
+        match self {
+            SymKind::LocalFn => "local fn",
+            SymKind::Fn => "fn",
+            SymKind::VarFn => "fn",
+            SymKind::Local => "local",
+            SymKind::Var => "var",
+        }
+    }
+}
+
+/// One declaration in the open script (Outline rows, minimap tinted rows).
+struct ScriptSymbol {
+    depth: usize,
+    kind: SymKind,
+    name: String,
+    /// 1-based line.
+    line: usize,
+}
+
+fn decl_name_char(c: char) -> bool {
+    c.is_alphanumeric() || c == '_'
+}
+
+/// Takes `name` / `name.sub` / `name:method` from the front of `s`.
+fn capture_decl_name(s: &str) -> Option<String> {
+    let mut end = 0;
+    for (idx, c) in s.char_indices() {
+        if decl_name_char(c) || c == '.' || c == ':' {
+            end = idx + c.len_utf8();
+        } else {
+            break;
+        }
+    }
+    if end == 0 {
+        return None;
+    }
+    let name = s[..end].trim_end_matches(['.', ':']);
+    (!name.is_empty()).then(|| name.to_string())
+}
+
+/// Scans the script for declarations, for the Outline panel and the
+/// minimap's declaration-tinted rows. Single pass, no regex.
+fn scan_symbols(text: &str) -> Vec<ScriptSymbol> {
+    let mut out = Vec::new();
+    for (i, raw) in text.lines().enumerate() {
+        if out.len() >= 400 {
+            break;
+        }
+        let trimmed = raw.trim_start();
+        if trimmed.is_empty() || trimmed.starts_with("--") {
+            continue;
+        }
+        let depth = (raw.len() - trimmed.len()) / 4;
+        let decl = (|| -> Option<(SymKind, String)> {
+            let (is_local, rest) = match trimmed.strip_prefix("local ") {
+                Some(r) => (true, r.trim_start()),
+                None => (false, trimmed),
+            };
+            // `function a.b()` / `local function a.b()`
+            if let Some(after) = rest.strip_prefix("function ") {
+                let n = capture_decl_name(after)?;
+                return Some((if is_local { SymKind::LocalFn } else { SymKind::Fn }, n));
+            }
+            // `x = function …` / `x.y = function …` / `a:b = function …`
+            if let Some(eq) = rest.find('=') {
+                if rest[eq + 1..].trim_start().starts_with("function") {
+                    let lhs = rest[..eq].trim();
+                    if !lhs.is_empty()
+                        && lhs
+                            .chars()
+                            .all(|c| decl_name_char(c) || c == '.' || c == ':')
+                        && lhs.chars().next().is_some_and(|c| c.is_alphabetic() || c == '_')
+                    {
+                        return Some((SymKind::VarFn, lhs.to_string()));
+                    }
+                    return None;
+                }
+                // `local x, y = 1, 2` / plain `name = value`; `==` is not a declaration.
+                if rest[eq + 1..].starts_with('=') {
+                    return None;
+                }
+            }
+            // First identifier of the statement.
+            let end = rest
+                .char_indices()
+                .take_while(|(_, c)| decl_name_char(*c) || *c == '.' || *c == ':')
+                .map(|(idx, c)| idx + c.len_utf8())
+                .last()?;
+            let n = &rest[..end];
+            if n.is_empty() || !n.chars().next().is_some_and(|c| c.is_alphabetic() || c == '_') {
+                return None;
+            }
+            Some((if is_local { SymKind::Local } else { SymKind::Var }, n.to_string()))
+        })();
+        let Some((kind, name)) = decl else { continue };
+        out.push(ScriptSymbol { depth, kind, name, line: i + 1 });
+    }
+    out
+}
+
+/// The Outline panel: the script's declarations, click to jump.
+/// `jump` receives the 1-based line to reveal, if any row was clicked.
+fn outline_panel(ui: &mut egui::Ui, symbols: &[ScriptSymbol], pal: &crate::studio_ui::theme::ThemePalette, jump: &mut Option<usize>) {
+    if symbols.is_empty() {
+        ui.add_space(4.0);
+        ui.label(RichText::new("No symbols yet").small().color(pal.text_dim));
+        return;
+    }
+    egui::ScrollArea::vertical()
+        .id_salt("script_outline")
+        .auto_shrink([false, true])
+        .show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 1.0;
+            for s in symbols {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 4.0;
+                    ui.add_space((s.depth.min(12) as f32) * 10.0);
+                    let tag_col = match s.kind {
+                        SymKind::LocalFn | SymKind::Fn | SymKind::VarFn => pal.accent,
+                        SymKind::Local | SymKind::Var => pal.text_muted,
+                    };
+                    ui.label(RichText::new(s.kind.tag()).monospace().size(9.0).color(tag_col));
+                    let resp = ui.add(egui::Label::new(RichText::new(&s.name).monospace().size(11.0).color(pal.text)).truncate());
+                    if resp.clicked() {
+                        *jump = Some(s.line);
+                    }
+                    resp.on_hover_text(format!("{}  —  line {}", s.kind.tag(), s.line));
+                });
+            }
+        });
+}
+
+/// The minimap strip: fixed-width overview of the whole file. Click /
+/// drag to jump the editor's scroll. Returns the requested content offset
+/// in pixels, if any.
+fn minimap_panel(
+    ui: &mut egui::Ui,
+    width: f32,
+    text: &str,
+    symbols: &[ScriptSymbol],
+    error_line: Option<usize>,
+    content_h: f32,
+    view_h: f32,
+    offset: f32,
+    pal: &crate::studio_ui::theme::ThemePalette,
+) -> Option<f32> {
+    let h = ui.available_height();
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(width, h), egui::Sense::click_and_drag());
+    let p = ui.painter();
+    p.rect_filled(rect, 0.0, pal.script_gutter);
+    p.line_segment([rect.left_top(), rect.left_bottom()], Stroke::new(1.0, pal.border_subtle));
+
+    let decl_lines: std::collections::HashSet<usize> = symbols.iter().map(|s| s.line).collect();
+    let lines = text.lines().count().max(1);
+    let line_px = h / lines as f32;
+    // At most ~2000 bars; beyond that, sample lines.
+    let stride = (lines / 2000).max(1);
+    for (i, line) in text.lines().enumerate().step_by(stride) {
+        let t = line.trim_end();
+        if t.trim().is_empty() {
+            continue;
+        }
+        let y = rect.top() + i as f32 * line_px;
+        if y >= rect.bottom() {
+            break;
+        }
+        let indent = t.len() - t.trim_start().len();
+        let x = rect.left() + 6.0 + (indent as f32 / 4.0).min(6.0) * 3.0;
+        let len = (t.trim_start().chars().count() as f32 / 90.0).clamp(0.04, 1.0);
+        let wbar = (rect.width() - 12.0 - (x - rect.left())).max(2.0) * len;
+        let h_bar = line_px.max(1.0).min(3.0);
+        let c = if decl_lines.contains(&(i + 1)) {
+            Color32::from_rgba_unmultiplied(pal.accent.r(), pal.accent.g(), pal.accent.b(), 150)
+        } else {
+            Color32::from_rgba_unmultiplied(pal.text_muted.r(), pal.text_muted.g(), pal.text_muted.b(), 110)
+        };
+        p.rect_filled(egui::Rect::from_min_size(egui::pos2(x, y), egui::vec2(wbar, h_bar)), 0.0, c);
+    }
+    if let Some(el) = error_line {
+        let y = (el.saturating_sub(1) as f32 * line_px).clamp(0.0, (h - 2.0).max(0.0));
+        p.rect_filled(
+            egui::Rect::from_min_size(egui::pos2(rect.left() + 2.0, rect.top() + y), egui::vec2(rect.width() - 4.0, 2.0)),
+            0.0,
+            pal.danger,
+        );
+    }
+    // The viewport indicator.
+    if content_h > view_h + 1.0 {
+        let vf = (view_h / content_h).clamp(0.05, 1.0);
+        let tf = (offset / content_h).clamp(0.0, 1.0 - vf);
+        let vy = rect.top() + tf * h;
+        let vh = (vf * h).max(14.0).min(h);
+        p.rect_filled(
+            egui::Rect::from_min_size(egui::pos2(rect.left() + 1.5, vy), egui::vec2(rect.width() - 3.0, vh)),
+            4.0,
+            Color32::from_rgba_unmultiplied(pal.accent.r(), pal.accent.g(), pal.accent.b(), 32),
+        );
+        p.rect_stroke(
+            egui::Rect::from_min_size(egui::pos2(rect.left() + 1.5, vy), egui::vec2(rect.width() - 3.0, vh)),
+            4.0,
+            Stroke::new(1.0, Color32::from_rgba_unmultiplied(pal.accent.r(), pal.accent.g(), pal.accent.b(), 90)),
+            egui::StrokeKind::Inside,
+        );
+    }
+    let mut target = None;
+    if (resp.clicked() || resp.dragged()) && content_h > view_h + 1.0 {
+        if let Some(pos) = resp.interact_pointer_pos() {
+            let frac = ((pos.y - rect.top()) / h).clamp(0.0, 1.0);
+            let max_off = (content_h - view_h).max(0.0);
+            let t = (frac * content_h - view_h * 0.5).clamp(0.0, max_off);
+            target = Some(t);
+        }
+    }
+    target
+}
+
+/// Indent (`dedent = false`) / outdent the lines `start..end` spans (char
+/// indices) by one 4-space stop. Returns (new text, new start, new end) in
+/// char indices. Blank lines are not padded when indenting.
+fn indent_lines(text: &str, start: usize, end: usize, dedent: bool) -> (String, usize, usize) {
+    let total_chars = text.chars().count();
+    let lo = start.min(end).min(total_chars);
+    let hi = start.max(end).min(total_chars);
+
+    let lines: Vec<&str> = text.split('\n').collect();
+    let mut starts: Vec<usize> = Vec::with_capacity(lines.len());
+    let mut acc = 0usize;
+    for l in &lines {
+        starts.push(acc);
+        acc += l.chars().count() + 1;
+    }
+    let line_of = |ci: usize| match starts.binary_search(&ci) {
+        Ok(i) => i,
+        Err(i) => i.saturating_sub(1),
+    };
+    let start_line = line_of(lo);
+    let mut end_line = line_of(hi);
+    if hi > lo && end_line > start_line && hi == starts[end_line] {
+        end_line -= 1;
+    }
+
+    let mut removed = vec![0usize; lines.len()];
+    let mut added = vec![0usize; lines.len()];
+    let mut out: Vec<String> = Vec::with_capacity(lines.len());
+    for (i, &line) in lines.iter().enumerate() {
+        if i < start_line || i > end_line {
+            out.push(line.to_string());
+            continue;
+        }
+        if dedent {
+            let lead = line.bytes().take_while(|&b| b == b' ').count();
+            let n = lead.min(4);
+            if n > 0 {
+                out.push(line[n..].to_string());
+                removed[i] = n;
+            } else {
+                out.push(line.to_string());
+            }
+        } else {
+            if line.trim().is_empty() {
+                // Leave visually-blank lines untouched.
+                out.push(line.to_string());
+            } else {
+                out.push(format!("    {line}"));
+                added[i] = 4;
+            }
+        }
+    }
+    let new_text = out.join("\n");
+
+    let (new_lo, new_hi) = if dedent {
+        let shift = |pos: usize| -> usize {
+            let ln = line_of(pos);
+            let mut total = 0usize;
+            for i in start_line..ln {
+                total += removed[i];
+            }
+            total + (pos - starts[ln]).min(removed[ln])
+        };
+        (lo - shift(lo), hi - shift(hi))
+    } else {
+        let shift = |pos: usize| -> usize {
+            let ln = line_of(pos);
+            added[start_line..=ln].iter().sum()
+        };
+        (lo + shift(lo), hi + shift(hi))
+    };
+    (new_text, new_lo, new_hi)
+}
 
 fn is_ident_char(c: char) -> bool {
     c.is_ascii_alphanumeric() || c == '_'
@@ -1035,6 +1337,13 @@ pub struct ScriptTabs {
     pub portrait_bar_keep_kb: bool,
     /// Multi-frame hold counter keeping Gboard & editor focus alive across tap-release frames.
     pub portrait_bar_keep_kb_frames: u8,
+    /// The symbol outline panel (right of the editor) is shown.
+    pub outline_open: bool,
+    /// The minimap strip (right edge of the editor) is shown.
+    pub minimap_open: bool,
+    /// A vertical scroll offset to force on the editor scroll area next
+    /// frame (set by minimap click / drag).
+    pub minimap_jump: Option<f32>,
 }
 
 impl ScriptTabs {
@@ -1121,6 +1430,79 @@ impl Editor {
         };
         self.script_tab_ui(ui, r);
         true
+    }
+
+    /// Renders the slim status bar as a bottom panel of the provided `ui`
+    /// (the root of the window for the maximized Script Editor, a docked
+    /// panel's own ui otherwise): caret position on the left, document facts
+    /// on the right. Reads the TextEdit state before this frame's edit lands,
+    /// so the caret can lag by a frame — gentle.
+    pub fn script_status_bar_ui(
+        &mut self,
+        ui: &mut egui::Ui,
+        r: Ref,
+        editor_id: egui::Id,
+        class: &str,
+        pal: &crate::studio_ui::theme::ThemePalette,
+    ) {
+        let Some(buf) = self.scripts.bufs.get(&r) else { return };
+        let cursor_idx = egui::TextEdit::load_state(ui.ctx(), editor_id)
+            .and_then(|st| st.cursor.char_range())
+            .map(|cr| cr.primary.index.0);
+        let (line_no, col_no, total_lines) = match cursor_idx {
+            Some(idx) => {
+                let mut line = 1usize;
+                let mut col = 1usize;
+                for (pos, ch) in buf.text.chars().enumerate() {
+                    if pos >= idx {
+                        break;
+                    }
+                    if ch == '\n' {
+                        line += 1;
+                        col = 1;
+                    } else {
+                        col += 1;
+                    }
+                }
+                (line, col, buf.text.split('\n').count().max(1))
+            }
+            None => (1, 1, buf.text.split('\n').count().max(1)),
+        };
+        egui::Panel::bottom(egui::Id::new(("script_status_bar", r)))
+            .exact_size(22.0)
+            .frame(
+                egui::Frame::new()
+                    .fill(pal.script_gutter)
+                    .stroke(Stroke::new(1.0, pal.border_subtle))
+                    .inner_margin(egui::Margin::symmetric(8, 3)),
+            )
+            .show(ui, |ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new(format!("Ln {line_no}, Col {col_no}"))
+                            .monospace()
+                            .size(10.0)
+                            .color(pal.text_dim),
+                    );
+                    ui.separator();
+                    ui.label(
+                        RichText::new(format!("{total_lines} lines")).size(9.5).color(pal.text_dim),
+                    );
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.spacing_mut().item_spacing.x = 4.0;
+                        ui.label(
+                            RichText::new(class).size(9.5).color(pal.text_dim),
+                        );
+                        ui.separator();
+                        ui.label(
+                            RichText::new(if buf.error.is_some() { "●  errors" } else { "●  clean" })
+                                .size(9.5)
+                                .color(if buf.error.is_some() { pal.danger } else { pal.success }),
+                        );
+                    });
+                });
+            });
     }
 
     /// Returns whether the user prefers Portrait orientation while scripting.
@@ -1310,30 +1692,93 @@ impl Editor {
         let mut toggle_maximize = false;
         let mut toggle_portrait = false;
 
+        // A slim status bar pinned to the bottom edge: caret position on the
+        // left, document facts on the right. Reads the TextEdit state before
+        // this frame's edit lands, so the caret can lag by a frame — gentle.
+        // The maximized Script Editor renders it on the root instead (its
+        // child frame overflows below the screen on edge-to-edge Android).
+        if self.scripts.maximized != Some(r) {
+            let pal = crate::studio_ui::theme::current();
+            self.script_status_bar_ui(ui, r, editor_id, &class, &pal);
+        }
+
         let pal = crate::studio_ui::theme::current();
         let Some(buf) = self.scripts.bufs.get_mut(&r) else { return };
 
-        // Top toolbar: script info + syntax status + Portrait/Landscape toggle + Maximize/Exit Fullscreen.
+        // Symbol Outline (right column): declarations in the open script,
+        // click a row to jump. Toggled from the toolbar.
+        let want_symbols = self.scripts.outline_open || self.scripts.minimap_open;
+        let symbols = if want_symbols { scan_symbols(&buf.text) } else { Vec::new() };
+        let mut outline_jump: Option<usize> = None;
+        let mut close_outline = false;
+        if self.scripts.outline_open {
+            egui::Panel::right(egui::Id::new(("script_outline", r)))
+                .exact_size(230.0)
+                .frame(
+                    egui::Frame::new()
+                        .fill(pal.script_gutter)
+                        .stroke(Stroke::new(1.0, pal.border_subtle))
+                        .inner_margin(egui::Margin::same(6)),
+                )
+                .show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.y = 6.0;
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 5.0;
+                        let ic = ui.allocate_exact_size(Vec2::new(16.0, 16.0), egui::Sense::hover()).0;
+                        crate::plush::paint(ui.painter(), ic.shrink(1.0), "list-tree", pal.text_dim);
+                        ui.label(RichText::new("Outline").size(11.0).strong().color(pal.text_dim));
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            let x = ui
+                                .add(egui::Button::new(RichText::new("×").size(13.0).color(pal.text_dim)).frame(false).min_size(egui::vec2(20.0, 20.0)))
+                                .on_hover_text("Hide outline");
+                            if x.clicked() {
+                                close_outline = true;
+                            }
+                        });
+                    });
+                    ui.separator();
+                    outline_panel(ui, &symbols, &pal, &mut outline_jump);
+                });
+        }
+
+        // Top toolbar: identity + quiet syntax status + Fullscreen / Portrait / Find.
         egui::Frame::new()
             .fill(pal.bar)
-            .inner_margin(egui::Margin::symmetric(8, 4))
+            .inner_margin(egui::Margin::symmetric(10, 6))
             .show(ui, |ui| {
         ui.horizontal(|ui| {
             icons::class_icon(ui, &class, 16.0);
-            ui.label(RichText::new(&full_name).strong().color(pal.text));
-            ui.label(
-                RichText::new(format!("{} lines", buf.text.lines().count().max(1)))
-                    .small()
-                    .color(pal.text_dim),
-            );
+            // The breadcrumb in its own soft pill so it reads as a location, not a word.
+            egui::Frame::new()
+                .fill(pal.pill_bg)
+                .corner_radius(egui::CornerRadius::same(255))
+                .inner_margin(egui::Margin::symmetric(10, 3))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        ui.label(RichText::new(&full_name).small().strong().color(pal.text));
+                        ui.label(
+                            RichText::new(format!("· {} lines", buf.text.lines().count().max(1)))
+                                .small()
+                                .color(pal.text_dim),
+                        );
+                    });
+                });
             match &buf.error {
                 Some((_, msg)) => {
-                    ui.label(RichText::new(format!("⚠ {msg}")).color(pal.danger));
+                    // One quiet chip; the ⚠ stays but dimmed, text is the message.
+                    egui::Frame::new()
+                        .fill(Color32::from_rgba_unmultiplied(pal.danger.r(), pal.danger.g(), pal.danger.b(), 26))
+                        .corner_radius(egui::CornerRadius::same(255))
+                        .inner_margin(egui::Margin::symmetric(10, 3))
+                        .show(ui, |ui| {
+                            ui.label(RichText::new(format!("⚠ {msg}")).small().color(pal.danger));
+                        });
                 }
                 None => {
-                    let color = pal.success;
-                    ui.label(rustudio_engine::ti::text("check", 12.0).color(color));
-                    ui.label(RichText::new("no syntax errors").small().color(color));
+                    // A calm dot instead of shouting "no syntax errors".
+                    ui.label(RichText::new("●").size(10.0).color(pal.success))
+                        .on_hover_text("no syntax errors");
                 }
             }
 
@@ -1342,57 +1787,37 @@ impl Editor {
                 if cfg!(target_os = "android") {
                     ui.add_space(16.0);
                 }
-                ui.spacing_mut().item_spacing.x = 8.0;
-                ui.spacing_mut().button_padding = egui::vec2(12.0, 6.0);
-                let btn_h = if cfg!(target_os = "android") { 34.0 } else { 26.0 };
-                let max_btn = if is_maximized {
-                    egui::Button::new(RichText::new("⤡ Exit").size(13.0).strong().color(pal.text_on_accent))
-                        .fill(pal.accent)
-                        .min_size(egui::vec2(72.0, btn_h))
-                } else {
-                    egui::Button::new(RichText::new("⛶ Full").size(13.0).color(pal.text))
-                        .fill(pal.pill_bg)
-                        .min_size(egui::vec2(72.0, btn_h))
+                ui.spacing_mut().item_spacing.x = 6.0;
+                let btn_h = if cfg!(target_os = "android") { 34.0 } else { 27.0 };
+                let btn_w = 42.0_f32;
+                let icon_btn = |ui: &mut egui::Ui, name: &str, active: bool, hover: &str| -> egui::Response {
+                    let r = ui.add(
+                        egui::Button::new(RichText::new(" "))
+                            .fill(if active { pal.accent } else { pal.pill_bg })
+                            .corner_radius(egui::CornerRadius::same(255))
+                            .min_size(egui::vec2(btn_w, btn_h)),
+                    );
+                    let c = if active { pal.text_on_accent } else { pal.text };
+                    crate::plush::paint(ui.painter(), r.rect.shrink((btn_h - 18.0) * 0.5), name, c);
+                    r.on_hover_text(hover)
                 };
-                if ui
-                    .add(max_btn)
-                    .on_hover_text(if is_maximized { "Exit fullscreen" } else { "Maximize Script Editor" })
-                    .clicked()
-                {
+                if icon_btn(ui, if is_maximized { "arrows-minimize" } else { "arrows-maximize" }, is_maximized, if is_maximized { "Exit fullscreen" } else { "Maximize Script Editor" }).clicked() {
                     toggle_maximize = true;
                 }
-
-                let orient_btn = if is_portrait {
-                    egui::Button::new(RichText::new("↻ Port").size(13.0).strong().color(pal.text_on_accent))
-                        .fill(pal.accent)
-                        .min_size(egui::vec2(74.0, btn_h))
-                } else {
-                    egui::Button::new(RichText::new("↻ Land").size(13.0).color(pal.text))
-                        .fill(pal.pill_bg)
-                        .min_size(egui::vec2(74.0, btn_h))
-                };
-                if ui
-                    .add(orient_btn)
-                    .on_hover_text(if is_portrait { "Switch to Landscape" } else { "Switch to Portrait" })
-                    .clicked()
-                {
+                if icon_btn(ui, "rotate", is_portrait, if is_portrait { "Switch to Landscape" } else { "Switch to Portrait" }).clicked() {
                     toggle_portrait = true;
                 }
-
-                let find_btn = if buf.find.open {
-                    egui::Button::new(RichText::new("Find").size(13.0).strong().color(pal.text_on_accent))
-                        .fill(pal.accent)
-                        .min_size(egui::vec2(56.0, btn_h))
-                } else {
-                    egui::Button::new(RichText::new("Find").size(13.0).color(pal.text))
-                        .fill(pal.pill_bg)
-                        .min_size(egui::vec2(56.0, btn_h))
-                };
-                if ui
-                    .add(find_btn)
-                    .on_hover_text("Find & Replace (Ctrl+F / Ctrl+H)")
-                    .clicked()
-                {
+                let wrap_now = crate::studio_settings::flag("Studio", "Text Wrapping", false);
+                if icon_btn(ui, "wrap-text", wrap_now, "Text wrapping").clicked() {
+                    crate::studio_settings::set("Studio", "Text Wrapping", crate::studio_settings::Val::Bool(!wrap_now));
+                }
+                if icon_btn(ui, "list-tree", self.scripts.outline_open, "Symbol outline").clicked() {
+                    self.scripts.outline_open = !self.scripts.outline_open;
+                }
+                if icon_btn(ui, "minimap", self.scripts.minimap_open, "Minimap").clicked() {
+                    self.scripts.minimap_open = !self.scripts.minimap_open;
+                }
+                if icon_btn(ui, "search", buf.find.open, "Find & Replace (Ctrl+F / Ctrl+H)").clicked() {
                     if buf.find.open {
                         buf.find.open = false;
                     } else {
@@ -1403,7 +1828,6 @@ impl Editor {
                         buf.ac.open = false;
                     }
                 }
-
             });
         });
         });
@@ -1417,6 +1841,12 @@ impl Editor {
         let mut doc_undo_label: Option<&'static str> = None;
         let mut goto = goto;
         let mut scroll_to_line: Option<usize> = goto;
+        if outline_jump.is_some() && scroll_to_line.is_none() {
+            scroll_to_line = outline_jump;
+        }
+        if close_outline {
+            self.scripts.outline_open = false;
+        }
         let mut select_char_range: Option<(usize, usize)> = None;
         let mut do_toggle_comment = std::mem::take(&mut buf.pending_toggle_comment);
 
@@ -1533,13 +1963,14 @@ impl Editor {
             egui::Frame::new()
                 .fill(pal.bar)
                 .stroke(Stroke::new(1.0, pal.border))
-                .corner_radius(4.0)
-                .inner_margin(egui::Margin::symmetric(8, 4))
+                .corner_radius(egui::CornerRadius::same(12))
+                .inner_margin(egui::Margin::symmetric(10, 6))
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 8.0;
                         let arrow = if buf.find.show_replace { "▾" } else { "▸" };
                         if ui
-                            .small_button(arrow)
+                            .add(egui::Button::new(arrow).corner_radius(egui::CornerRadius::same(8)).min_size(egui::vec2(28.0, 28.0)))
                             .on_hover_text("Toggle Replace (Ctrl+H)")
                             .clicked()
                         {
@@ -1607,20 +2038,20 @@ impl Editor {
                         }
 
                         if ui
-                            .add_enabled(!matches.is_empty(), egui::Button::new("◀").small())
+                            .add_enabled(!matches.is_empty(), egui::Button::new("◀").corner_radius(egui::CornerRadius::same(8)).min_size(egui::vec2(30.0, 28.0)))
                             .on_hover_text("Previous Match (Shift+Enter)")
                             .clicked()
                         {
                             jump_delta = Some(-1);
                         }
                         if ui
-                            .add_enabled(!matches.is_empty(), egui::Button::new("▶").small())
+                            .add_enabled(!matches.is_empty(), egui::Button::new("▶").corner_radius(egui::CornerRadius::same(8)).min_size(egui::vec2(30.0, 28.0)))
                             .on_hover_text("Next Match (Enter)")
                             .clicked()
                         {
                             jump_delta = Some(1);
                         }
-                        if ui.small_button("✕").on_hover_text("Close (Esc)").clicked() {
+                        if ui.add(egui::Button::new("✕").corner_radius(egui::CornerRadius::same(8)).min_size(egui::vec2(28.0, 28.0))).on_hover_text("Close (Esc)").clicked() {
                             close_find = true;
                         }
                     });
@@ -1760,11 +2191,11 @@ impl Editor {
             egui::Frame::new()
                 .fill(pal.bar)
                 .stroke(Stroke::new(1.0, pal.border))
-                .corner_radius(4.0)
-                .inner_margin(egui::Margin::symmetric(8, 4))
+                .corner_radius(egui::CornerRadius::same(12))
+                .inner_margin(egui::Margin::symmetric(10, 6))
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new("Go to Line:").small().color(pal.text_dim));
+                        ui.label(RichText::new("Go to Line").small().strong().color(pal.text_dim));
                         let resp = ui.add(
                             egui::TextEdit::singleline(&mut buf.goto_bar.input)
                                 .id(goto_id)
@@ -1833,6 +2264,57 @@ impl Editor {
                 accept_ac_idx = Some(buf.ac.selected.min(count - 1));
             } else if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
                 buf.ac.open = false;
+            }
+        }
+
+        // Tab / Shift+Tab: 4-space indent of the lines the selection spans
+        // (egui would insert a literal TAB / only dedent the caret line).
+        // Runs after the autocomplete popup has had first claim on Tab.
+        let mut do_indent: Option<bool> = None;
+        if focused {
+            if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Tab)) {
+                do_indent = Some(false);
+            } else if ui.input_mut(|i| i.consume_key(egui::Modifiers::SHIFT, egui::Key::Tab)) {
+                do_indent = Some(true);
+            }
+        }
+        if let Some(dedent) = do_indent {
+            let mut te_state = egui::TextEdit::load_state(ui.ctx(), editor_id).unwrap_or_default();
+            let total_chars = buf.text.chars().count();
+            let cur_range = te_state
+                .cursor
+                .char_range()
+                .unwrap_or_else(|| egui::text::CCursorRange::one(egui::text::CCursor::new(total_chars)));
+            let [lo_c, hi_c] = cur_range.sorted_cursors();
+            let (a, b) = (lo_c.index.0.min(total_chars), hi_c.index.0.min(total_chars));
+            let (new_text, na, nb) = if a == b && !dedent {
+                // A single 4-space stop at the caret (empty selection).
+                let mut chars: Vec<char> = buf.text.chars().collect();
+                let at = a.min(chars.len());
+                let ins: Vec<char> = "    ".chars().collect();
+                let new_cur = at + ins.len();
+                chars.splice(at..at, ins.iter().copied());
+                (chars.into_iter().collect(), new_cur, new_cur)
+            } else {
+                indent_lines(&buf.text, a, b, dedent)
+            };
+            if new_text != buf.text {
+                let mut u = te_state.undoer();
+                u.add_undo(&(cur_range, buf.text.clone()));
+                te_state.set_undoer(u);
+                buf.text = new_text;
+                buf.edited = Instant::now();
+                buf.ac.open = false;
+                changed = true;
+                doc_undo_label = Some(if dedent { "Outdent" } else { "Indent" });
+                let new_range = if na == nb {
+                    egui::text::CCursorRange::one(egui::text::CCursor::new(na))
+                } else {
+                    egui::text::CCursorRange::two(egui::text::CCursor::new(na), egui::text::CCursor::new(nb))
+                };
+                te_state.cursor.set_char_range(Some(new_range));
+                te_state.store(ui.ctx(), editor_id);
+                ui.ctx().memory_mut(|m| m.request_focus(editor_id));
             }
         }
 
@@ -2053,16 +2535,19 @@ impl Editor {
                                 p.circle_filled(egui::Pos2::new(thumb_x, cy), 10.5, thumb_color);
 
                                 // 3. Select toggle (holds selection anchor while sliding or tapping arrows)
-                                let sel_btn = if bar_select_mode {
-                                    egui::Button::new(RichText::new("Select").size(12.5).strong().color(pal.text_on_accent))
-                                        .fill(pal.accent)
-                                        .min_size(egui::vec2(58.0, btn_h))
-                                } else {
-                                    egui::Button::new(RichText::new("Select").size(12.5).color(pal.text))
-                                        .fill(pal.pill_bg)
-                                        .min_size(egui::vec2(58.0, btn_h))
-                                };
-                                if ui.add(sel_btn).clicked() {
+                                let sel_r = ui.add(
+                                    egui::Button::new(RichText::new(" "))
+                                        .fill(if bar_select_mode { pal.accent } else { pal.pill_bg })
+                                        .min_size(egui::vec2(46.0, btn_h)),
+                                )
+                                .on_hover_text("Selection mode (hold or slide selects)");
+                                crate::plush::paint(
+                                    ui.painter(),
+                                    sel_r.rect.shrink((btn_h - 18.0) * 0.5),
+                                    "click",
+                                    if bar_select_mode { pal.text_on_accent } else { pal.text },
+                                );
+                                if sel_r.clicked() {
                                     bar_select_mode = !bar_select_mode;
                                     bar_acted = true;
                                 }
@@ -2073,13 +2558,9 @@ impl Editor {
                                     let undoer_snap = te_state.undoer();
                                     let can_undo = undoer_snap.has_undo(&cur_state);
                                     let can_redo = undoer_snap.has_redo(&cur_state);
-                                    if ui
-                                        .add_enabled(
-                                            can_undo,
-                                            egui::Button::new(RichText::new("Undo").size(12.5)).min_size(egui::vec2(52.0, btn_h)),
-                                        )
-                                        .clicked()
-                                    {
+                                    let undo_btn = ui.add_enabled(can_undo, egui::Button::new(RichText::new(" ")).min_size(egui::vec2(46.0, btn_h))).on_hover_text("Undo");
+                                    crate::plush::paint(ui.painter(), undo_btn.rect.shrink((btn_h - 18.0) * 0.5), "arrow-back-up", if can_undo { pal.text } else { pal.text_dim });
+                                    if undo_btn.clicked() {
                                         let mut u = te_state.undoer();
                                         if let Some((prev_r, prev_t)) = u.undo(&cur_state).cloned() {
                                             buf.text = prev_t;
@@ -2092,13 +2573,9 @@ impl Editor {
                                         bar_select_mode = false;
                                         bar_acted = true;
                                     }
-                                    if ui
-                                        .add_enabled(
-                                            can_redo,
-                                            egui::Button::new(RichText::new("Redo").size(12.5)).min_size(egui::vec2(52.0, btn_h)),
-                                        )
-                                        .clicked()
-                                    {
+                                    let redo_btn = ui.add_enabled(can_redo, egui::Button::new(RichText::new(" ")).min_size(egui::vec2(46.0, btn_h))).on_hover_text("Redo");
+                                    crate::plush::paint(ui.painter(), redo_btn.rect.shrink((btn_h - 18.0) * 0.5), "arrow-forward-up", if can_redo { pal.text } else { pal.text_dim });
+                                    if redo_btn.clicked() {
                                         let mut u = te_state.undoer();
                                         if let Some((next_r, next_t)) = u.redo(&cur_state).cloned() {
                                             buf.text = next_t;
@@ -2114,10 +2591,9 @@ impl Editor {
                                 }
 
                                 // 4. Select All, Cut, Copy, Paste — direct buffer & clipboard operations!
-                                if ui
-                                    .add(egui::Button::new(RichText::new("Select All").size(12.5)).min_size(egui::vec2(74.0, btn_h)))
-                                    .clicked()
-                                {
+                                let all_r = ui.add(egui::Button::new(RichText::new(" ")).min_size(egui::vec2(46.0, btn_h))).on_hover_text("Select All");
+                                crate::plush::paint(ui.painter(), all_r.rect.shrink((btn_h - 18.0) * 0.5), "checklist", pal.text);
+                                if all_r.clicked() {
                                     cur_range = egui::text::CCursorRange::two(
                                         egui::text::CCursor::new(0),
                                         egui::text::CCursor::new(total_chars),
@@ -2236,14 +2712,11 @@ impl Editor {
                         ui.spacing_mut().item_spacing.x = 6.0;
                         let btn_h = 28.0;
 
-                        if ui
-                            .add_enabled(
-                                can_undo,
-                                egui::Button::new(RichText::new("Undo").size(12.0)).min_size(egui::vec2(50.0, btn_h)),
-                            )
-                            .on_hover_text("Undo (Ctrl+Z)")
-                            .clicked()
-                        {
+                        let undo_btn = ui
+                            .add_enabled(can_undo, egui::Button::new(RichText::new(" ")).min_size(egui::vec2(40.0, btn_h)))
+                            .on_hover_text("Undo (Ctrl+Z)");
+                        crate::plush::paint(ui.painter(), undo_btn.rect.shrink(5.0), "arrow-back-up", if can_undo { pal.text } else { pal.text_dim });
+                        if undo_btn.clicked() {
                             let mut u = te_state.undoer();
                             if let Some((prev_r, prev_t)) = u.undo(&cur_state).cloned() {
                                 buf.text = prev_t;
@@ -2255,14 +2728,11 @@ impl Editor {
                             }
                             bar_acted = true;
                         }
-                        if ui
-                            .add_enabled(
-                                can_redo,
-                                egui::Button::new(RichText::new("Redo").size(12.0)).min_size(egui::vec2(50.0, btn_h)),
-                            )
-                            .on_hover_text("Redo (Ctrl+Y)")
-                            .clicked()
-                        {
+                        let redo_btn = ui
+                            .add_enabled(can_redo, egui::Button::new(RichText::new(" ")).min_size(egui::vec2(40.0, btn_h)))
+                            .on_hover_text("Redo (Ctrl+Y)");
+                        crate::plush::paint(ui.painter(), redo_btn.rect.shrink(5.0), "arrow-forward-up", if can_redo { pal.text } else { pal.text_dim });
+                        if redo_btn.clicked() {
                             let mut u = te_state.undoer();
                             if let Some((next_r, next_t)) = u.redo(&cur_state).cloned() {
                                 buf.text = next_t;
@@ -2341,10 +2811,9 @@ impl Editor {
                             }
                             bar_acted = true;
                         }
-                        if ui
-                            .add(egui::Button::new(RichText::new("Select All").size(12.0)).min_size(egui::vec2(70.0, btn_h)))
-                            .clicked()
-                        {
+                        let all_btn = ui.add(egui::Button::new(RichText::new(" ")).min_size(egui::vec2(40.0, btn_h))).on_hover_text("Select All");
+                        crate::plush::paint(ui.painter(), all_btn.rect.shrink(5.0), "checklist", pal.text);
+                        if all_btn.clicked() {
                             cur_range = egui::text::CCursorRange::two(
                                 egui::text::CCursor::new(0),
                                 egui::text::CCursor::new(total_chars),
@@ -2449,10 +2918,19 @@ impl Editor {
             }
         }
 
-        egui::ScrollArea::both()
+        // The editor column plus the optional minimap strip on its right edge.
+        let mut scroll_area = egui::ScrollArea::both()
             .auto_shrink([false, false])
-            .id_salt(("script_scroll", r))
-            .show(ui, |ui| {
+            .id_salt(("script_scroll", r));
+        if let Some(y) = self.scripts.minimap_jump.take() {
+            scroll_area = scroll_area.vertical_scroll_offset(y);
+        }
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
+            let side = if self.scripts.minimap_open { 84.0 } else { 0.0 };
+            let col_w = (ui.available_width() - side).max(120.0);
+            let scroll_out = ui.allocate_ui(egui::vec2(col_w, ui.available_height()), |ui| {
+                scroll_area.show(ui, |ui| {
                 ui.horizontal_top(|ui| {
                     // Line numbers + active line indicator.
                     let active_line_1based: Option<usize> = egui::TextEdit::load_state(ui.ctx(), editor_id)
@@ -2615,8 +3093,26 @@ impl Editor {
                         );
                     }
                 });
-            });
-
+            })
+            })
+            .inner;
+        if self.scripts.minimap_open {
+            let jump = minimap_panel(
+                ui,
+                side,
+                &buf.text,
+                &symbols,
+                error_line,
+                scroll_out.content_size.y,
+                scroll_out.inner_rect.height(),
+                scroll_out.state.offset.y,
+                &pal,
+            );
+            if let Some(y) = jump {
+                self.scripts.minimap_jump = Some(y);
+            }
+        }
+        });
         if let Some((bottom, top)) = caret_pos {
             buf.ac.caret_bottom = Some(bottom);
             buf.ac.caret_top = Some(top);
@@ -2637,8 +3133,8 @@ impl Editor {
 
         // Render touch-friendly Luau autocomplete popup when open.
         if buf.ac.open && !buf.ac.items.is_empty() {
-            let popup_w = 270.0_f32;
-            let row_height = 30.0_f32; // >= 28pt for Android touch ergonomics
+            let popup_w = 300.0_f32;
+            let row_height = 34.0_f32; // comfortable tap target on tablets/phones
             let visible_rows = buf.ac.items.len().min(7);
             let est_h = (visible_rows as f32 * row_height + 12.0).min(230.0);
             let screen = ui.ctx().content_rect();
@@ -2659,8 +3155,8 @@ impl Editor {
                     egui::Frame::popup(ui.style())
                         .fill(pal.popup_bg)
                         .stroke(Stroke::new(1.0, pal.border))
-                        .corner_radius(6.0)
-                        .inner_margin(egui::Margin::same(4))
+                        .corner_radius(egui::CornerRadius::same(14))
+                        .inner_margin(egui::Margin::same(6))
                         .show(ui, |ui| {
                             ui.set_min_width(popup_w);
                             ui.set_max_width(popup_w);
@@ -2673,7 +3169,7 @@ impl Editor {
                                     for (idx, item) in buf.ac.items.iter().enumerate() {
                                         let is_sel = idx == buf.ac.selected;
                                         let (rect, resp) = ui.allocate_exact_size(
-                                            egui::vec2(popup_w - 8.0, row_height),
+                                            egui::vec2(popup_w - 12.0, row_height),
                                             egui::Sense::click(),
                                         );
                                         if is_sel || resp.hovered() {
@@ -2682,16 +3178,16 @@ impl Editor {
                                             } else {
                                                 pal.hover
                                             };
-                                            ui.painter().rect_filled(rect, 4.0, fill);
+                                            ui.painter().rect_filled(rect, 9.0, fill);
                                         }
                                         let (badge, badge_color) = item.kind.badge();
                                         let badge_rect = egui::Rect::from_min_size(
-                                            egui::pos2(rect.left() + 4.0, rect.center().y - 9.0),
-                                            egui::vec2(28.0, 18.0),
+                                            egui::pos2(rect.left() + 5.0, rect.center().y - 10.0),
+                                            egui::vec2(30.0, 20.0),
                                         );
                                         ui.painter().rect_filled(
                                             badge_rect,
-                                            3.0,
+                                            egui::CornerRadius::same(6),
                                             Color32::from_rgba_unmultiplied(
                                                 badge_color.r(),
                                                 badge_color.g(),

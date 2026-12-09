@@ -201,6 +201,12 @@ pub struct Game {
     /// Fingers (touch screens): what the viewport laid out for them and the
     /// movement stick's state (crates/rustudio-engine/src/touch_input.rs).
     pub touch: rustudio_engine::touch_input::Touch,
+    /// The "getting your world ready" veil over the 3D view: 1 while the
+    /// viewport pipelines are compiling, decaying back to 0 (a smooth exit)
+    /// once they finish. Presentation only.
+    pub compile_fade: f32,
+    /// The Ruppy illustration for that veil, uploaded on first use.
+    pub(crate) compile_art: Option<egui::TextureHandle>,
 }
 
 impl Game {
@@ -312,6 +318,8 @@ impl Game {
             water_waves: Default::default(),
             env_probe: Default::default(),
             terrain_brushed: None,
+            compile_fade: 0.0,
+            compile_art: None,
             lighting: Default::default(),
             view_render_size: None,
             extra_adorn: Vec::new(),

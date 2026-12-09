@@ -218,7 +218,7 @@ fn card(ui: &mut egui::Ui, m: &mut PluginManager, client: Option<SharedClient>, 
             }
             None => {
                 ui.painter().rect_filled(r, 2.0, pal.panel_alt);
-                rustudio_engine::ti::paint(ui.painter(), r.shrink(14.0), if p.kind == PluginKind::Local { "file" } else { "plug" }, pal.text_dim);
+                crate::plush::paint(ui.painter(), r.shrink(14.0), if p.kind == PluginKind::Local { "file" } else { "plug" }, pal.text_dim);
             }
         }
         ui.add_space(14.0);

@@ -2278,9 +2278,9 @@ impl Editor {
                 self.start_play(mode);
             }
         }
-        // The window title, as Studio's: the place's name.
+        // The window title: just the place's name.
         let dirty = if self.game.doc.dirty() { " •" } else { "" };
-        let title = format!("{}{dirty} - RForge", if self.game.doc.title.is_empty() { "Untitled" } else { &self.game.doc.title });
+        let title = format!("{}{dirty}", if self.game.doc.title.is_empty() { "Untitled" } else { &self.game.doc.title });
         if title != self.cloud.window_title {
             ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
             self.cloud.window_title = title;
@@ -2490,8 +2490,16 @@ impl Editor {
     pub fn live_draft_toolbar(&mut self,ui:&mut egui::Ui,reference:rbx_types::Ref) {
         let Some(live)=self.cloud.live.as_ref().filter(|l|l.document_id==Some(self.game.doc.id)) else {return;};
         let Some(id)=live.model.server_id(reference) else {return;};
+        let pal = theme::current();
         let Some(draft)=live.drafts.get(id).cloned() else {
-            ui.label(egui::RichText::new("Live script edits are kept as private drafts until you commit them").small().color(theme::current().text_muted));
+            // A quiet hint that never steals focus from the code below.
+            egui::Frame::new()
+                .fill(pal.pill_bg)
+                .corner_radius(egui::CornerRadius::same(255))
+                .inner_margin(egui::Margin::symmetric(10, 3))
+                .show(ui, |ui| {
+                    ui.label(egui::RichText::new("✒ Live script edits are kept as private drafts until you commit them").small().color(pal.text_muted));
+                });
             return;
         };
         let conflict=live.drafts.conflict(id);
@@ -2499,14 +2507,30 @@ impl Editor {
         let server=live.drafts.source(id).unwrap_or("").to_string();
         let mut action=0;
         ui.horizontal(|ui| {
-            ui.label(if conflict {"Draft conflicts with a newer server version"} else if draft.submitted {"Draft sent to server"} else {"Local draft"});
-            if !draft.submitted && ui.add_enabled(!committing,egui::Button::new(if conflict {"Replace server with my draft"} else {"Commit draft"})).clicked() {action=1;}
-            if ui.add_enabled(!committing,egui::Button::new("Use server version")).clicked() {action=2;}
+            ui.spacing_mut().item_spacing.x = 8.0;
+            // Status as a tinted chip: amber when conflicting, green when
+            // sent, neutral while local.
+            let (chip_text, chip_color) = if conflict {
+                ("Draft conflicts with a newer server version", pal.warning)
+            } else if draft.submitted {
+                ("Draft sent to server", pal.success)
+            } else {
+                ("Local draft", pal.accent)
+            };
+            egui::Frame::new()
+                .fill(egui::Color32::from_rgba_unmultiplied(chip_color.r(), chip_color.g(), chip_color.b(), 26))
+                .corner_radius(egui::CornerRadius::same(255))
+                .inner_margin(egui::Margin::symmetric(10, 3))
+                .show(ui, |ui| {
+                    ui.label(egui::RichText::new(chip_text).small().strong().color(chip_color));
+                });
+            if !draft.submitted && ui.add_enabled(!committing, egui::Button::new(egui::RichText::new(if conflict {"Replace server with my draft"} else {"Commit draft"}).small().strong().color(pal.text_on_accent)).fill(pal.accent).corner_radius(egui::CornerRadius::same(255)).min_size(egui::vec2(0.0, 26.0))).clicked() {action=1;}
+            if ui.add_enabled(!committing, egui::Button::new(egui::RichText::new("Use server version").small().color(pal.text)).fill(pal.pill_bg).corner_radius(egui::CornerRadius::same(255)).min_size(egui::vec2(0.0, 26.0))).clicked() {action=2;}
         });
-        if conflict {egui::CollapsingHeader::new("Compare server and draft").show(ui,|ui| {
+        if conflict {egui::CollapsingHeader::new(egui::RichText::new("Compare server and draft").small().strong()).show(ui,|ui| {
             ui.columns(2,|cols| {
-                cols[0].label("Server");egui::ScrollArea::both().id_salt(("server_source_diff",id)).max_height(180.0).show(&mut cols[0],|ui|{ui.monospace(&server);});
-                cols[1].label("My draft");egui::ScrollArea::both().id_salt(("draft_source_diff",id)).max_height(180.0).show(&mut cols[1],|ui|{ui.monospace(&draft.text);});
+                cols[0].label(egui::RichText::new("Server").small().color(theme::current().text_dim));egui::ScrollArea::both().id_salt(("server_source_diff",id)).max_height(180.0).show(&mut cols[0],|ui|{ui.monospace(&server);});
+                cols[1].label(egui::RichText::new("My draft").small().color(theme::current().text_dim));egui::ScrollArea::both().id_salt(("draft_source_diff",id)).max_height(180.0).show(&mut cols[1],|ui|{ui.monospace(&draft.text);});
             });
         });}
         if action==1 {

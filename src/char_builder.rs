@@ -230,7 +230,7 @@ fn tab_button(ui: &mut egui::Ui, icon: &str, label: &str, on: bool) -> bool {
         p.rect_filled(r, 5.0, pal.tab_hover);
     }
     let col = if on { pal.text } else { pal.text_muted };
-    rustudio_engine::ti::paint(p, Rect::from_center_size(egui::pos2(r.min.x + 14.0, r.center().y), Vec2::splat(15.0)), icon, col);
+    crate::plush::paint(p, Rect::from_center_size(egui::pos2(r.min.x + 14.0, r.center().y), Vec2::splat(15.0)), icon, col);
     p.text(egui::pos2(r.min.x + 25.0, r.center().y), egui::Align2::LEFT_CENTER, label, font, col);
     if on {
         p.rect_filled(Rect::from_min_max(egui::pos2(r.min.x + 4.0, r.max.y - 2.0), egui::pos2(r.max.x - 4.0, r.max.y)), 1.0, pal.accent);
@@ -295,7 +295,7 @@ impl CharBuilder {
                     Pick::Outfit { .. } => "shirt",
                     Pick::User { .. } => "user",
                 };
-                rustudio_engine::ti::paint(ui.painter(), Rect::from_center_size(img.center(), Vec2::splat(34.0)), icon, pal.text_muted);
+                crate::plush::paint(ui.painter(), Rect::from_center_size(img.center(), Vec2::splat(34.0)), icon, pal.text_muted);
             }
         }
         if busy {
@@ -840,7 +840,7 @@ impl Editor {
                 let (r, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 28.0), Sense::hover());
                 ui.painter().rect_filled(r, 6.0, pal.input_bg);
                 ui.painter().rect_stroke(r, 6.0, egui::Stroke::new(1.0, pal.border), egui::StrokeKind::Inside);
-                rustudio_engine::ti::paint(ui.painter(), Rect::from_center_size(egui::pos2(r.min.x + 15.0, r.center().y), Vec2::splat(15.0)), "search", pal.text_muted);
+                crate::plush::paint(ui.painter(), Rect::from_center_size(egui::pos2(r.min.x + 15.0, r.center().y), Vec2::splat(15.0)), "search", pal.text_muted);
                 let edit = egui::TextEdit::singleline(&mut cb.query)
                     .hint_text("Find a player by name or id")
                     .frame(egui::Frame::NONE)
@@ -852,7 +852,7 @@ impl Editor {
                 if !cb.query.is_empty() {
                     let x = Rect::from_center_size(egui::pos2(r.max.x - 14.0, r.center().y), Vec2::splat(18.0));
                     let xr = ui.interact(x, ui.id().with("char-search-clear"), Sense::click());
-                    rustudio_engine::ti::paint(ui.painter(), x.shrink(2.0), "x", if xr.hovered() { pal.text } else { pal.text_muted });
+                    crate::plush::paint(ui.painter(), x.shrink(2.0), "x", if xr.hovered() { pal.text } else { pal.text_muted });
                     if xr.clicked() {
                         cb.query.clear();
                         cb.searched.clear();

@@ -117,10 +117,10 @@ pub fn tiles<T: Copy + PartialEq>(ui: &mut Ui, items: &[(T, &str, TileIcon)], cu
             p.rect_filled(tr, 6.0, bg);
             p.rect_stroke(tr, 6.0, Stroke::new(1.0, border), StrokeKind::Inside);
             let ic = Rect::from_center_size(pos2(tr.center().x, tr.min.y + 20.0), Vec2::splat(25.0));
-            rustudio_engine::ti::paint(p, ic, icon.icon, fg);
+            crate::plush::paint(p, ic, icon.icon, fg);
             if let Some((m, c)) = icon.mark {
                 let mr = Rect::from_center_size(ic.right_top() + vec2(-1.0, 3.0), Vec2::splat(13.0));
-                rustudio_engine::ti::paint(p, mr, m, c);
+                crate::plush::paint(p, mr, m, c);
             }
             p.text(pos2(tr.center().x, tr.max.y - 12.0), Align2::CENTER_CENTER, *name, font(), fg);
             if resp.clicked() {
@@ -145,7 +145,7 @@ pub fn section(ui: &mut Ui, title: &str) -> bool {
     }
     let p = ui.painter();
     let chev = Rect::from_center_size(pos2(r.min.x + 17.0, r.center().y), Vec2::splat(14.0));
-    rustudio_engine::ti::paint(p, chev, if open { "chevron-down" } else { "chevron-right" }, pal.text_muted);
+    crate::plush::paint(p, chev, if open { "chevron-down" } else { "chevron-right" }, pal.text_muted);
     p.text(pos2(r.min.x + INDENT, r.center().y), Align2::LEFT_CENTER, title, header_font(ui), pal.text);
     open
 }
@@ -229,7 +229,7 @@ pub fn segmented<T: Copy + PartialEq>(ui: &mut Ui, value: &mut T, opts: &[(T, Se
                 p.galley(sr.center() - galley.size() * 0.5, galley, fg);
             }
             Seg::Icon(ic) => {
-                rustudio_engine::ti::paint(p, Rect::from_center_size(sr.center(), Vec2::splat(30.0)), ic, fg);
+                crate::plush::paint(p, Rect::from_center_size(sr.center(), Vec2::splat(30.0)), ic, fg);
             }
         }
     }
@@ -335,7 +335,7 @@ pub fn checkbox(ui: &mut Ui, value: &mut bool, text: Option<&str>) -> bool {
     let p = ui.painter();
     if *value {
         p.rect_filled(b, 4.0, pal.accent);
-        rustudio_engine::ti::paint(p, b.shrink(2.0), "check", pal.text_on_accent);
+        crate::plush::paint(p, b.shrink(2.0), "check", pal.text_on_accent);
     } else {
         p.rect_filled(b, 4.0, pal.checkbox_bg);
         p.rect_stroke(b, 4.0, Stroke::new(1.0, if resp.hovered() { pal.accent } else { pal.border_strong }), StrokeKind::Inside);
@@ -437,7 +437,7 @@ pub fn image_box(ui: &mut Ui, name: Option<&str>, preview: Option<&egui::Texture
     } else if let Some(n) = name {
         p.text(r.center(), Align2::CENTER_CENTER, n, FontId::proportional(11.0), pal.text_muted);
     } else {
-        rustudio_engine::ti::paint(p, Rect::from_center_size(r.center(), Vec2::splat(22.0)), "photo-plus", pal.text_muted);
+        crate::plush::paint(p, Rect::from_center_size(r.center(), Vec2::splat(22.0)), "photo-plus", pal.text_muted);
     }
     resp
 }

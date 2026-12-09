@@ -2,9 +2,10 @@
 //!
 //! Placement: a table (`PLACEMENTS`), one row per panel, of where Studio
 //! docks it by default. Only the 3D view and script tabs share the centre
-//! tab group; everything else docks around it (Output at the bottom,
-//! Explorer / Properties at the right, Toolbox / Terrain Editor at the
-//! left) or goes back where it was last (`Home`, kept with the layout).
+//! tab group; everything else docks around it (Output full-width at the
+//! bottom row, Explorer / Properties at the right, Toolbox / Terrain
+//! Editor at the left) or goes back where it was last (`Home`, kept with
+//! the layout).
 //! The rows follow app/STUDIO-PANELS.md (a survey of Studio 0.744: shipped
 //! plugins' DockWidgetPluginGuiInfo InitialDockState plus what the live
 //! Studio showed); update them from there.
@@ -53,8 +54,6 @@ pub enum Near {
     TabWith(&'static str),
     /// A new group under this panel's group, taking `1 - f` of it.
     Below(&'static str, f32),
-    /// A new group above this panel's group, taking `f` of it.
-    Above(&'static str, f32),
 }
 
 /// One panel's row: where it opens.
@@ -81,7 +80,7 @@ const fn float(key: &'static str, title: &'static str) -> Placement {
     Placement { key, title, spot: Spot::Bottom, near: &[], size: 0.3, floats: true }
 }
 
-use Near::{Above, Below, TabWith};
+use Near::{Below, TabWith};
 use Spot::{Bottom, BottomFull, Center, Left, Right};
 
 /// Studio's default dock spots, from app/STUDIO-PANELS.md. A panel with no
@@ -95,10 +94,13 @@ pub const PLACEMENTS: &[Placement] = &[
     row("script", "Script", Center, &[], 0.0),
     row("subplace", "Place", Center, &[], 0.0),
     row("object_browser", "Object Browser", Center, &[], 0.0),
-    // Left (top): Explorer & Toolbox tabbed together; Left (bottom): Output under Explorer.
-    // Right: Properties, Asset Manager, and Terrain Editor tabbed together.
-    row("explorer", "Explorer", Left, &[Above("output", 0.62)], 0.24),
-    row("properties", "Properties", Right, &[TabWith("asset_manager"), TabWith("terrain_editor")], 0.24),
+    // Roblox Studio's default: Explorer on the right, above Properties
+    // (both in the right column); Toolbox stays on the left; Asset Manager /
+    // Terrain Editor tab alongside Properties. Output spans the bottom row
+    // full width (the old status line was removed) and starts minimized on
+    // the bottom rail in fresh layouts.
+    row("explorer", "Explorer", Right, &[], 0.24),
+    row("properties", "Properties", Right, &[Below("explorer", 0.55)], 0.24),
     row("asset_manager", "Asset Manager", Right, &[TabWith("properties"), TabWith("terrain_editor")], 0.24),
     row("terrain_editor", "Terrain Editor", Right, &[TabWith("properties"), TabWith("asset_manager")], 0.24),
     row("file_sync", "File Sync", Right, &[TabWith("properties")], 0.24),
@@ -108,8 +110,8 @@ pub const PLACEMENTS: &[Placement] = &[
     row("controller_emulator", "Controller Emulator", Right, &[], 0.2),
     row("style_editor", "Style Editor", Right, &[], 0.24),
     // Left.
-    row("toolbox", "Toolbox", Left, &[TabWith("explorer")], 0.24),
-    row("output", "Output", Left, &[Below("explorer", 0.62), Below("toolbox", 0.62)], 0.24),
+    row("toolbox", "Toolbox", Left, &[], 0.24),
+    row("output", "Output", BottomFull, &[], 0.18),
     row("find_in_place", "Find in Place", Left, &[], 0.2),
     row("align", "Align", Left, &[], 0.18),
     row("insert_object", "Insert Object", Left, &[], 0.18),
@@ -221,14 +223,14 @@ pub fn tab_icon_name(key: &str) -> &'static str {
 /// Returns the default edge rail (`Left`, `Right`, or `Bottom`) for a panel key.
 pub fn default_rail_side(key: &str) -> RailSide {
     match key {
-        "explorer"
-        | "toolbox"
+        "toolbox"
         | "align"
         | "insert_object"
         | "drafts"
         | "activity_history"
         | "localization_tools"
         | "player_emulator" => RailSide::Left,
+        "explorer" => RailSide::Right,
         "properties"
         | "asset_manager"
         | "terrain_editor"
@@ -306,7 +308,7 @@ pub fn infer_rail_side(dock: &DockState<Tab>, tab: &Tab) -> RailSide {
                 }
                 Node::Horizontal(_) => {
                     if tab_on_left {
-                        // Bottom-default tools (e.g. Output under Explorer) stay on the Bottom rail
+                        // Bottom-default tools (e.g. Output) stay on the Bottom rail
                         // unless explicitly dragged to the right side of the viewport.
                         if default_side == RailSide::Bottom {
                             RailSide::Bottom
@@ -652,12 +654,6 @@ pub fn place(dock: &mut DockState<Tab>, tab: Tab, homes: &HashMap<String, Home>)
                     return;
                 }
             }
-            Near::Above(k, f) => {
-                if let Some(n) = node_of(tree, k) {
-                    tree.split_above(n, fraction_ok(f), vec![tab]);
-                    return;
-                }
-            }
         }
     }
     // A group already on its side (not the 3D view's, not the Command Bar's).
@@ -666,12 +662,9 @@ pub fn place(dock: &mut DockState<Tab>, tab: Tab, homes: &HashMap<String, Home>)
             let tabs = n.get_leaf()?.tabs();
             let same = tabs.iter().any(|t| {
                 let q = placement(t.key());
-                // (Explorer/Toolbox and Output stay separate vertical groups on Left;
-                // Explorer and Properties stay separate columns.)
-                let split_left_pair = (key == "output" && (t.key() == "explorer" || t.key() == "toolbox"))
-                    || (t.key() == "output" && (key == "explorer" || key == "toolbox"));
+                // Explorer and Properties stay separate columns.
                 let pair = |k: &str| k == "explorer" || k == "properties";
-                q.spot == p.spot && !q.floats && !split_left_pair && !(pair(key) && pair(t.key()))
+                q.spot == p.spot && !q.floats && !(pair(key) && pair(t.key()))
             });
             let center = tabs.iter().any(|t| placement(t.key()).spot == Spot::Center);
             (same && !center).then_some(NodeIndex(i))
@@ -1429,11 +1422,12 @@ mod tests {
         }
     }
 
-    /// The organized default layout:
-    /// - Left (top): Explorer & Toolbox tabbed together.
-    /// - Left (bottom): Output directly underneath Explorer/Toolbox.
-    /// - Right: Properties tabbed with Asset Manager & Terrain Editor.
-    /// - Bottom (under Viewport): Animation Editor (RuANIMATOR).
+    /// The Roblox Studio default layout:
+    /// - Left: Toolbox next to the 3D view.
+    /// - Right: Explorer stacked above Properties (Both in the right column,
+    ///   like Studio's out-of-box layout).
+    /// - Bottom, full width: Output.
+    /// - Under the Viewport: Animation Editor (RuANIMATOR).
     #[test]
     fn default_dock_from_table() {
         let mut dock = default_dock();
@@ -1444,14 +1438,19 @@ mod tests {
             let (ex, _) = t.find_tab(&Tab::Explorer).unwrap();
             let (pr, _) = t.find_tab(&Tab::Properties).unwrap();
             let (out, _) = t.find_tab(&Tab::Output).unwrap();
-            // Explorer on the left (tabbed with Toolbox), Properties on the right.
-            assert_ne!(ex.parent(), pr.parent());
-            // Output directly underneath Explorer in the left column.
-            assert_eq!(ex.parent(), out.parent());
+            let (tb, _) = t.find_tab(&Tab::Toolbox).unwrap();
+            // Explorer stacked above Properties in the right column.
+            assert_eq!(ex.parent(), pr.parent());
             assert!(matches!(t[ex.parent().unwrap()], Node::Vertical(_)));
+            // ...but not in the 3D view's or Toolbox's split.
+            assert_ne!(vp.parent(), ex.parent());
+            // Output spans the full width at the root: root is a vertical split.
+            assert_eq!(out.parent(), Some(NodeIndex::root()));
+            assert!(matches!(t[NodeIndex::root()], Node::Vertical(_)));
             assert_ne!(vp.parent(), out.parent());
-            // Root is a horizontal split separating Left / Viewport / Right.
-            assert!(matches!(t[NodeIndex::root()], Node::Horizontal(_)));
+            // Toolbox sits in the left column beside the 3D view.
+            assert_eq!(tb.parent(), vp.parent());
+            assert!(matches!(t[vp.parent().unwrap()], Node::Horizontal(_)));
         }
         // Opening Asset Manager and Terrain Editor tabs them with Properties on the right.
         let homes = HashMap::new();
@@ -1632,7 +1631,7 @@ mod tests {
     #[test]
     fn minimized_rail_side_assignment_defaults_and_inferred() {
         // Default side mapping matches Studio edge rail conventions.
-        assert_eq!(default_rail_side("explorer"), RailSide::Left);
+        assert_eq!(default_rail_side("explorer"), RailSide::Right);
         assert_eq!(default_rail_side("toolbox"), RailSide::Left);
         assert_eq!(default_rail_side("properties"), RailSide::Right);
         assert_eq!(default_rail_side("asset_manager"), RailSide::Right);
@@ -1796,7 +1795,7 @@ mod tests {
         };
 
         // 1. Single-panel minimize & restore for Left (Explorer), Right (Properties),
-        //    Bottom (AnimEditor), and stacked Left-bottom (Output under Explorer).
+        //    Bottom (AnimEditor), and Output full-width at the bottom row.
         for (tab, expected_rail) in [
             (Tab::Explorer, RailSide::Left),
             (Tab::Properties, RailSide::Right),

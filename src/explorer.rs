@@ -446,7 +446,7 @@ impl Editor {
                     let x = ui.interact(x_rect, egui::Id::new("explorer_search_clear"), Sense::click());
                     let x = x.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(t("Clear search"));
                     let col = if x.hovered() { pal.text } else { pal.text_muted };
-                    rustudio_engine::ti::paint(ui.painter(), x_rect, "x", col);
+                    crate::plush::paint(ui.painter(), x_rect, "x", col);
                     self.ui_rects.insert("explorer.search_clear", x_rect);
                     if x.clicked() {
                         self.explorer.filter.clear();
@@ -899,7 +899,7 @@ impl Editor {
         let tri_rect = Rect::from_center_size(Pos2::new(x0 + 6.0, rect.center().y), Vec2::splat(12.0));
         if has_children {
             let glyph = if expanded { "caret-down-filled" } else { "caret-right-filled" };
-            rustudio_engine::ti::paint(&painter, tri_rect, glyph, pal.text_muted);
+            crate::plush::paint(&painter, tri_rect, glyph, pal.text_muted);
         }
         let icon_rect = Rect::from_center_size(Pos2::new(x0 + 22.0, rect.center().y), Vec2::splat(16.0));
         if !icons::paint_part_icon(&painter, icon_rect, &class, shape) {
@@ -931,7 +931,7 @@ impl Editor {
             if p.hovered() {
                 painter.rect_filled(plus_rect.expand(1.0), 4.0, pal.pill_hover);
             }
-            rustudio_engine::ti::paint(&painter, plus_rect, "plus", if p.hovered() { pal.text } else { pal.text_muted });
+            crate::plush::paint(&painter, plus_rect, "plus", if p.hovered() { pal.text } else { pal.text_muted });
             self.explorer.plus_rect = Some((r, plus_rect));
         }
 

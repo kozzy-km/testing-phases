@@ -18,7 +18,7 @@ use rbx_dom_weak::{ustr, InstanceBuilder};
 use rustudio_core::doc::Document;
 use rustudio_core::math::{v3, Xform};
 use rustudio_engine::rig::{write_pose, Rig};
-use rustudio_engine::ti;
+
 
 use crate::app::Editor;
 
@@ -2008,7 +2008,7 @@ fn reverse_clip_in_doc(doc: &mut Document, clip_r: Ref) -> bool {
 // ---------------------------------------------------------------------------
 
 // ---------------------------------------------------------------------------
-// Real Vector Icon Helpers (Tabler Icons via rustudio_engine::ti::paint)
+// Real Vector Icon Helpers (Tabler Icons via crate::plush::paint)
 // ---------------------------------------------------------------------------
 
 /// Computes the responsive or user-resized left joint-tree column width for RuANIMATOR.
@@ -2080,7 +2080,7 @@ fn icon_btn(
         p.rect_stroke(rect, 4.0, Stroke::new(1.0, stroke_col), egui::StrokeKind::Inside);
         let icon_side = (size.x.min(size.y) * 0.68).clamp(12.0, 18.0);
         let icon_rect = Rect::from_center_size(rect.center(), Vec2::splat(icon_side));
-        ti::paint(p, icon_rect, icon, fg);
+        crate::plush::paint(p, icon_rect, icon, fg);
     }
     if !tooltip.is_empty() {
         resp.on_hover_text(tooltip)
@@ -2138,7 +2138,7 @@ fn icon_label_btn(
         p.rect_filled(rect, 4.0, fill);
         p.rect_stroke(rect, 4.0, Stroke::new(1.0, stroke_col), egui::StrokeKind::Inside);
         let icon_center = Pos2::new(rect.min.x + pad_x + icon_side * 0.5, rect.center().y);
-        ti::paint(p, Rect::from_center_size(icon_center, Vec2::splat(icon_side)), icon, fg);
+        crate::plush::paint(p, Rect::from_center_size(icon_center, Vec2::splat(icon_side)), icon, fg);
         let text_pos = Pos2::new(
             rect.min.x + pad_x + icon_side + gap,
             rect.center().y - galley.size().y * 0.5,
@@ -2163,7 +2163,7 @@ fn inline_icon_btn(
             p.rect_filled(rect, 3.0, pal.accent_soft);
         }
         let icon_side = (size.x.min(size.y) * 0.78).clamp(11.0, 16.0);
-        ti::paint(p, Rect::from_center_size(rect.center(), Vec2::splat(icon_side)), icon, color);
+        crate::plush::paint(p, Rect::from_center_size(rect.center(), Vec2::splat(icon_side)), icon, color);
     }
     if !tooltip.is_empty() {
         resp.on_hover_text(tooltip)
@@ -5063,7 +5063,7 @@ impl Editor {
                             );
                             ui.add_space(5.0);
                             let (ev_icon_r, _) = ui.allocate_exact_size(Vec2::splat(12.0), Sense::hover());
-                            ti::paint(ui.painter(), ev_icon_r, "flag", anim_pal().anim_event);
+                            crate::plush::paint(ui.painter(), ev_icon_r, "flag", anim_pal().anim_event);
                             ui.label(RichText::new("Events").small().strong().color(anim_pal().anim_event));
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                 ui.add_space(3.0);
@@ -5271,7 +5271,7 @@ impl Editor {
                         [Pos2::new(m_lbl.max.x, m_lbl.min.y), Pos2::new(m_lbl.max.x, m_lbl.max.y)],
                         Stroke::new(1.0, anim_pal().border),
                     );
-                    ti::paint(
+                    crate::plush::paint(
                         &mp,
                         Rect::from_center_size(Pos2::new(m_lbl.min.x + 11.0, m_lbl.center().y), Vec2::splat(11.0)),
                         "diamond-filled",
@@ -8142,7 +8142,7 @@ mod tests {
             "flag", "diamond-filled", "chevron-right", "chevron-down",
             "eye", "eye-off", "lock", "lock-open", "x",
         ] {
-            assert!(ti::has(icon), "Missing Tabler vector icon: {icon}");
+            assert!(rustudio_engine::ti::has(icon), "Missing Tabler vector icon: {icon}");
         }
     }
 

@@ -38,6 +38,13 @@ pub const TITLE_BAR_HEIGHT_DESKTOP: f32 = 28.0;
 /// Maximum pointer travel (in logical points) still treated as a title-bar tap
 /// rather than a drag gesture.
 pub const TITLE_TAP_SLOP: f32 = 10.0;
+
+/// Drag spring stiffness in points/s² per point of offset: firm enough to
+/// track the finger, loose enough to trail it slightly.
+const DRAG_SPRING_K: f32 = 300.0;
+/// Damping ratio of the drag spring: underdamped, so the window settles
+/// with a hint of elastic overshoot rather than dead-stopping.
+const DRAG_SPRING_ZETA: f32 = 0.72;
 /// Minimum width of a collapsed title strip.
 pub const COLLAPSED_MIN_WIDTH: f32 = 150.0;
 /// Maximum width of a collapsed title strip.
@@ -51,7 +58,7 @@ pub const RESIZE_EDGE_HIT_TOUCH: f32 = 18.0;
 /// Edge resize strip thickness in desktop mode.
 pub const RESIZE_EDGE_HIT_DESKTOP: f32 = 8.0;
 
-const WINDOW_CORNER_RADIUS: u8 = 6;
+const WINDOW_CORNER_RADIUS: u8 = 10;
 const PLACEMENT_MARGIN: f32 = 10.0;
 const PLACEMENT_GAP: f32 = 8.0;
 /// Fast ease-out cubic animation duration (155ms) for window appear and collapse/expand.
@@ -179,6 +186,12 @@ pub struct FloatingWindowState {
     pub rail_side: Option<crate::panels::RailSide>,
     /// Monotonically increasing focus order (higher renders on top).
     pub z_order: u64,
+    /// Spring velocity in points/s of an in-flight drag (or its settle).
+    /// Runtime only; never persisted.
+    pub drag_vel: [f32; 2],
+    /// Spring target while a drag (or its settle) is in flight; `None`
+    /// once the window is at rest. Runtime only; never persisted.
+    pub drag_target: Option<[f32; 2]>,
 }
 
 impl FloatingWindowState {
@@ -300,6 +313,85 @@ impl FloatingWindowState {
         self.pos[0] += delta.x;
         self.pos[1] += delta.y;
         self.clamp_to_bounds(bounds, title_h);
+    }
+
+    /// Allowed range for this window's top-left `(x, y)` so its visible rect
+    /// stays fully inside `bounds` (title bar never escapes off-screen).
+    fn pos_range(&self, bounds: Rect, title_h: f32) -> ([f32; 2], [f32; 2]) {
+        let title_h = if title_h.is_finite() && title_h > 0.0 {
+            title_h
+        } else {
+            TITLE_BAR_HEIGHT_DESKTOP
+        };
+        let vis_w = if self.collapsed {
+            collapsed_width(self.size[0]).min(bounds.width())
+        } else {
+            self.size[0]
+        };
+        let vis_h = if self.collapsed {
+            title_h.min(bounds.height())
+        } else {
+            self.size[1]
+        };
+        let max_x = (bounds.max.x - vis_w).max(bounds.min.x);
+        let max_y = (bounds.max.y - vis_h).max(bounds.min.y);
+        ([bounds.min.x, max_x], [bounds.min.y, max_y])
+    }
+
+    /// Integrates one step of the drag spring toward [`Self::drag_target`].
+    /// Returns `true` while the window is still moving. The spring is
+    /// underdamped: the window trails the finger slightly and settles with a
+    /// hint of elastic overshoot — Roblox Studio's drag feel with the soft
+    /// finish the motion language already uses. The target is clamped so a
+    /// window can never be parked off-screen.
+    fn spring_drag_toward(&mut self, dt: f32, bounds: Rect, title_h: f32) -> bool {
+        let Some(target) = self.drag_target else {
+            return false;
+        };
+        if !bounds.is_finite() || bounds.width() <= 0.0 || bounds.height() <= 0.0 {
+            return false;
+        }
+        let (xr, yr) = self.pos_range(bounds, title_h);
+        let tx = target[0].clamp(xr[0], xr[1]);
+        let ty = target[1].clamp(yr[0], yr[1]);
+        if !crate::motion::enabled() {
+            self.pos = [tx, ty];
+            self.drag_vel = [0.0, 0.0];
+            self.drag_target = None;
+            return false;
+        }
+        let k = DRAG_SPRING_K;
+        let c = 2.0 * DRAG_SPRING_ZETA * k.sqrt();
+        let dt = dt.clamp(1.0 / 240.0, 0.05);
+        let mut settled = true;
+        let mut pos = [self.pos[0], self.pos[1]];
+        let mut vel = [self.drag_vel[0], self.drag_vel[1]];
+        for axis in 0..2 {
+            let t = if axis == 0 { tx } else { ty };
+            let (lo, hi) = if axis == 0 { (xr[0], xr[1]) } else { (yr[0], yr[1]) };
+            let mut v = vel[axis] + (k * (t - pos[axis]) - c * vel[axis]) * dt;
+            let mut p = pos[axis] + v * dt;
+            if p <= lo {
+                p = lo;
+                v = 0.0;
+            } else if p >= hi {
+                p = hi;
+                v = 0.0;
+            }
+            pos[axis] = p;
+            vel[axis] = v;
+            if v.abs() > 2.0 || (t - p).abs() > 0.5 {
+                settled = false;
+            }
+        }
+        self.pos = pos;
+        self.drag_vel = vel;
+        if settled {
+            self.pos = [tx, ty];
+            self.drag_vel = [0.0, 0.0];
+            self.drag_target = None;
+        }
+        !settled
     }
 
     /// Resizes an expanded window by `delta`, enforcing `min_size` and `bounds`.
@@ -474,8 +566,9 @@ pub fn default_placement_for(
 
     let (pref_pos, pref_size) = match tab_key {
         "explorer" => {
+            // Roblox Studio's default: Explorer top-right, Properties below it.
             let size = Vec2::new(right_col_w, right_top_h);
-            let pos = Pos2::new(bounds.min.x + PLACEMENT_MARGIN, bounds.min.y + PLACEMENT_MARGIN);
+            let pos = Pos2::new(bounds.max.x - PLACEMENT_MARGIN - size.x, bounds.min.y + PLACEMENT_MARGIN);
             (pos, size)
         }
         "properties" | "file_sync" => {
@@ -797,6 +890,8 @@ impl MobileWindowManager {
             minimized: false,
             rail_side: Some(crate::panels::default_rail_side(tab.key())),
             z_order: z,
+            drag_vel: [0.0, 0.0],
+            drag_target: None,
         };
         win.clamp_to_bounds(bounds, title_h);
         self.preferred_height.insert(win.id.clone(), win.size[1]);
@@ -1021,6 +1116,8 @@ impl MobileWindowManager {
                 minimized: entry.minimized,
                 rail_side: entry.rail_side,
                 z_order: entry.z_order,
+                drag_vel: [0.0, 0.0],
+                drag_target: None,
             });
             mgr.preferred_height.insert(entry.id.clone(), size_h);
         }
@@ -1149,6 +1246,7 @@ impl MobileWindowManager {
         let primary_pressed = ctx.input(|i| i.pointer.primary_pressed());
         let primary_down = ctx.input(|i| i.pointer.primary_down());
         let pointer_pos = ctx.input(|i| i.pointer.interact_pos());
+        let stable_dt = ctx.input(|i| i.stable_dt);
         let popup_open = egui::Popup::is_any_open(ctx);
         let suppress_z_focus = modal_open || popup_open;
 
@@ -1165,6 +1263,13 @@ impl MobileWindowManager {
                 continue;
             }
             let win_id = self.windows[idx].id.clone();
+            // Advance an in-flight drag spring (or its settle) before this
+            // frame draws the window.
+            if self.windows[idx].drag_target.is_some()
+                && self.windows[idx].spring_drag_toward(stable_dt, bounds, title_h)
+            {
+                chrome_moving = true;
+            }
             let is_focused = self.windows[idx].z_order == top_z;
             let collapsed = self.windows[idx].collapsed;
             let expanded_size = Vec2::new(self.windows[idx].size[0], self.windows[idx].size[1]);
@@ -1329,7 +1434,7 @@ impl MobileWindowManager {
                             ),
                             Vec2::splat(icon_sz),
                         );
-                        rustudio_engine::ti::paint(
+                        crate::plush::paint(
                             &title_clip,
                             icon_rect,
                             self.windows[idx].tab.icon_name(),
@@ -1358,10 +1463,10 @@ impl MobileWindowManager {
                     } else {
                         pal.panel_alt
                     };
-                    painter.rect_filled(layout.min_rect, CornerRadius::same(4), min_fill);
+                    painter.rect_filled(layout.min_rect, CornerRadius::same(7), min_fill);
                     painter.rect_stroke(
                         layout.min_rect,
-                        CornerRadius::same(4),
+                        CornerRadius::same(7),
                         Stroke::new(1.0, pal.border),
                         StrokeKind::Inside,
                     );
@@ -1387,10 +1492,10 @@ impl MobileWindowManager {
                     } else {
                         pal.panel_alt
                     };
-                    painter.rect_filled(layout.dock_rect, CornerRadius::same(4), dock_fill);
+                    painter.rect_filled(layout.dock_rect, CornerRadius::same(7), dock_fill);
                     painter.rect_stroke(
                         layout.dock_rect,
-                        CornerRadius::same(4),
+                        CornerRadius::same(7),
                         Stroke::new(1.0, pal.border),
                         StrokeKind::Inside,
                     );
@@ -1418,10 +1523,10 @@ impl MobileWindowManager {
                     } else {
                         pal.panel_alt
                     };
-                    painter.rect_filled(layout.close_rect, CornerRadius::same(4), close_fill);
+                    painter.rect_filled(layout.close_rect, CornerRadius::same(7), close_fill);
                     painter.rect_stroke(
                         layout.close_rect,
-                        CornerRadius::same(4),
+                        CornerRadius::same(7),
                         Stroke::new(1.0, pal.border),
                         StrokeKind::Inside,
                     );
@@ -1485,20 +1590,30 @@ impl MobileWindowManager {
                                     || displacement > TITLE_TAP_SLOP)
                             {
                                 state.moved_beyond_slop = true;
+                                // A light "picked up" tick when the drag actually starts.
+                                #[cfg(target_os = "android")]
+                                let _ = crate::android::jni::vibrate(12, 0.35);
+                            }
+                            if state.moved_beyond_slop {
+                                // Steer the window with the drag spring instead of pinning
+                                // it 1:1 to the pointer: it trails the finger slightly and
+                                // settles elastically on release (Roblox Studio's drag, with
+                                // the elastic finish the motion language uses).
                                 if let Some(cur) = current {
                                     let total = cur - state.press_origin;
-                                    self.windows[idx].pos = [
+                                    self.windows[idx].drag_target = Some([
                                         state.start_window_pos[0] + total.x,
                                         state.start_window_pos[1] + total.y,
-                                    ];
-                                    self.windows[idx].clamp_to_bounds(bounds, title_h);
+                                    ]);
                                 } else {
+                                    self.windows[idx].drag_target = None;
+                                    self.windows[idx].drag_vel = [0.0, 0.0];
                                     self.windows[idx].drag_by(delta, bounds, title_h);
                                 }
-                            } else if state.moved_beyond_slop {
-                                self.windows[idx].drag_by(delta, bounds, title_h);
                             }
                         } else {
+                            self.windows[idx].drag_target = None;
+                            self.windows[idx].drag_vel = [0.0, 0.0];
                             self.windows[idx].drag_by(delta, bounds, title_h);
                         }
                     }
@@ -1811,6 +1926,8 @@ mod tests {
             minimized: false,
             rail_side: Some(crate::panels::RailSide::Right),
             z_order: 1,
+            drag_vel: [0.0, 0.0],
+            drag_target: None,
         };
 
         // Shrink far below minimum size.

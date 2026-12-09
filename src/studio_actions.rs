@@ -32,7 +32,7 @@ pub(crate) fn menu_item_at(ui: &mut egui::Ui, label: &str, shortcut: &str, enabl
     let c = if enabled { crate::studio_ui::theme::current().text } else { crate::studio_ui::theme::current().text_dim };
     if checked == Some(true) {
         let cr = Rect::from_center_size(egui::pos2(r.min.x + 11.0, r.center().y), Vec2::splat(14.0));
-        rustudio_engine::ti::paint(p, cr, "check", c);
+        crate::plush::paint(p, cr, "check", c);
     }
     let font = egui::FontId::proportional(13.0);
     p.text(egui::pos2(r.min.x + 24.0, r.center().y), egui::Align2::LEFT_CENTER, label, font.clone(), c);
@@ -1208,7 +1208,7 @@ impl Editor {
                         self.ui.show_gui = true;
                     }
                     self.info(rustudio_core::i18n::t(
-                        "Interact with Interface: the StarterGui is live — press Interact on the Home tab to edit again.",
+                        "Interact with Interface: the StarterGui is live — press Interact on the UI tab to edit again.",
                     ));
                 } else {
                     self.info(rustudio_core::i18n::t("Editing tools again: the viewport's StarterGui is a preview."));
@@ -1438,29 +1438,26 @@ impl Editor {
                 });
                 self.ui_rects.insert(menu_rect_key(title), r.response.rect);
             }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let dirty = if self.game.doc.dirty() { " •" } else { "" };
-                // A place from Roblox: its experience and creator, and
-                // whether Team Create is on (File > Experience Settings).
-                let cloud = match &self.game.doc.cloud {
-                    Some(o) => {
-                        let tc = match self.cloud.status.as_ref().filter(|(u, _)| *u == o.universe_id) {
-                            Some((_, s)) if s.enabled == Some(true) => " · Team Create on",
-                            _ => "",
-                        };
-                        format!(" @ {} ({}) v{}{tc}", o.experience, o.creator_label(), o.version)
-                    }
-                    None => String::new(),
-                };
-                let r = ui.label(RichText::new(format!("{}{dirty}{cloud} - RForge", self.game.doc.title)).color(crate::studio_ui::theme::current().text_dim));
-                if let Some((u, s)) = self.cloud.status.as_ref().filter(|_| self.game.doc.cloud.is_some()) {
-                    r.on_hover_text(self.describe_team_create_status(*u, s));
-                }
-            });
         });
         if let Some(a) = chosen {
             self.ui_action(&ctx, &a);
         }
+    }
+
+    /// The centered document title for the top chrome: the place's name (and
+    /// the unsaved dot), plus the Team Create hover, when the place comes
+    /// from Roblox. Just the name — no app brand on it.
+    pub(crate) fn centered_title(&self) -> (String, Option<String>) {
+        let dirty = if self.game.doc.dirty() { " •" } else { "" };
+        let name = if self.game.doc.title.is_empty() { "Untitled" } else { &self.game.doc.title };
+        let hover = self.game.doc.cloud.as_ref().and_then(|o| {
+            self.cloud
+                .status
+                .as_ref()
+                .filter(|(u, _)| *u == o.universe_id)
+                .map(|(u, s)| self.describe_team_create_status(*u, s))
+        });
+        (format!("{name}{dirty}"), hover)
     }
 
     fn menu_items(&mut self, ui: &mut egui::Ui, items: &'static [M], chosen: &mut Option<String>) {

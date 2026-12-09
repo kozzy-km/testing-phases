@@ -259,7 +259,7 @@ fn language_row(
         CornerRadius::same(13),
         if selected { pal.accent } else { pal.pill_bg },
     );
-    rustudio_engine::ti::paint(
+    crate::plush::paint(
         p,
         badge.shrink(5.0),
         "language",
@@ -288,7 +288,7 @@ fn language_row(
             Pos2::new(rect.max.x - 24.0, rect.center().y),
             Vec2::splat(20.0),
         );
-        rustudio_engine::ti::paint(p, cr, "circle-check-filled", pal.accent);
+        crate::plush::paint(p, cr, "circle-check-filled", pal.accent);
     }
 
     if hov {
@@ -310,7 +310,7 @@ fn search_box(ui: &mut egui::Ui, value: &mut String, width: f32, pal: &theme::Th
         egui::StrokeKind::Inside,
     );
     let ir = Rect::from_center_size(Pos2::new(rect.min.x + 18.0, rect.center().y), Vec2::splat(16.0));
-    rustudio_engine::ti::paint(&p, ir, "search", pal.text_muted);
+    crate::plush::paint(&p, ir, "search", pal.text_muted);
 
     let edit_id = ui.id().with("language_search");
     let text_rect = Rect::from_min_max(
@@ -365,7 +365,7 @@ fn continue_button(ui: &mut egui::Ui, width: f32, pal: &theme::ThemePalette) -> 
         Pos2::new(start_x + total_w - icon_sz * 0.5, rect.center().y),
         Vec2::splat(icon_sz),
     );
-    rustudio_engine::ti::paint(p, icon_rect, "chevron-right", pal.text_on_accent);
+    crate::plush::paint(p, icon_rect, "chevron-right", pal.text_on_accent);
     if resp.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
