@@ -504,7 +504,9 @@ pub struct RustudioApp {
 }
 
 /// Studio's starting layout, from the placement table (src/panels.rs):
-/// Explorer right, Properties under it, Output under the 3D view.
+/// Explorer right, Properties under it (Roblox Studio's default), Output
+/// full-width at the bottom (minimized onto the rail in fresh layouts; see
+/// `new_in`), Toolbox on the left.
 pub fn default_dock() -> DockState<Tab> {
     default_dock_for(rustudio_core::rustudio_settings::BuiltinToolChoices::default())
 }
@@ -512,10 +514,13 @@ pub fn default_dock() -> DockState<Tab> {
 pub fn default_dock_for(choices: rustudio_core::rustudio_settings::BuiltinToolChoices) -> DockState<Tab> {
     let mut dock = DockState::new(vec![Tab::Viewport]);
     let none = HashMap::new();
-    crate::panels::place(&mut dock, Tab::Explorer, &none);
+    // Toolbox first: Splits from the root are compounding fractions, so the
+    // right column (Explorer above Properties, Roblox Studio's default) lands
+    // last and keeps its absolute share.
     if choices.use_native(rustudio_core::rustudio_settings::BuiltinTool::Toolbox) {
         crate::panels::place(&mut dock, Tab::Toolbox, &none);
     }
+    crate::panels::place(&mut dock, Tab::Explorer, &none);
     for t in [Tab::Properties, Tab::Output] {
         crate::panels::place(&mut dock, t, &none);
     }
@@ -792,12 +797,24 @@ impl RustudioApp {
         let mut mobile_windows = crate::mobile_windows::MobileWindowManager::new().with_touch_mode(
             cfg!(target_os = "android") || rustudio_core::rustudio_settings::mobile_floating_windows(),
         );
+        // A fresh install — or one whose saved layout was reset by a schema
+        // migration (v4 -> v5: dock none) — starts the way Roblox Studio does:
+        // Explorer docked on the right above Properties, Output full-width at
+        // the bottom but closed — minimized onto the bottom rail, one tap to
+        // restore.
+        let mut fresh_layout = true;
         if !ed.harness.run.no_ui && crate::layout_store::enabled(&ed.harness) {
             let saved = crate::layout_store::load();
             if let Some(l) = &saved {
                 l.apply(&mut ed);
-                if let Some(d) = l.dock() {
-                    dock = d;
+                match l.dock() {
+                    Some(d) => {
+                        dock = d;
+                        fresh_layout = false;
+                    }
+                    // Migrated/reset layout: the default dock applies again, so
+                    // the fresh arrangement (Output minimized) applies too.
+                    None => {}
                 }
                 panels = l.panels(&dock);
                 if !l.floating_windows.is_empty() {
@@ -810,6 +827,15 @@ impl RustudioApp {
             layout = Some(crate::layout_store::Saver::new(saved.as_ref()));
             // (plugin widgets' restore state beside layout.json)
             crate::plugin_host::widgets_ui::set_persist_dir(Some(rustudio_core::paths::config().join("rustudio")));
+            if fresh_layout {
+                // Roblox Studio's out-of-box layout: Output is closed, resting on
+                // the bottom rail (restorable in one tap), not docked open.
+                if panels.minimize(&mut dock, Tab::Output)
+                    && !ed.ui.minimized_tabs.contains(&Tab::Output)
+                {
+                    ed.ui.minimized_tabs.push(Tab::Output);
+                }
+            }
         }
         // Decided before the struct literal below moves `ed`.
         #[cfg(target_os = "android")]

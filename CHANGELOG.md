@@ -53,6 +53,22 @@
   docs/PERF_AUDIT.md §H7.
 
 ### Added
+- **The floating panels drag with a spring.** Dragging a floating window (or its
+  release) integrates it with an underdamped spring instead of pinning it 1:1 to
+  the pointer: the window trails the finger slightly and settles with a hint of
+  elastic overshoot, Roblox Studio's drag feel with the elastic finish the
+  motion language already uses. Picking a window up ticks a light haptic on
+  Android. Every window stays draggable by its title bar; the target is clamped
+  so a window can never be parked off-screen.
+- **Studio now opens the way Roblox Studio does.** The default layout docks
+  **Explorer on the right above Properties** (Toolbox stays on the left), and a
+  fresh layout starts with **Output closed** — minimized onto the bottom rail,
+  one tap to restore. The layout schema bumped to **v5**: upgrading users'
+  docks, homes, popped windows, minimized tray and floating windows are reset
+  to the new default (user preferences are kept), same as the v3 → v4 pass.
+  Floating windows now default to positions matching Roblox Studio too:
+  **Explorer top-right, Properties bottom-right** below it (Explorer used to
+  open top-left, against its own documented placement).
 - **Output is now a full-width bottom dock, and the old bottom status line is
   gone.** The layout schema bumped to **v4**: saved docks from v2/v3 are reset
   on first launch (user preferences are kept) so Output lands as a
