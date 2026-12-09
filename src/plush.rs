@@ -426,8 +426,11 @@ fn draw(cv: &Cv, p: &egui::Painter, name: &str, c: Color32) {
             cv.rrect(p, 0.24, 0.09, 0.76, 0.91, 14.0, c);
             let rows = [0.30, 0.50, 0.70];
             for y in rows {
-                cv.beads(p, &[(0.335, y), (0.375, y + 0.045), (0.445, y - 0.05)], 0.022, lit(c));
-                cv.rrect(p, 0.51, y - 0.025, 0.675, y + 0.025, 5.0, lit(c));
+                // The details sit on the filled plate, so they need the
+                // dark shade of the same hue — `lit` vanishes on a light
+                // plate and the glyph read as a blank white square.
+                cv.beads(p, &[(0.335, y), (0.375, y + 0.045), (0.445, y - 0.05)], 0.022, shaded(c));
+                cv.rrect(p, 0.51, y - 0.025, 0.675, y + 0.025, 5.0, shaded(c));
             }
         }
         "movie" => {
