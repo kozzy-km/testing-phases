@@ -53,6 +53,27 @@
   docs/PERF_AUDIT.md §H7.
 
 ### Added
+- **Output is now a full-width bottom dock, and the old bottom status line is
+  gone.** The layout schema bumped to **v4**: saved docks from v2/v3 are reset
+  on first launch (user preferences are kept) so Output lands as a
+  full-width row at the very bottom, with the RuANIMATOR tools above it.
+  Output's header gains a **Team Create live chip** (click it to open the
+  sync-details dialog when edits are missing from the server), and a
+  minimized-Output rail chip is tinted when anything is not on the server.
+  A new **Run row** at the bottom of Output evaluates a Luau line through the
+  same edit-VM eval path as the Command Bar (Enter or the Run button, with
+  ↑/↓ history; targets the Play server/client while Playing).
+- **Script editor comfort pass.** An icon-only top toolbar (Fullscreen,
+  portrait/landscape on Android, Find, **Text Wrapping** toggle wired to the
+  Script Editor setting, **Symbol Outline**, **Minimap**), a symbol Outline
+  panel (230 px, click a row to jump), a click-to-jump Minimap strip at the
+  right edge, Tab/Shift+Tab indent/outdent of the selected lines (4 spaces,
+  undo-able, caret re-stored), Android portrait/landscape helper bars, and a
+  restyled bottom Ln/Col bar. The full-file symbol scan only runs while the
+  Outline or Minimap is open.
+- **Plush icon set** (`src/plush.rs`): a hand-drawn, candy-style glyph set
+  used across the editor chrome, replacing thin line icons at small sizes.
+
 - **New boot screen: Ruppy's welcome.** The pre-launch loading screen was
   redesigned around the new isotype: Ruppy springs in with a spring, breathes
   and bobs lazily, casts a soft ground shadow, blinks every few seconds (the
