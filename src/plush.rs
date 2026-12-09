@@ -43,7 +43,10 @@ impl Cv {
     }
     fn rect(&self, x0: f32, y0: f32, x1: f32, y1: f32, rad: f32) -> (Rect, CornerRadius) {
         let r = Rect::from_min_max(self.pt(x0, y0), self.pt(x1, y1));
-        (r, CornerRadius::same(rad.clamp(0.0, 255.0).round() as u8))
+        // The `rad` figures below are authored on a ~100px canvas: scale them
+        // into the icon's pixels so 22px icons don't degenerate into stadiums.
+        let side = self.r.width().min(self.r.height());
+        (r, CornerRadius::same((rad * side / 100.0).clamp(0.0, 255.0).round() as u8))
     }
     fn rrect(&self, p: &egui::Painter, x0: f32, y0: f32, x1: f32, y1: f32, rad: f32, c: Color32) {
         let (r, cr) = self.rect(x0, y0, x1, y1, rad);
@@ -270,29 +273,42 @@ fn draw(cv: &Cv, p: &egui::Painter, name: &str, c: Color32) {
             head(0.655, 0.655, 0.765, 0.765);
         }
         "arrow-back-up" => {
-            // Arc like undo: starts right, sweeps counter-clockwise.
-            bead_arc(cv, p, 0.55, 0.60, 0.235, -0.35, std::f32::consts::PI + 0.55, 0.055, c);
-            let a = std::f32::consts::PI + 0.55;
-            let end = (0.55 + 0.235 * a.cos(), 0.60 + 0.235 * a.sin());
-            tri_head(cv, p, (end.0 - 0.15, end.1 - 0.05), (end.0 + 0.02, end.1 + 0.10), 0.085, c);
+            // Arc over the top, swept right-to-left; head at the upper-left end.
+            let (cx, cy, r) = (0.5, 0.60, 0.24);
+            let a1 = -2.79_f32; // arc end, upper-left (y-down radians)
+            bead_arc(cv, p, cx, cy, r, -0.35, a1, 0.055, c);
+            let end = (cx + r * a1.cos(), cy + r * a1.sin());
+            let (vx, vy) = (a1.sin(), -a1.cos()); // travel direction (a decreasing)
+            let n = vx.hypot(vy);
+            let (vx, vy) = (vx / n, vy / n);
+            tri_head(cv, p, (end.0 + vx * 0.17, end.1 + vy * 0.17), (end.0 - vx * 0.015, end.1 - vy * 0.015), 0.085, c);
         }
         "arrow-forward-up" => {
-            bead_arc(cv, p, 0.45, 0.60, 0.235, std::f32::consts::PI + 0.35, -0.55, 0.055, c);
-            let a: f32 = -0.55;
-            let end = (0.45 + 0.235 * a.cos(), 0.60 + 0.235 * a.sin());
-            tri_head(cv, p, (end.0 + 0.15, end.1 - 0.05), (end.0 - 0.02, end.1 + 0.10), 0.085, c);
+            // Mirror: arc over the top, swept left-to-right; head at the upper-right end.
+            let (cx, cy, r) = (0.5, 0.60, 0.24);
+            let a0 = std::f32::consts::PI + 0.35;
+            let a1 = std::f32::consts::PI + 2.79;
+            bead_arc(cv, p, cx, cy, r, a0, a1, 0.055, c);
+            let end = (cx + r * a1.cos(), cy + r * a1.sin());
+            let (vx, vy) = (-a1.sin(), a1.cos()); // travel direction (a increasing)
+            let n = vx.hypot(vy);
+            let (vx, vy) = (vx / n, vy / n);
+            tri_head(cv, p, (end.0 + vx * 0.17, end.1 + vy * 0.17), (end.0 - vx * 0.015, end.1 - vy * 0.015), 0.085, c);
         }
         "copy" => {
-            cv.rrect(p, 0.33, 0.12, 0.87, 0.63, 16.0, lit(c));
-            cv.rrect(p, 0.13, 0.33, 0.67, 0.88, 16.0, c);
-            cv.ellipse(p, 0.30, 0.43, 0.075, 0.035, glow(70));
+            // Two pages, back lit / front body with text lines.
+            cv.rrect(p, 0.35, 0.10, 0.88, 0.66, 5.0, lit(c));
+            cv.rrect(p, 0.12, 0.34, 0.65, 0.90, 5.0, c);
+            cv.rrect(p, 0.225, 0.52, 0.545, 0.568, 1.5, shaded(c));
+            cv.rrect(p, 0.225, 0.635, 0.545, 0.683, 1.5, shaded(c));
         }
         "trash" => {
-            cv.rrect(p, 0.42, 0.10, 0.58, 0.17, 8.0, c);
-            cv.rrect(p, 0.26, 0.21, 0.74, 0.27, 8.0, c);
-            cv.rrect(p, 0.31, 0.34, 0.69, 0.88, 14.0, c);
-            cv.rrect(p, 0.43, 0.45, 0.465, 0.76, 5.0, shaded(c));
-            cv.rrect(p, 0.535, 0.45, 0.57, 0.76, 5.0, shaded(c));
+            // A can: handle, rim bar, tapered body, two slots.
+            cv.rrect(p, 0.40, 0.085, 0.60, 0.16, 3.0, c);
+            cv.rrect(p, 0.235, 0.20, 0.765, 0.275, 2.0, c);
+            cv.poly(p, &[(0.30, 0.335), (0.70, 0.335), (0.655, 0.90), (0.345, 0.90)], c);
+            cv.rrect(p, 0.425, 0.45, 0.465, 0.76, 1.5, shaded(c));
+            cv.rrect(p, 0.535, 0.45, 0.575, 0.76, 1.5, shaded(c));
         }
         "focus-2" => {
             let b = 0.08;
@@ -319,7 +335,8 @@ fn draw(cv: &Cv, p: &egui::Painter, name: &str, c: Color32) {
         }
         // ------------------------------------------------------ the tools
         "pointer" => {
-            cv.poly(p, &[(0.34, 0.14), (0.34, 0.79), (0.475, 0.645), (0.575, 0.87), (0.675, 0.83), (0.58, 0.61), (0.75, 0.61)], c);
+            // A crisp OS cursor: long tip, slim tail — not a mouse silhouette.
+            cv.poly(p, &[(0.295, 0.09), (0.295, 0.72), (0.435, 0.565), (0.515, 0.835), (0.62, 0.79), (0.54, 0.525), (0.725, 0.52)], c);
         }
         "arrows-move" => {
             cv.poly(p, &[(0.5, 0.08), (0.35, 0.31), (0.65, 0.31)], c);
@@ -509,10 +526,37 @@ fn draw(cv: &Cv, p: &egui::Painter, name: &str, c: Color32) {
         }
         // -------------------------------------------------- Script tools
         "file-code" => {
-            cv.rrect(p, 0.25, 0.08, 0.75, 0.92, 10.0, c);
-            cv.poly(p, &[(0.55, 0.08), (0.75, 0.28), (0.55, 0.28)], lit(c));
-            cv.poly(p, &[(0.43, 0.50), (0.35, 0.585), (0.43, 0.67)], shaded(c));
-            cv.poly(p, &[(0.60, 0.50), (0.68, 0.585), (0.60, 0.67)], shaded(c));
+            cv.rrect(p, 0.20, 0.07, 0.80, 0.93, 5.0, c);
+            cv.poly(p, &[(0.56, 0.07), (0.80, 0.31), (0.56, 0.31)], lit(c));
+            // Bold chevrons so they read at 24 px.
+            cv.poly(p, &[(0.42, 0.44), (0.285, 0.585), (0.42, 0.73), (0.475, 0.65), (0.375, 0.585), (0.475, 0.52)], shaded(c));
+            cv.poly(p, &[(0.58, 0.44), (0.715, 0.585), (0.58, 0.73), (0.525, 0.65), (0.625, 0.585), (0.525, 0.52)], shaded(c));
+        }
+        "comment" => {
+            // Speech bubble with two lines of text.
+            cv.rrect(p, 0.10, 0.12, 0.90, 0.66, 7.0, c);
+            cv.poly(p, &[(0.30, 0.62), (0.22, 0.88), (0.50, 0.62)], c);
+            cv.rrect(p, 0.25, 0.30, 0.75, 0.36, 1.5, shaded(c));
+            cv.rrect(p, 0.25, 0.43, 0.58, 0.49, 1.5, shaded(c));
+        }
+        "wrap-text" => {
+            // Lines with a return hook on the middle line.
+            cv.rrect(p, 0.14, 0.18, 0.86, 0.255, 1.0, c);
+            cv.rrect(p, 0.14, 0.40, 0.58, 0.475, 1.0, c);
+            cv.beads(p, &[(0.64, 0.4375), (0.73, 0.4375), (0.73, 0.63)], 0.045, c);
+            tri_head(cv, p, (0.485, 0.63), (0.72, 0.63), 0.085, c);
+            cv.rrect(p, 0.14, 0.665, 0.86, 0.74, 1.0, c);
+        }
+        "minimap" => {
+            // A page with a scrollbar on the right and its viewport window lit.
+            cv.rrect(p, 0.14, 0.08, 0.86, 0.92, 4.0, c);
+            cv.rrect(p, 0.66, 0.17, 0.77, 0.83, 1.5, shaded(c));
+            cv.rrect(p, 0.655, 0.28, 0.775, 0.52, 1.5, lit(c));
+        }
+        "symbol" => {
+            // Curly braces, bead-stroked.
+            cv.beads(p, &[(0.37, 0.10), (0.265, 0.155), (0.33, 0.37), (0.225, 0.5), (0.33, 0.63), (0.265, 0.845), (0.37, 0.90)], 0.042, c);
+            cv.beads(p, &[(0.63, 0.10), (0.735, 0.155), (0.67, 0.37), (0.775, 0.5), (0.67, 0.63), (0.735, 0.845), (0.63, 0.90)], 0.042, c);
         }
         "indent-increase" => {
             cv.rrect(p, 0.12, 0.24, 0.47, 0.30, 5.0, c);
@@ -565,9 +609,10 @@ fn draw(cv: &Cv, p: &egui::Painter, name: &str, c: Color32) {
         }
         // ------------------------------------------------- Model tools
         "box-multiple" => {
-            cv.rrect(p, 0.31, 0.12, 0.88, 0.65, 12.0, lit(c));
-            cv.rrect(p, 0.12, 0.33, 0.69, 0.88, 12.0, c);
-            cv.ellipse(p, 0.28, 0.42, 0.07, 0.03, glow(70));
+            cv.rrect(p, 0.34, 0.10, 0.89, 0.68, 5.0, lit(c));
+            cv.rrect(p, 0.11, 0.32, 0.66, 0.90, 5.0, c);
+            cv.rrect(p, 0.215, 0.50, 0.555, 0.548, 1.5, shaded(c));
+            cv.rrect(p, 0.215, 0.61, 0.555, 0.658, 1.5, shaded(c));
         }
         "lock" => {
             bead_arc(cv, p, 0.5, 0.42, 0.175, std::f32::consts::PI, std::f32::consts::TAU, 0.052, c);
@@ -603,10 +648,12 @@ fn draw(cv: &Cv, p: &egui::Painter, name: &str, c: Color32) {
             cv.circle(p, 0.34, 0.33, 0.045, shaded(c));
         }
         "folders" => {
-            cv.rrect(p, 0.09, 0.26, 0.91, 0.82, 10.0, lit(c));
-            cv.rrect(p, 0.09, 0.17, 0.43, 0.32, 8.0, c);
-            cv.rrect(p, 0.09, 0.35, 0.91, 0.85, 10.0, c);
-            cv.ellipse(p, 0.30, 0.44, 0.08, 0.03, glow(60));
+            // Back folder sits up-right (lit), front folder down-left (body).
+            cv.rrect(p, 0.155, 0.135, 0.42, 0.255, 3.0, lit(c));
+            cv.rrect(p, 0.13, 0.235, 0.63, 0.62, 6.0, lit(c));
+            cv.rrect(p, 0.36, 0.40, 0.60, 0.51, 3.0, c);
+            cv.rrect(p, 0.33, 0.485, 0.88, 0.87, 6.0, c);
+            cv.ellipse(p, 0.42, 0.56, 0.06, 0.022, glow(70));
         }
         "file-import" => {
             cv.rrect(p, 0.27, 0.08, 0.73, 0.92, 10.0, c);
@@ -766,12 +813,14 @@ fn draw(cv: &Cv, p: &egui::Painter, name: &str, c: Color32) {
             bead_arc(cv, p, 0.5, 0.52, 0.165, std::f32::consts::PI * 0.22, std::f32::consts::PI * 0.78, 0.038, shaded(c));
         }
         "device-floppy" => {
-            cv.rrect(p, 0.13, 0.12, 0.87, 0.88, 12.0, c);
-            cv.rrect(p, 0.31, 0.12, 0.69, 0.42, 5.0, shaded(c));
-            cv.rrect(p, 0.565, 0.175, 0.625, 0.37, 3.0, lit(c));
-            cv.rrect(p, 0.27, 0.58, 0.73, 0.88, 4.0, lit(c));
-            cv.rrect(p, 0.34, 0.66, 0.66, 0.70, 3.0, shaded(c));
-            cv.rrect(p, 0.34, 0.745, 0.56, 0.785, 3.0, shaded(c));
+            // 3.5" floppy: chamfered corner, metal shutter with slot, label.
+            cv.rrect(p, 0.13, 0.12, 0.87, 0.88, 5.0, c);
+            cv.poly(p, &[(0.74, 0.12), (0.87, 0.25), (0.87, 0.12)], shaded(c));
+            cv.rrect(p, 0.28, 0.12, 0.70, 0.44, 2.0, shaded(c));
+            cv.rrect(p, 0.575, 0.175, 0.655, 0.385, 1.0, lit(c));
+            cv.rrect(p, 0.25, 0.58, 0.75, 0.88, 2.0, lit(c));
+            cv.rrect(p, 0.335, 0.655, 0.665, 0.70, 1.5, shaded(c));
+            cv.rrect(p, 0.335, 0.745, 0.56, 0.79, 1.5, shaded(c));
         }
         "atom-2" => {
             for rot in [0.0, std::f32::consts::PI / 3.0, std::f32::consts::PI * 2.0 / 3.0] {
@@ -815,6 +864,7 @@ pub fn drawn(name: &str) -> bool {
         "player-play-filled", "player-play", "player", "player-pause-filled", "player-stop-filled",
         "device-mobile", "arrows-maximize", "arrows-minimize", "arrow-back-up", "arrow-forward-up",
         "copy", "trash", "focus-2", "dots-vertical", "dots", "pointer", "arrows-move", "resize",
+        "comment", "wrap-text", "minimap", "symbol",
         "rotate-clockwise-2", "rotate", "reload", "refresh", "rotate-2", "restore", "rotate-counterclockwise-2",
         "transform", "focus-centered", "mountain", "user-plus", "user-cog", "accessible", "hanger",
         "shirt", "checklist", "movie", "chart-line", "chart-bar", "activity", "app-window", "square",

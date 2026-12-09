@@ -1,5 +1,5 @@
-//! The live Team Create session as the person sees it: the status bar's
-//! connection indicator, and what leaving the live document would lose.
+//! The live Team Create session as the person sees it: the Output panel's
+//! connection chip (the bottom status line is gone), and what leaving the live document would lose.
 //!
 //! Studio's Team Create has no "unsaved changes" for a live place: an edit is
 //! on the server as soon as it is made. rustudio's document stays dirty (its
@@ -33,7 +33,15 @@ pub enum Leave {
     Ask { lacking: Vec<String>, note: String },
 }
 
-/// The status bar's Team Create state.
+/// The Team Create chip the Output header paints.
+pub(crate) struct LiveChip {
+    pub text: String,
+    pub color: egui::Color32,
+    pub tip: String,
+    pub clickable: bool,
+}
+
+/// The Output header's Team Create state.
 #[derive(Debug, PartialEq)]
 pub enum Indicator {
     Joining,
@@ -157,10 +165,12 @@ impl crate::app::Editor {
             .map(|e| Indicator::Ended { reason: e.reason.clone() })
     }
 
-    /// The status bar's Team Create item (nothing for a document that was
-    /// never live).
-    pub(crate) fn live_status_ui(&mut self, ui: &mut egui::Ui) {
-        let Some(state) = self.live_indicator() else { return };
+    /// The Team Create chip for the Output panel's header (the bottom
+    /// status line is gone; the indicator lives on there and as a tinted
+    /// icon on the minimized-Output rail chip). Pure `&self` so the Output
+    /// panel can paint it while its own state is borrowed.
+    pub(crate) fn live_chip(&self) -> Option<LiveChip> {
+        let state = self.live_indicator()?;
         let pal = theme::current();
         let pending = |n: usize| if n == 0 { String::new() } else { format!(" · {n} not on the server") };
         let (text, color, tip) = match &state {
@@ -203,18 +213,18 @@ impl crate::app::Editor {
         };
         let clickable = matches!(state, Indicator::Connected { pending } if pending > 0)
             || self.live_of_this_document().is_some_and(|l| !l.sync_issues.is_empty());
-        if clickable {
-            let response = ui
-                .add(egui::Button::new(egui::RichText::new(text).color(color)).frame(false))
-                .on_hover_cursor(egui::CursorIcon::PointingHand)
-                .on_hover_text(tip);
-            if response.clicked() {
-                self.open_sync_warning_dialog();
-            }
-        } else {
-            ui.label(egui::RichText::new(text).color(color)).on_hover_text(tip);
+        Some(LiveChip { text, color, tip, clickable })
+    }
+
+    /// The indicator's colour for the minimized-Output rail chip (None when
+    /// there is no live session to report).
+    pub(crate) fn live_indicator_color(&self) -> Option<egui::Color32> {
+        match self.live_indicator()? {
+            Indicator::Joining => Some(theme::current().warning),
+            Indicator::Connected { pending } => Some(if pending == 0 { theme::current().success } else { theme::current().warning }),
+            Indicator::Paused { .. } => Some(theme::current().warning),
+            Indicator::Ended { .. } => Some(theme::current().danger),
         }
-        ui.separator();
     }
 
     /// Remembers that the shown live session ended, for the indicator and

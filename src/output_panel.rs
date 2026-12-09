@@ -351,6 +351,8 @@ pub struct OutputState {
     pub sel: OutputSelection,
     rows: OutputRows,
     pub(crate) log_generation: u64,
+    /// The Luau command typed into the Output footer's Run row.
+    pub cmd_input: String,
 }
 
 #[derive(Default)]
@@ -413,6 +415,7 @@ impl Default for OutputState {
             sel: OutputSelection::default(),
             rows: OutputRows::default(),
             log_generation: 0,
+            cmd_input: String::new(),
         }
     }
 }
@@ -583,8 +586,29 @@ impl Editor {
                         });
                 };
 
-                let mut cleared = false;
-                let mut show_filter_and_actions = |ui: &mut egui::Ui, st: &mut OutputState| {
+        let mut cleared = false;
+        let live_chip = self.live_chip();
+        let mut chip_clicked = false;
+        let paint_chip = |ui: &mut egui::Ui, live_chip: &Option<crate::cloud_ui::live_status::LiveChip>, chip_clicked: &mut bool| {
+            let Some(chip) = live_chip else { return };
+            if chip.clickable {
+                let response = ui
+                    .add(
+                        egui::Button::new(egui::RichText::new(&chip.text).size(11.0).color(chip.color))
+                            .frame(false)
+                            .min_size(Vec2::new(0.0, 20.0)),
+                    )
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .on_hover_text(&chip.tip);
+                if response.clicked() {
+                    *chip_clicked = true;
+                }
+            } else {
+                ui.label(egui::RichText::new(&chip.text).size(11.0).color(chip.color))
+                    .on_hover_text(&chip.tip);
+            }
+        };
+        let mut show_filter_and_actions = |ui: &mut egui::Ui, st: &mut OutputState| {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.spacing_mut().item_spacing.x = 4.0;
                         let more = ui
@@ -649,11 +673,13 @@ impl Editor {
                         });
                     ui.add_space(2.0);
                     ui.horizontal(|ui| {
+                        paint_chip(ui, &live_chip, &mut chip_clicked);
                         show_filter_and_actions(ui, st);
                     });
                 } else {
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 4.0;
+                        paint_chip(ui, &live_chip, &mut chip_clicked);
                         show_combos(ui, st);
                         show_filter_and_actions(ui, st);
                     });
@@ -662,6 +688,100 @@ impl Editor {
                     self.game.log.clear();
                     st.log_cleared();
                 }
+            });
+        if chip_clicked {
+            self.open_sync_warning_dialog();
+        }
+        // The Run row: a Luau line wired to the real edit-VM eval path
+        // (the same one the Command Bar uses).
+        egui::Panel::bottom(egui::Id::new("output_cmd_row"))
+            .exact_size(34.0)
+            .frame(
+                egui::Frame::new()
+                    .fill(pal.bar)
+                    .stroke(egui::Stroke::new(1.0, pal.border_subtle))
+                    .inner_margin(egui::Margin::symmetric(8, 4)),
+            )
+            .show(ui, |ui| {
+                let mut run_now = false;
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    let ic = ui.allocate_exact_size(Vec2::new(18.0, 18.0), egui::Sense::hover()).0;
+                    crate::plush::paint(ui.painter(), ic.shrink(1.0), "terminal-2", pal.text_muted);
+                    let resp = ui.add(
+                        egui::TextEdit::singleline(&mut self.output_view.cmd_input)
+                            .font(FontId::monospace(12.5))
+                            .hint_text(t("Run a Luau command… (Enter to run)"))
+                            .desired_width((ui.available_width() - 72.0).max(80.0)),
+                    );
+                    if resp.has_focus() {
+                        if ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                            run_now = true;
+                        } else if ui.input(|i| i.key_pressed(egui::Key::ArrowUp)) {
+                            if !self.ui.tools.cmd_history.is_empty() {
+                                let next = match self.ui.tools.cmd_history_idx {
+                                    None => self.ui.tools.cmd_history.len() - 1,
+                                    Some(idx) => idx.saturating_sub(1),
+                                };
+                                self.ui.tools.cmd_history_idx = Some(next);
+                                self.output_view.cmd_input = self.ui.tools.cmd_history[next].clone();
+                            }
+                        } else if ui.input(|i| i.key_pressed(egui::Key::ArrowDown)) {
+                            if let Some(idx) = self.ui.tools.cmd_history_idx {
+                                if idx + 1 < self.ui.tools.cmd_history.len() {
+                                    self.ui.tools.cmd_history_idx = Some(idx + 1);
+                                    self.output_view.cmd_input = self.ui.tools.cmd_history[idx + 1].clone();
+                                } else {
+                                    self.ui.tools.cmd_history_idx = None;
+                                    self.output_view.cmd_input.clear();
+                                }
+                            }
+                        }
+                    }
+                    let run_clicked = ui
+                        .add(
+                            egui::Button::new(RichText::new(t("Run")).size(12.0))
+                                .min_size(Vec2::new(52.0, 22.0)),
+                        )
+                        .on_hover_text(t("Execute the command (edit VM, or the Play server/client while Playing)"))
+                        .clicked();
+                    if run_now || run_clicked {
+                        let code = self.output_view.cmd_input.trim().to_string();
+                        if !code.is_empty() {
+                            // A sane target: the Command Bar's, switched for Play.
+                            let mut target = self.ui.tools.cmd_target;
+                            if self.game.is_playing() {
+                                if target == crate::studio_panels::studio_tools_panels::EvalTarget::Edit {
+                                    let has_client = self
+                                        .game
+                                        .play_sides()
+                                        .contains(&rustudio_engine::runtime::Side::Client);
+                                    target = if has_client {
+                                        crate::studio_panels::studio_tools_panels::EvalTarget::Client
+                                    } else {
+                                        crate::studio_panels::studio_tools_panels::EvalTarget::Server
+                                    };
+                                }
+                            } else {
+                                target = crate::studio_panels::studio_tools_panels::EvalTarget::Edit;
+                            }
+                            if self.ui.tools.cmd_history.last().map(String::as_str) != Some(code.as_str()) {
+                                self.ui.tools.cmd_history.push(code.clone());
+                                if self.ui.tools.cmd_history.len() > 100 {
+                                    self.ui.tools.cmd_history.remove(0);
+                                }
+                            }
+                            self.ui.tools.cmd_history_idx = None;
+                            self.info(format!("> {code}"));
+                            match self.execute_luau_snippet(&code, target, "Output") {
+                                // handle_eval_result already logged the result to Output.
+                                Ok(_) => {}
+                                Err(e) => self.error(format!("[Output] {e}")),
+                            }
+                            self.output_view.cmd_input.clear();
+                        }
+                    }
+                });
             });
         ui.add_space(2.0);
         self.hud.output_lines = log_view(ui, &mut self.output_view, &self.game.log);

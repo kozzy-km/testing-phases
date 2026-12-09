@@ -595,7 +595,7 @@ impl Editor {
     // Shared Luau execution helper (reuses MCP's exact DataModel eval path)
     // =========================================================================
 
-    fn execute_luau_snippet(
+    pub(crate) fn execute_luau_snippet(
         &mut self,
         code: &str,
         target: EvalTarget,
@@ -690,12 +690,13 @@ impl Editor {
                     self.game.doc.commit_pending_script_changes(item.source_label);
                 }
                 let summary = self.handle_eval_result(item.source_label, val);
-                if item.source_label == "Command Bar" {
-                    let ok = !summary.starts_with("Error:");
-                    self.ui.tools.cmd_last_result = Some((ok, summary));
-                } else {
-                    let ok = !summary.starts_with("Error:");
-                    self.ui.tools.run_script_status = Some((ok, summary));
+                let ok = !summary.starts_with("Error:");
+                match item.source_label {
+                    // The Output Run row has no status strip; the result is
+                    // already in the log via `handle_eval_result`.
+                    "Output" => {}
+                    "Command Bar" => self.ui.tools.cmd_last_result = Some((ok, summary)),
+                    _ => self.ui.tools.run_script_status = Some((ok, summary)),
                 }
             } else {
                 still_pending.push(item);

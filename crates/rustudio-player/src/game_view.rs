@@ -40,6 +40,55 @@ fn ui_anim_now(ctx: &egui::Context) -> bool {
     })
 }
 
+/// A true radial glow: a triangle-fan mesh whose vertex alpha falls off
+/// quadratically from a bright core to a transparent rim (the layered-circle
+/// look was a visible stack of discs instead of one gradient).
+fn paint_radial_glow(
+    painter: &egui::Painter,
+    center: Pos2,
+    radius: f32,
+    rgb: [u8; 3],
+    peak_alpha: f32,
+    ease: f32,
+) {
+    const SEGMENTS: usize = 48;
+    let peak = (peak_alpha * ease).clamp(0.0, 1.0);
+    if peak <= 0.001 {
+        return;
+    }
+    let vertex = |pos: Pos2, a: f32| egui::epaint::Vertex {
+        pos,
+        uv: egui::epaint::WHITE_UV,
+        color: Color32::from_rgba_unmultiplied(rgb[0], rgb[1], rgb[2], (a.clamp(0.0, 1.0) * 255.0).round() as u8),
+    };
+    // Two rings keep the gradient smooth across the mid-tones.
+    let mid_t = 0.42_f32;
+    let mid_a = peak * (1.0 - mid_t) * (1.0 - mid_t); // quadratic falloff to mid
+    let mut mesh = egui::Mesh::default();
+    mesh.vertices.push(vertex(center, peak));
+    for &(t, a) in &[(mid_t, mid_a), (1.0, 0.0)] {
+        for i in 0..SEGMENTS {
+            let ang = i as f32 / SEGMENTS as f32 * std::f32::consts::TAU;
+            mesh.vertices.push(vertex(center + Vec2::new(ang.cos(), ang.sin()) * radius * t, a));
+        }
+    }
+    let ring = SEGMENTS;
+    for i in 0..ring {
+        let a = 1 + i as u32;
+        let b = 1 + ((i + 1) % ring) as u32;
+        mesh.add_triangle(0, a, b);
+    }
+    for i in 0..ring {
+        let i0 = 1 + i as u32;
+        let i1 = 1 + ((i + 1) % ring) as u32;
+        let o0 = 1 + ring as u32 + i as u32;
+        let o1 = 1 + ring as u32 + ((i + 1) % ring) as u32;
+        mesh.add_triangle(i0, o0, o1);
+        mesh.add_triangle(i0, o1, i1);
+    }
+    painter.add(egui::Shape::mesh(mesh));
+}
+
 /// The Ruppy veil shown over the 3D view while it is not ready yet.
 ///
 /// `fade` is 0..1 (in, then out). The art bobs gently and drifts upward as it
@@ -59,14 +108,14 @@ fn paint_compile_veil(
     // Backdrop: the app canvas with a soft accent pool low behind the art.
     painter.rect_filled(rect, 0.0, theme::BG.gamma_multiply(ease));
     let glow_c = Pos2::new(rect.center().x, rect.center().y + rect.height() * 0.18);
-    for (r_mul, a) in [(0.62_f32, 0.05_f32), (0.42, 0.07), (0.24, 0.09)] {
-        let r = rect.height().min(rect.width()) * r_mul;
-        painter.circle_filled(
-            glow_c,
-            r,
-            Color32::from_rgba_unmultiplied(95, 117, 235, alpha_mul(a)),
-        );
-    }
+    paint_radial_glow(
+        painter,
+        glow_c,
+        rect.height().min(rect.width()) * 0.62,
+        [95, 117, 235],
+        0.16,
+        ease,
+    );
     let art_h = rect.height().clamp(240.0, 640.0) * 0.34;
     let art_w = art_h * 1.5;
     let bob = (time * 1.7).sin() as f32 * 5.0;

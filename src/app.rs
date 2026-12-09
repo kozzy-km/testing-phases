@@ -108,7 +108,6 @@ pub struct HudStats {
     pub output_lines: usize,
     pub viewport_drawn: bool,
     pub toolbar_buttons: usize,
-    pub status_drawn: bool,
 }
 
 pub struct Harness {
@@ -4021,42 +4020,6 @@ impl Editor {
 // --------------------------------------------------------------- menus & bars
 
 impl Editor {
-    fn status_bar(&mut self, ui: &mut egui::Ui) {
-        self.hud.status_drawn = true;
-        ui.horizontal(|ui| {
-            self.live_status_ui(ui);
-            let sel = self.game.doc.selection.len();
-            if let Some(s) = self.game.play_status() {
-                ui.label(RichText::new(format!("● {s}")).color(theme::current().danger).strong());
-                ui.separator();
-            }
-            let tool_label = if self.builtin_tools.use_roblox(rustudio_core::rustudio_settings::BuiltinTool::Draggers)
-                && self.tool == Tool::None
-            {
-                self.active_roblox_dragger_label().unwrap_or(self.tool.label())
-            } else {
-                self.tool.label()
-            };
-            ui.label(RichText::new(format!("{tool_label} tool")).color(theme::current().accent));
-            ui.separator();
-            ui.label(format!("{sel} selected"));
-            ui.separator();
-            ui.label(format!("{} parts", self.game.scene.parts.len()));
-            ui.separator();
-            let p = self.game.cam.pos;
-            ui.label(format!("Camera {:.1}, {:.1}, {:.1}", p.x, p.y, p.z));
-            ui.separator();
-            ui.label(if self.game.snap_move {
-                format!("Snap {} st / {}°", self.game.move_inc, self.game.rotate_inc)
-            } else {
-                "Snap off".into()
-            });
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.label(RichText::new(if self.fps >= 0.5 { format!("{:.0} fps", self.fps) } else { "idle".into() }).color(theme::current().text_dim));
-            });
-        });
-    }
-
     /// Opens requested scripts as tabs next to the viewport (or focuses
     /// them, in a panel window too).
     fn open_script_tabs(&mut self, dock: &mut DockState<Tab>, panels: &mut crate::panels::Panels) {
@@ -5559,7 +5522,7 @@ impl RustudioApp {
         let dt = now.duration_since(ed.last_frame).as_secs_f32();
         ed.last_frame = now;
         rustudio_core::load_trace::frame(ed.game.frame_no.saturating_sub(1) as u64, dt as f64 * 1000.0);
-        // The status bar's fps counts the frames that followed the frame
+        // The fps meter counts the frames that followed the frame
         // before at once — asked for by it, or brought by input — not the
         // ones a timer woke the editor for (a poll, a tooltip, a sway) or
         // the first after an idle pause: eframe draws on request, and on a
@@ -6121,15 +6084,11 @@ impl RustudioApp {
                 #[cfg(not(target_os = "android"))]
                 let _ = toolbar_resp;
             }
-            let status_resp = egui::Panel::bottom("status")
-                .frame(
-                    egui::Frame::new()
-                        .fill(theme::current().bar)
-                        .inner_margin(egui::Margin::symmetric(10, 4)),
-                )
-                .show(ui, |ui| ed.status_bar(ui));
-            let sr = status_resp.response.rect;
-            ui.painter().hline(sr.x_range(), sr.min.y, egui::Stroke::new(1.0, theme::current().divider));
+            // The old bottom status line (Select tool | selection | parts |
+            // camera | snap | fps) is gone: the Output tab docks full-width
+            // at the very bottom of the window in its place. The bottom edge
+            // rail below renders at the window's bottom edge when a panel is
+            // minimized there (Output starts there when minimized).
             // Keep any currently-open tab out of minimized_tabs, and surface missing
             // default panels on their corresponding side-edge collapse rails.
             let is_tab_open = |t: &Tab| {
@@ -6160,7 +6119,7 @@ impl RustudioApp {
             if !self.ed.plugin_mode && self.ed.game.play.is_none() {
                 enum RailEntry {
                     Docked { tab: Tab, label: String, icon: &'static str },
-                    Floating { id: String, label: String, icon: &'static str },
+                    Floating { id: String, label: String, icon: &'static str, tab: Tab },
                 }
                 let mut left_items: Vec<RailEntry> = Vec::new();
                 let mut right_items: Vec<RailEntry> = Vec::new();
@@ -6183,6 +6142,7 @@ impl RustudioApp {
                         id: id.clone(),
                         label: title.clone(),
                         icon: tab.icon_name(),
+                        tab: *tab,
                     };
                     match side {
                         crate::panels::RailSide::Left => left_items.push(entry),
@@ -6214,6 +6174,16 @@ impl RustudioApp {
                                             let (label, icon) = match item {
                                                 RailEntry::Docked { label, icon, .. }
                                                 | RailEntry::Floating { label, icon, .. } => (label.as_str(), *icon),
+                                            };
+                                            // A minimized Output chip doubles as the Team
+                                            // Create indicator: tinted when anything is
+                                            // not on the server (the bottom status line is gone).
+                                            let live_tint = match item {
+                                                RailEntry::Docked { tab: Tab::Output, .. }
+                                                | RailEntry::Floating { tab: Tab::Output, .. } => {
+                                                    self.ed.live_indicator_color()
+                                                }
+                                                _ => None,
                                             };
                                             let font = egui::FontId::proportional(11.5);
                                             let text_w = ui.fonts_mut(|f| {
@@ -6248,7 +6218,7 @@ impl RustudioApp {
                                                 p,
                                                 icon_r,
                                                 icon,
-                                                crate::motion::mix(pal.text_muted, pal.accent_hero, h),
+                                                live_tint.unwrap_or_else(|| crate::motion::mix(pal.text_muted, pal.accent_hero, h)),
                                             );
                                             p.text(
                                                 egui::pos2(plate.min.x + 21.0, plate.center().y),

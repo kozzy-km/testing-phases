@@ -22,7 +22,7 @@ use crate::app::{Editor, Harness, Tab};
 use crate::panels::{Home, Panels, Popped};
 use crate::studio_ui::{RibbonTab, RunType};
 
-const VERSION: u32 = 3;
+const VERSION: u32 = 4;
 /// How often a changed layout is written while running (and on exit).
 const SAVE_EVERY: Duration = Duration::from_secs(2);
 /// Minimum interval between full JSON change checks in `Saver::tick`.
@@ -214,15 +214,18 @@ pub fn enabled(h: &Harness) -> bool {
 
 /// Migrates an older saved layout to the current schema version.
 ///
-/// v2 -> v3 resets the dock tree, saved homes, popped windows, and minimized tray so
+/// v2 -> v3 -> v4 resets the dock tree, saved homes, popped windows, and minimized tray so
 /// upgraded users automatically receive the organized default dock layout (Explorer/Toolbox
-/// top-left, Output bottom-left, Properties/Asset Manager right, RuANIMATOR bottom), while
+/// left, Properties/Asset Manager right, Output full-width at the very bottom row — the
+/// old bottom status line was removed — with the RuANIMATOR bottom tools), while
 /// preserving all user preferences (zoom, grid, snapping, dragger, joystick, virtual mouse,
 /// window geometry) and future user rearrangements.
 pub fn migrate_layout(mut layout: Layout) -> Option<Layout> {
     match layout.version {
         VERSION => Some(layout),
-        2 => {
+        // 2 and 3 reset the dock tree; v3 -> v4 additionally moves Output from the left
+        // column to the full-width bottom row.
+        2 | 3 => {
             layout.version = VERSION;
             layout.dock = None;
             layout.homes.clear();
@@ -685,25 +688,27 @@ mod tests {
     }
 
     #[test]
-    fn v2_layout_migrates_to_v3_preserving_preferences() {
-        let mut homes = HashMap::new();
-        homes.insert("output".into(), Home::With(vec!["explorer".into()]));
-        let v2 = Layout {
-            version: 2,
-            dock: Some(saved_dock(&default_dock())),
-            homes,
-            zoom: Some(1.35),
-            show_grid: Some(false),
-            minimized: vec![SavedTab::Output],
-            ..Default::default()
-        };
-        let migrated = migrate_layout(v2).expect("v2 should migrate to v3");
-        assert_eq!(migrated.version, VERSION);
-        assert!(migrated.dock.is_none(), "v2 dock should reset to organized default");
-        assert!(migrated.homes.is_empty());
-        assert!(migrated.minimized.is_empty());
-        assert_eq!(migrated.zoom, Some(1.35));
-        assert_eq!(migrated.show_grid, Some(false));
+    fn v2_and_v3_layouts_migrate_to_current_preserving_preferences() {
+        for old_version in [2, 3] {
+            let mut homes = HashMap::new();
+            homes.insert("output".into(), Home::With(vec!["explorer".into()]));
+            let v2 = Layout {
+                version: old_version,
+                dock: Some(saved_dock(&default_dock())),
+                homes,
+                zoom: Some(1.35),
+                show_grid: Some(false),
+                minimized: vec![SavedTab::Output],
+                ..Default::default()
+            };
+            let migrated = migrate_layout(v2).expect("old dock layout should migrate");
+            assert_eq!(migrated.version, VERSION);
+            assert!(migrated.dock.is_none(), "dock should reset to organized default");
+            assert!(migrated.homes.is_empty());
+            assert!(migrated.minimized.is_empty());
+            assert_eq!(migrated.zoom, Some(1.35));
+            assert_eq!(migrated.show_grid, Some(false));
+        }
     }
 
     #[test]

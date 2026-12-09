@@ -671,14 +671,13 @@ impl SelfTest {
                     && h.property_rows > 0
                     && h.output_lines > 0
                     && h.viewport_drawn
-                    && h.toolbar_buttons >= 5
-                    && h.status_drawn;
+                    && h.toolbar_buttons >= 5;
                 self.steps.push(Step {
                     step: "hud",
                     passed: ok,
                     detail: format!(
-                        "clicking the part in the viewport selected it: {clicked}; viewport drawn: {}, Explorer rows: {}, Properties rows: {}, Output lines: {}, toolbar buttons: {}, status bar: {}",
-                        h.viewport_drawn, h.explorer_rows, h.property_rows, h.output_lines, h.toolbar_buttons, h.status_drawn
+                        "clicking the part in the viewport selected it: {clicked}; viewport drawn: {}, Explorer rows: {}, Properties rows: {}, Output lines: {}, toolbar buttons: {}",
+                        h.viewport_drawn, h.explorer_rows, h.property_rows, h.output_lines, h.toolbar_buttons
                     ),
                 });
             }
