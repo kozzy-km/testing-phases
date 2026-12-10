@@ -1,9 +1,10 @@
-//! The twelve RForge icon-pack glyphs (`assets/icons/pack/*.png`).
+//! The seventeen RForge icon-pack glyphs (`assets/icons/pack/*.png`).
 //!
-//! Masters live as white ink on black; here they are used exactly like the
-//! brand marks: the alpha channel carries the luminance of the original
-//! render (so the soft 3D shading survives) and every caller tints the glyph
-//! to the active theme through `plush::paint`.
+//! Masters live as white ink on black (or as light renders re-keyed to white
+//! ink); here they are used exactly like the brand marks: the alpha channel
+//! carries the luminance of the original render (so the soft 3D shading
+//! survives) and every caller tints the glyph to the active theme through
+//! `plush::paint`.
 //!
 //! The pack replaces the plushy vector glyphs for these slots:
 //!
@@ -21,6 +22,11 @@
 //! | resize.png     | `resize`                          | Scale tool |
 //! | search.png     | `search`                          | Find/search everywhere |
 //! | zoom-in.png    | `zoom-in`                         | Zoom buttons (was the Tabler fill, EB56) |
+//! | rotate.png     | `rotate-clockwise-2`, `rotate`, `reload`, `refresh`, `rotate-2` | Rotate tool, reload/refresh actions |
+//! | assets.png     | `folder`, `folders`               | Asset Manager (panel, ribbon Assets button), Folder class, open-folder actions |
+//! | toolbox.png    | `tools`, `packages`               | Toolbox ribbon button + tab, tag/style/material editors, Packages category, ReplicatedStorage |
+//! | device-simulation.png | `device-mobile`             | Device simulation preview button |
+//! | geometric.png  | `geometry`                        | Dragger settings (Geometric movement mode) |
 
 use egui::{Color32, Painter, Rect};
 
@@ -36,9 +42,15 @@ const SELECTION: &[u8] = include_bytes!("../assets/icons/pack/selection.png");
 const RESIZE: &[u8] = include_bytes!("../assets/icons/pack/resize.png");
 const SEARCH: &[u8] = include_bytes!("../assets/icons/pack/search.png");
 const ZOOM_IN: &[u8] = include_bytes!("../assets/icons/pack/zoom-in.png");
+const ROTATE: &[u8] = include_bytes!("../assets/icons/pack/rotate.png");
+const ASSETS: &[u8] = include_bytes!("../assets/icons/pack/assets.png");
+const TOOLBOX: &[u8] = include_bytes!("../assets/icons/pack/toolbox.png");
+const DEVICE_SIMULATION: &[u8] = include_bytes!("../assets/icons/pack/device-simulation.png");
+const GEOMETRIC: &[u8] = include_bytes!("../assets/icons/pack/geometric.png");
 
-/// `(plushy name, asset bytes, cache key)`. `terminal` and `terminal-2` are
-/// the same glyph; `click` and `hand-click` likewise.
+/// `(plushy name, asset bytes, cache key)`. Several names share one asset:
+/// `terminal`/`terminal-2`, `click`/`hand-click`, the rotate/reload/refresh
+/// arrows, `folder`/`folders` and `tools`/`packages`.
 const MAP: &[(&str, &[u8], &str)] = &[
     ("arrow-back-up", UNDO, "undo"),
     ("arrow-forward-up", REDO, "redo"),
@@ -54,6 +66,17 @@ const MAP: &[(&str, &[u8], &str)] = &[
     ("resize", RESIZE, "resize"),
     ("search", SEARCH, "search"),
     ("zoom-in", ZOOM_IN, "zoom-in"),
+    ("rotate-clockwise-2", ROTATE, "rotate"),
+    ("rotate", ROTATE, "rotate"),
+    ("reload", ROTATE, "rotate"),
+    ("refresh", ROTATE, "rotate"),
+    ("rotate-2", ROTATE, "rotate"),
+    ("folder", ASSETS, "assets"),
+    ("folders", ASSETS, "assets"),
+    ("tools", TOOLBOX, "toolbox"),
+    ("packages", TOOLBOX, "toolbox"),
+    ("device-mobile", DEVICE_SIMULATION, "device-simulation"),
+    ("geometry", GEOMETRIC, "geometric"),
 ];
 
 /// Whether `plush::paint` routes `name` to the pack instead of the vector
@@ -78,6 +101,17 @@ pub const NAMES: &[&str] = &[
     "resize",
     "search",
     "zoom-in",
+    "rotate-clockwise-2",
+    "rotate",
+    "reload",
+    "refresh",
+    "rotate-2",
+    "folder",
+    "folders",
+    "tools",
+    "packages",
+    "device-mobile",
+    "geometry",
 ];
 
 fn texture(p: &Painter, key: &str, bytes: &[u8]) -> egui::TextureHandle {
