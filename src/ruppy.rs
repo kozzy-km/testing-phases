@@ -221,14 +221,16 @@ fn http_notice(status: u16, body: &str) -> Notice {
  * ------------------------------------------------------------------ */
 
 fn worker_agent() -> ureq::Agent {
-    ureq::Agent::config_builder()
-        .http_status_as_error(false)
-        .timeout_global(Some(std::time::Duration::from_secs(30)))
-        .timeout_connect(Some(std::time::Duration::from_secs(10)))
-        .timeout_recv_response(Some(std::time::Duration::from_secs(20)))
-        .timeout_per_read(Some(std::time::Duration::from_secs(20)))
-        .user_agent(concat!("rustudio/", env!("CARGO_PKG_VERSION")))
-        .build()
+    rustudio_account::http::agent(
+        ureq::Agent::config_builder()
+            .http_status_as_error(false)
+            .timeout_global(Some(std::time::Duration::from_secs(30)))
+            .timeout_connect(Some(std::time::Duration::from_secs(10)))
+            .timeout_recv_response(Some(std::time::Duration::from_secs(20)))
+            .timeout_per_read(Some(std::time::Duration::from_secs(20)))
+            .user_agent(concat!("rustudio/", env!("CARGO_PKG_VERSION")))
+            .build(),
+    )
 }
 
 fn read_small(resp: ureq::http::Response<ureq::Body>) -> (u16, String) {
@@ -285,14 +287,16 @@ fn lock_shared(shared: &std::sync::Arc<std::sync::Mutex<Shared>>) -> std::sync::
 const WORKER_STREAM_TIMEOUT_SECS: u64 = 90;
 
 fn worker_stream_agent() -> ureq::Agent {
-    ureq::Agent::config_builder()
-        .http_status_as_error(false)
-        .timeout_global(None)
-        .timeout_connect(Some(std::time::Duration::from_secs(10)))
-        .timeout_recv_response(Some(std::time::Duration::from_secs(20)))
-        .timeout_per_read(Some(std::time::Duration::from_secs(WORKER_STREAM_TIMEOUT_SECS)))
-        .user_agent(concat!("rustudio/", env!("CARGO_PKG_VERSION")))
-        .build()
+    rustudio_account::http::agent(
+        ureq::Agent::config_builder()
+            .http_status_as_error(false)
+            .timeout_global(None)
+            .timeout_connect(Some(std::time::Duration::from_secs(10)))
+            .timeout_recv_response(Some(std::time::Duration::from_secs(20)))
+            .timeout_per_read(Some(std::time::Duration::from_secs(WORKER_STREAM_TIMEOUT_SECS)))
+            .user_agent(concat!("rustudio/", env!("CARGO_PKG_VERSION")))
+            .build(),
+    )
 }
 
 fn auth_blocking() -> Result<(String, String, Quota), Notice> {
