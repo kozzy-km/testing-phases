@@ -60,6 +60,7 @@ impl crate::app::Editor {
         }
         let pal = crate::studio_ui::theme::current();
         let mut open = self.ruppy_open;
+        let mut got_it = false;
         let title = rustudio_core::i18n::t("Ruppy AI");
         egui::Window::new(title.as_ref())
             .id(egui::Id::new("ruppy.window"))
@@ -105,10 +106,13 @@ impl crate::app::Editor {
                             .min_size(egui::vec2(96.0, 26.0)))
                         .clicked()
                     {
-                        open = false;
+                        got_it = true;
                     }
                 });
             });
+        if got_it {
+            open = false;
+        }
         self.ruppy_open = open;
     }
 }
