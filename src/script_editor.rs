@@ -1469,12 +1469,12 @@ impl Editor {
             None => (1, 1, buf.text.split('\n').count().max(1)),
         };
         egui::Panel::bottom(egui::Id::new(("script_status_bar", r)))
-            .exact_size(22.0)
+            .exact_size(32.0)
             .frame(
                 egui::Frame::new()
                     .fill(pal.script_gutter)
                     .stroke(Stroke::new(1.0, pal.border_subtle))
-                    .inner_margin(egui::Margin::symmetric(8, 3)),
+                    .inner_margin(egui::Margin::symmetric(8, 6)),
             )
             .show(ui, |ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
@@ -1482,22 +1482,22 @@ impl Editor {
                     ui.label(
                         RichText::new(format!("Ln {line_no}, Col {col_no}"))
                             .monospace()
-                            .size(10.0)
+                            .size(11.0)
                             .color(pal.text_dim),
                     );
                     ui.separator();
                     ui.label(
-                        RichText::new(format!("{total_lines} lines")).size(9.5).color(pal.text_dim),
+                        RichText::new(format!("{total_lines} lines")).size(10.0).color(pal.text_dim),
                     );
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.spacing_mut().item_spacing.x = 4.0;
                         ui.label(
-                            RichText::new(class).size(9.5).color(pal.text_dim),
+                            RichText::new(class).size(10.0).color(pal.text_dim),
                         );
                         ui.separator();
                         ui.label(
                             RichText::new(if buf.error.is_some() { "●  errors" } else { "●  clean" })
-                                .size(9.5)
+                                .size(10.0)
                                 .color(if buf.error.is_some() { pal.danger } else { pal.success }),
                         );
                     });
