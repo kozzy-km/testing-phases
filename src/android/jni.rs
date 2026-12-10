@@ -381,13 +381,19 @@ pub fn window_insets() -> Result<Insets> {
             let bars = env.call_static_method(jni_str!("android/view/WindowInsets$Type"), jni_str!("systemBars"), jni_sig!("()I"), &[])?.i()?;
             let cutout = env.call_static_method(jni_str!("android/view/WindowInsets$Type"), jni_str!("displayCutout"), jni_sig!("()I"), &[])?.i()?;
             let ime = env.call_static_method(jni_str!("android/view/WindowInsets$Type"), jni_str!("ime"), jni_sig!("()I"), &[])?.i()?;
+            // With gesture navigation the navigation bar reports no bottom
+            // systemBars inset at all, though the pill's gesture zone still
+            // overlays the bottom edge; mandatorySystemGestures reports that
+            // zone. Take the larger of the two for the bottom inset.
+            let gestures_t = env.call_static_method(jni_str!("android/view/WindowInsets$Type"), jni_str!("mandatorySystemGestures"), jni_sig!("()I"), &[])?.i()?;
             let system = read_insets(env, &insets, bars | cutout)?;
+            let gestures = read_insets(env, &insets, gestures_t)?;
             let keyboard = read_insets(env, &insets, ime)?;
             Ok(Insets {
                 left: system.0,
                 top: system.1,
                 right: system.2,
-                bottom: system.3,
+                bottom: system.3.max(gestures.3),
                 ime_bottom: keyboard.3,
             })
         } else {
