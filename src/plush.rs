@@ -863,6 +863,9 @@ fn draw(cv: &Cv, p: &egui::Painter, name: &str, c: Color32) {
 
 /// Names this set draws itself.
 pub fn drawn(name: &str) -> bool {
+    if crate::icon_pack::handles(name) {
+        return true;
+    }
     const NAMES: &[&str] = &[
         "player-play-filled", "player-play", "player", "player-pause-filled", "player-stop-filled",
         "device-mobile", "arrows-maximize", "arrows-minimize", "arrow-back-up", "arrow-forward-up",
@@ -890,9 +893,13 @@ pub fn has(name: &str) -> bool {
     drawn(name) || rustudio_engine::ti::has(name)
 }
 
-/// Paints icon `name` centred in `r`, sized to fit — the plushy glyph when
-/// this set covers it, the Tabler glyph otherwise. Drop-in for `ti::paint`.
+/// Paints icon `name` centred in `r`, sized to fit — the RForge icon pack
+/// (white ink, tinted) when it covers the slot, the plushy glyph when this
+/// set covers it, the Tabler glyph otherwise. Drop-in for `ti::paint`.
 pub fn paint(p: &egui::Painter, r: Rect, name: &str, color: Color32) {
+    if crate::icon_pack::paint(p, r, name, color) {
+        return;
+    }
     if !drawn(name) {
         rustudio_engine::ti::paint(p, r, name, color);
         return;
