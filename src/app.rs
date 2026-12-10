@@ -5950,6 +5950,25 @@ impl RustudioApp {
             // the screen on edge-to-edge Android, and the bar is
             // unreachable. On the root it sits flush at the window's bottom
             // edge and everything above shares what's left.
+            //
+            // Flush at the window's edge is still under the system
+            // navigation bar on phones that draw edge-to-edge (the default
+            // is fullscreen_ignore): the bottom strip of the bar is covered
+            // or pushed past the visible area. Reserve the reported bottom
+            // system inset *below* the bar so it sits above the gesture /
+            // 3-button navigation bar. Skipped while the keyboard is up:
+            // egui's bottom safe inset already ends the root above the
+            // IME, and the nav bar is not reachable then anyway.
+            #[cfg(target_os = "android")]
+            let bottom_safe: f32 = rustudio_engine::runtime::domains::gui_input::device_safe_insets()[3];
+            #[cfg(not(target_os = "android"))]
+            let bottom_safe: f32 = 0.0;
+            if bottom_safe > 0.5 && self.keyboard.room(&ctx) <= 0.0 {
+                egui::Panel::bottom(egui::Id::new("script_bottom_safe_area"))
+                    .exact_size(bottom_safe)
+                    .frame(egui::Frame::new().fill(theme::current().canvas))
+                    .show(ui, |_| {});
+            }
             if let Some(r) = self.ed.maximized_script() {
                 let editor_id = egui::Id::new(("script_text", r));
                 let class = self
