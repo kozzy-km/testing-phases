@@ -1,6 +1,6 @@
 # Avatar domain: parity notes (2026-11-08)
 
-Code: `src/domains/avatar.rs` (dispatch, install, GetAccessoryType, pages
+Code: `crates/rustudio-engine/src/domains/avatar.rs` (dispatch, install, GetAccessoryType, pages
 hooks) with `avatar_props.rs`, `avatar_desc.rs`, `avatar_rig.rs`,
 `avatar_face.rs`, `avatar_web.rs` and the Luau files `avatar_aes.luau`
 (AvatarEditorService and AvatarCreationService), `avatar_apply.luau`

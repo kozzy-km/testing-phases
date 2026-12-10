@@ -112,7 +112,7 @@ look like permission scopes; they do not establish HTTP routes.
 Validation result: initial cargo check passed before the pagination/local
 migration. Final cargo test was retried after more than a minute and remains
 blocked by another domain's in-progress `avatar::LUA_METHODS` reference in
-src/domains/mod.rs. No other agent's files were repaired. To validate the owned
+crates/rustudio-engine/src/domains/mod.rs. No other agent's files were repaired. To validate the owned
 code despite that blocker, a temporary /tmp rustc test harness imports the
 actual data.rs unchanged and links the existing mlua/rbx_dom_weak libraries;
 only World/class lookup and Instance conversion are shimmed. Its three focused

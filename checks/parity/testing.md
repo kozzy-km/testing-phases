@@ -1,6 +1,6 @@
 # Testing domain: notes (2026-11-07)
 
-Code: `src/domains/testing.rs` (tables, dispatch), `testing_service.rs`
+Code: `crates/rustudio-engine/src/domains/testing.rs` (tables, dispatch), `testing_service.rs`
 (TestService, FunctionalTest, registration objects, StudioTestService,
 TestCoordinatorService, RenderingTest), `testing_debug.rs` (legacy
 debugger), `testing_studio.rs` (StudioService, DraggerService, Plugin…).

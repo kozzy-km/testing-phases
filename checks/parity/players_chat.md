@@ -1,6 +1,6 @@
 # players_chat parity notes (2026-11-07)
 
-Domain code: `src/domains/players_chat.rs` (hub, Player / Players / Teams /
+Domain code: `crates/rustudio-engine/src/domains/players_chat.rs` (hub, Player / Players / Teams /
 PlayerViewService, TextChat properties, the play-session bridge),
 `players_chat.luau` (everything that yields or runs callbacks: TextChat
 message flow, group / friend / user lookups, bans, LoadCharacter, Kick, the

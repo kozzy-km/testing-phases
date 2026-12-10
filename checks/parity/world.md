@@ -1,6 +1,6 @@
 # World domain (physics and the 3D world API)
 
-Code: `src/domains/world.rs` (dispatch, METHODS / EVENTS, helpers) and
+Code: `crates/rustudio-engine/src/domains/world.rs` (dispatch, METHODS / EVENTS, helpers) and
 `world_part.rs`, `world_camera.rs`, `world_constraints.rs`,
 `world_terrain.rs`, `world_misc.rs`, `world_controls.rs`; physics side in
 `src/physics.rs` (`physics::live`, Rocket law, ReachedTarget detection).
@@ -160,7 +160,7 @@ Misc
 
 ## DragDetector drags (2026-11-08)
 
-Code: `src/domains/world_drag.rs` (server half: styles, DragFrame, limits,
+Code: `crates/rustudio-engine/src/domains/world_drag.rs` (server half: styles, DragFrame, limits,
 functions, responses, events), `src/play_drag.rs` (Play's mouse → client
 events + server), `physics::live` drag goals (Physical). Harness:
 `--ldrag X1,Y1>X2,Y2@S` (left-drag in view coordinates). Probe:

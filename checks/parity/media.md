@@ -1,6 +1,6 @@
 # Media domain: notes (2026-11-07)
 
-Code: `src/domains/media.rs` (wiring, graph, players, emitters/listeners,
+Code: `crates/rustudio-engine/src/domains/media.rs` (wiring, graph, players, emitters/listeners,
 analyzer, Sound/SoundService members), `media_dsp.rs` (block DSP, offline
 unit tests), `media_misc.rs` (TTS/STT/recorder/video/voice), plus
 `audio.rs` (`decode_pcm`, `graph_output`).

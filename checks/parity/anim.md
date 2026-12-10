@@ -1,6 +1,6 @@
 # anim domain — notes (parity push 2026-11-07)
 
-Code: `src/domains/anim.rs` (dispatch, Humanoid state API, Motor stepping,
+Code: `crates/rustudio-engine/src/domains/anim.rs` (dispatch, Humanoid state API, Motor stepping,
 JointInstance.Active, Animator values), `anim_lib.luau` (curves, keyframes,
 providers, Animator/AnimationTrack extras, node definitions, Humanoid
 helpers), `anim_ik.rs` (IKControl), `anim_types.rs` (RotationCurveKey,

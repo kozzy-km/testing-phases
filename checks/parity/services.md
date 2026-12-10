@@ -1,6 +1,6 @@
 # services domain: notes (2026-11-07/08)
 
-Code: `src/domains/services.rs` (dispatch, Stats, log capture, HTTP glue,
+Code: `crates/rustudio-engine/src/domains/services.rs` (dispatch, Stats, log capture, HTTP glue,
 CustomEvent, ItemChanged / TagAdded / ServiceAdded), `services.luau`
 (LogService/Logger, Instance helpers, QueryDescendants, RunService binds,
 SmoothDamp, Analytics checks), `services_encoding.rs`, `services_http.rs`,
@@ -176,7 +176,7 @@ behaviour, from a server Script in a Run (F8) test.
   rustudio's CreateWebStreamClient gives game scripts the HTTP-disabled error
   measured for RequestAsync (not measured for this call); plugins (and
   HttpEnabled places) get a working WebStreamClient (SSE, RawStream,
-  WebSocket: src/domains/services_stream.rs, checks/plugins/webstream/check.py;
+  WebSocket: crates/rustudio-engine/src/domains/services_stream.rs, checks/plugins/webstream/check.py;
   Rojo 7.7.1 syncs through it against the official `rojo serve`). Its event
   codes/messages, headers format and edge cases are rustudio's choices
   pending a Studio measurement (services_stream.rs header).

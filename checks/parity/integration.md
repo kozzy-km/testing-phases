@@ -1,6 +1,6 @@
 # Integration fixes (2026-11-08)
 
-## Pages: one owner (src/domains/pages.rs)
+## Pages: one owner (crates/rustudio-engine/src/domains/pages.rs)
 - Pages:GetCurrentPage / AdvanceToNextPageAsync / IsFinished live only in
   pages.rs. Producers supply a source and nothing else:
   `__rs_pages_new(class, next)` with `next() -> (page, finished)` (owns its
