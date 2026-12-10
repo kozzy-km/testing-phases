@@ -1469,12 +1469,12 @@ impl Editor {
             None => (1, 1, buf.text.split('\n').count().max(1)),
         };
         egui::Panel::bottom(egui::Id::new(("script_status_bar", r)))
-            .exact_size(22.0)
+            .exact_size(32.0)
             .frame(
                 egui::Frame::new()
                     .fill(pal.script_gutter)
                     .stroke(Stroke::new(1.0, pal.border_subtle))
-                    .inner_margin(egui::Margin::symmetric(8, 3)),
+                    .inner_margin(egui::Margin::symmetric(8, 6)),
             )
             .show(ui, |ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
@@ -1482,22 +1482,22 @@ impl Editor {
                     ui.label(
                         RichText::new(format!("Ln {line_no}, Col {col_no}"))
                             .monospace()
-                            .size(10.0)
+                            .size(11.0)
                             .color(pal.text_dim),
                     );
                     ui.separator();
                     ui.label(
-                        RichText::new(format!("{total_lines} lines")).size(9.5).color(pal.text_dim),
+                        RichText::new(format!("{total_lines} lines")).size(10.0).color(pal.text_dim),
                     );
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.spacing_mut().item_spacing.x = 4.0;
                         ui.label(
-                            RichText::new(class).size(9.5).color(pal.text_dim),
+                            RichText::new(class).size(10.0).color(pal.text_dim),
                         );
                         ui.separator();
                         ui.label(
                             RichText::new(if buf.error.is_some() { "●  errors" } else { "●  clean" })
-                                .size(9.5)
+                                .size(10.0)
                                 .color(if buf.error.is_some() { pal.danger } else { pal.success }),
                         );
                     });
@@ -2332,6 +2332,11 @@ impl Editor {
         // Text Wrapping.
         let font = FontId::monospace(crate::studio_settings::font_px("Studio", "Font"));
         let row_h = ui.fonts_mut(|f| f.row_height(&font));
+        // The editor column owns the rest of the panel below this point:
+        // hand that height down so the gutter and the TextEdit fill it
+        // (a tap anywhere places the caret; the gutter stripe runs full
+        // height, like Roblox Studio).
+        let fill_h = ui.available_height();
         let wrap = crate::studio_settings::flag("Studio", "Text Wrapping", false);
         let settings_bg = crate::studio_settings::script_colors().background;
         // Fall back to the active ThemePalette's `script_bg` unless the user explicitly customized Studio Script Editor Background Color.
@@ -2925,7 +2930,12 @@ impl Editor {
         if let Some(y) = self.scripts.minimap_jump.take() {
             scroll_area = scroll_area.vertical_scroll_offset(y);
         }
-        ui.horizontal(|ui| {
+        // NOTE: `ui.horizontal` only assumes `interact_size.y` of cross-axis
+        // height, so `available_height()` inside it is ~18pt and the editor
+        // column would only fill the text's own height, leaving the rest of
+        // the panel as dead space. `horizontal_top` allocates the full
+        // remaining height and top-aligns children instead.
+        ui.horizontal_top(|ui| {
             ui.spacing_mut().item_spacing.x = 0.0;
             let side = if self.scripts.minimap_open { 84.0 } else { 0.0 };
             let col_w = (ui.available_width() - side).max(120.0);
@@ -2964,7 +2974,7 @@ impl Editor {
                     let galley = ui.fonts_mut(|f| f.layout_job(gutter));
                     let bp_pad = 14.0;
                     let (rect, gutter_resp) = ui.allocate_exact_size(
-                        egui::vec2(galley.size().x + 10.0 + bp_pad, galley.size().y.max(row_h)),
+                        egui::vec2(galley.size().x + 10.0 + bp_pad, galley.size().y.max(row_h).max(fill_h)),
                         egui::Sense::click(),
                     );
                     ui.painter().rect_filled(rect, 0.0, pal.script_gutter);
@@ -2985,9 +2995,13 @@ impl Editor {
                     }
                     if gutter_resp.clicked() {
                         if let Some(pos) = gutter_resp.interact_pointer_pos() {
-                            let clicked_line = (((pos.y - rect.min.y - 2.0) / line_h).floor() as isize + 1)
-                                .clamp(1, lines as isize) as usize;
-                            rustudio_engine::debugger::toggle_breakpoint(&script_path, clicked_line);
+                            let rel_y = pos.y - rect.min.y - 2.0;
+                            // The gutter is full height; only the text rows are
+                            // clickable for breakpoints.
+                            if rel_y >= 0.0 && rel_y < lines as f32 * line_h {
+                                let clicked_line = ((rel_y / line_h).floor() as isize + 1).clamp(1, lines as isize) as usize;
+                                rustudio_engine::debugger::toggle_breakpoint(&script_path, clicked_line);
+                            }
                         }
                     }
                     for &bp_line in &script_bps {
@@ -3049,7 +3063,7 @@ impl Editor {
                         .code_editor()
                         .frame(egui::Frame::NONE)
                         .desired_width(f32::INFINITY)
-                        .desired_rows(lines.max(24))
+                        .desired_rows(lines.max(24).max((fill_h / row_h).ceil().max(1.0) as usize))
                         .lock_focus(true)
                         .layouter(&mut layouter)
                         .show(ui);
