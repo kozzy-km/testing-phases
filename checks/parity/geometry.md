@@ -1,6 +1,6 @@
 # Geometry domain (parity push, 2026-11-07)
 
-Code: `src/domains/geometry.rs` (hooks), `geometry_nav.rs` (pathfinding),
+Code: `crates/rustudio-engine/src/domains/geometry.rs` (hooks), `geometry_nav.rs` (pathfinding),
 `geometry_csg.rs` (BSP CSG + CSGMDL writer), `geometry_ops.rs` (CSG and
 GeometryService calls), `geometry_tests.rs`; `src/editable.rs` +
 `src/editable_mesh.rs` (EditableMesh). Every measurement below is from an

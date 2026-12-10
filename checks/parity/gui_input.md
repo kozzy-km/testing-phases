@@ -1,6 +1,6 @@
 # gui_input parity notes (2026-11-07/08)
 
-Domain code: `src/domains/gui_input.rs` (hooks, property store for classes
+Domain code: `crates/rustudio-engine/src/domains/gui_input.rs` (hooks, property store for classes
 the reflection database lacks, Rust ↔ Luau glue, engine messages to the
 server), `gui_input_path2d.rs` (Path2D + Path2DControlPoint),
 `gui_input.luau` (everything else). Viewport side: `src/gui.rs`
