@@ -5963,7 +5963,13 @@ impl RustudioApp {
             let bottom_safe: f32 = rustudio_engine::runtime::domains::gui_input::device_safe_insets()[3];
             #[cfg(not(target_os = "android"))]
             let bottom_safe: f32 = 0.0;
-            if bottom_safe > 0.5 && self.keyboard.room(&ctx) <= 0.0 {
+            // `keyboard` only exists on Android; elsewhere `bottom_safe` is
+            // 0.0, so the keyboard state does not matter there.
+            #[cfg(target_os = "android")]
+            let kb_open = self.keyboard.room(&ctx) > 0.0;
+            #[cfg(not(target_os = "android"))]
+            let kb_open = false;
+            if bottom_safe > 0.5 && !kb_open {
                 egui::Panel::bottom(egui::Id::new("script_bottom_safe_area"))
                     .exact_size(bottom_safe)
                     .frame(egui::Frame::new().fill(theme::current().canvas))
