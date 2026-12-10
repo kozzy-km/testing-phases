@@ -284,7 +284,10 @@ fn lock_shared(shared: &std::sync::Arc<std::sync::Mutex<Shared>>) -> std::sync::
     shared.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-const WORKER_STREAM_TIMEOUT_SECS: u64 = 90;
+/// NVIDIA NIM can take a long while before the first byte (reasoning models
+/// "think" server-side); 5 minutes for both waiting for the response headers
+/// and for the gap between streamed bytes.
+const WORKER_STREAM_TIMEOUT_SECS: u64 = 300;
 
 fn worker_stream_agent() -> ureq::Agent {
     rustudio_account::http::agent(
@@ -292,7 +295,7 @@ fn worker_stream_agent() -> ureq::Agent {
             .http_status_as_error(false)
             .timeout_global(None)
             .timeout_connect(Some(std::time::Duration::from_secs(10)))
-            .timeout_recv_response(Some(std::time::Duration::from_secs(20)))
+            .timeout_recv_response(Some(std::time::Duration::from_secs(WORKER_STREAM_TIMEOUT_SECS)))
             .timeout_per_read(Some(std::time::Duration::from_secs(WORKER_STREAM_TIMEOUT_SECS)))
             .user_agent(concat!("rustudio/", env!("CARGO_PKG_VERSION")))
             .build(),
