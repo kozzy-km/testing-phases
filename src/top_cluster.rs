@@ -1,5 +1,5 @@
-//! The Studio top row's right-hand cluster: File Sync, MCP, Collaborate, the
-//! sharing actions, notifications and the account.
+//! The Studio top row's right-hand cluster: File Sync, Ruppy, Collaborate,
+//! the sharing actions, notifications and the account.
 //!
 //! ## Why this module exists
 //!
@@ -36,7 +36,7 @@ pub const UNIT: f32 = ICON_W + GAP;
 pub const EDGE: f32 = 12.0;
 
 /// The actions, **least important first**: the overflow menu takes them from the
-/// front, so the connection tools (File Sync, MCP) are the last to fold away and
+/// front, so the connection tools (File Sync, Ruppy) are the last to fold away and
 /// the account never folds at all.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TopAction {
@@ -45,7 +45,7 @@ pub enum TopAction {
     SendToPc,
     ShareFile,
     Collaborate,
-    Mcp,
+    Ruppy,
     FileSync,
 }
 
@@ -56,12 +56,13 @@ pub const ORDER: [TopAction; 7] = [
     TopAction::SendToPc,
     TopAction::ShareFile,
     TopAction::Collaborate,
-    TopAction::Mcp,
+    TopAction::Ruppy,
     TopAction::FileSync,
 ];
 
 impl TopAction {
-    /// The Tabler glyph. All of these are in the bundled set (there is a test).
+    /// The glyph name. `ruppy` paints the brand art untinted; the rest are
+    /// in the bundled set (there is a test).
     pub fn icon(self) -> &'static str {
         match self {
             TopAction::Notifications => "bell",
@@ -69,7 +70,7 @@ impl TopAction {
             TopAction::SendToPc => "qrcode",
             TopAction::ShareFile => "device-floppy",
             TopAction::Collaborate => "users-group",
-            TopAction::Mcp => "plug-connected",
+            TopAction::Ruppy => "ruppy",
             TopAction::FileSync => "refresh-dot",
         }
     }
@@ -82,7 +83,7 @@ impl TopAction {
             TopAction::SendToPc => "Send to PC (QR)",
             TopAction::ShareFile => "Share file…",
             TopAction::Collaborate => "Collaborate",
-            TopAction::Mcp => "MCP server",
+            TopAction::Ruppy => "Ruppy AI",
             TopAction::FileSync => "File Sync",
         }
     }
@@ -94,7 +95,7 @@ impl TopAction {
 pub struct Item {
     pub action: TopAction,
     pub tip: String,
-    /// A small status dot in the corner (File Sync, MCP).
+    /// A small status dot in the corner (File Sync).
     pub dot: Option<egui::Color32>,
     /// A count badge; 0 means none.
     pub badge: usize,
@@ -205,7 +206,7 @@ mod tests {
         let f = fit(all_width(ORDER.len()) - UNIT * 3.0, ORDER.len());
         let kept = &ORDER[f.start(ORDER.len())..];
         assert!(kept.contains(&TopAction::FileSync));
-        assert!(kept.contains(&TopAction::Mcp));
+        assert!(kept.contains(&TopAction::Ruppy));
         assert!(!kept.contains(&TopAction::Notifications));
     }
 
@@ -218,9 +219,9 @@ mod tests {
     }
 
     #[test]
-    fn every_cluster_icon_exists_in_the_bundled_set() {
+    fn every_cluster_icon_exists() {
         for a in ORDER {
-            assert!(rustudio_engine::ti::has(a.icon()), "missing icon: {}", a.icon());
+            assert!(crate::plush::has(a.icon()), "missing icon: {}", a.icon());
         }
     }
 }

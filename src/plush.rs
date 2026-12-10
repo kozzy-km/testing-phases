@@ -863,6 +863,9 @@ fn draw(cv: &Cv, p: &egui::Painter, name: &str, c: Color32) {
 
 /// Names this set draws itself.
 pub fn drawn(name: &str) -> bool {
+    if name == "ruppy" {
+        return true;
+    }
     if crate::icon_pack::handles(name) {
         return true;
     }
@@ -896,7 +899,12 @@ pub fn has(name: &str) -> bool {
 /// Paints icon `name` centred in `r`, sized to fit — the RForge icon pack
 /// (white ink, tinted) when it covers the slot, the plushy glyph when this
 /// set covers it, the Tabler glyph otherwise. Drop-in for `ti::paint`.
+/// Ruppy (`name == "ruppy"`) is brand art and is painted untinted.
 pub fn paint(p: &egui::Painter, r: Rect, name: &str, color: Color32) {
+    if name == "ruppy" {
+        crate::ruppy::paint(p, r);
+        return;
+    }
     if crate::icon_pack::paint(p, r, name, color) {
         return;
     }

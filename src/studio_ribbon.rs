@@ -145,7 +145,61 @@ fn top_icon(ui: &mut egui::Ui, icon: &str, color: Color32, enabled: bool) -> egu
 /// tooltip carries the words the button no longer does, so nothing is lost by
 /// dropping the labels — and the width stops depending on the language.
 fn cluster_icon(ui: &mut egui::Ui, item: &crate::top_cluster::Item) -> egui::Response {
+    if item.action == crate::top_cluster::TopAction::Ruppy {
+        return ruppy_button(ui, &item.tip, item.enabled);
+    }
     cluster_glyph(ui, item.action.icon(), &item.tip, item.dot, item.badge, item.enabled)
+}
+
+/// The Ruppy AI button — the one special action in the cluster. Same 28×24
+/// chrome as its siblings plus a quiet resting wash and a thin accent ring
+/// (siblings rest transparent), and the bubble art rides a hair larger, so it
+/// reads as "this one opens Ruppy" without stealing the eye. Pressing opens
+/// the Ruppy card.
+fn ruppy_button(ui: &mut egui::Ui, tip: &str, enabled: bool) -> egui::Response {
+    /// `c` with its alpha scaled by `t` (explicit, unlike `motion::fade`).
+    fn with_alpha(c: Color32, t: f32) -> Color32 {
+        let a = (c.a() as f32 * t.clamp(0.0, 1.0)).round() as u8;
+        Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), a)
+    }
+
+    let pal = theme::current();
+    let sense = if enabled { Sense::click() } else { Sense::hover() };
+    let (r, resp) = ui.allocate_exact_size(Vec2::new(crate::top_cluster::ICON_W, 24.0), sense);
+    let p = ui.painter().clone();
+    if enabled {
+        let h = crate::motion::hover(ui.ctx(), resp.id.with("ruppy_h"), resp.hovered());
+        let down = resp.is_pointer_button_down_on();
+        let a = crate::motion::press(ui.ctx(), resp.id.with("ruppy_p"), down);
+        // Resting: a whisper of periwinkle and a thin accent ring.
+        p.rect_filled(r.shrink(0.5), 6.0, with_alpha(pal.accent_hero, 0.10 + 0.14 * h));
+        p.rect_stroke(
+            r.shrink(0.5),
+            6.0,
+            egui::Stroke::new(1.2, with_alpha(pal.accent_hero, 0.42 + 0.48 * h)),
+            egui::StrokeKind::Inside,
+        );
+        if h > 0.0 {
+            let plate = crate::motion::lift(r, h, 1.5);
+            p.rect_filled(plate, 6.0, crate::motion::fade(pal.hover, h * 0.7));
+            p.rect_stroke(
+                plate,
+                6.0,
+                egui::Stroke::new(1.0, crate::motion::fade(pal.border_strong, (h - 0.35).max(0.0) / 0.65)),
+                egui::StrokeKind::Inside,
+            );
+        }
+        if a > 0.0 {
+            p.rect_filled(r, 6.0, crate::motion::fade(pal.accent_soft, a));
+        }
+        let icon_r = crate::motion::scale(r.shrink2(Vec2::new(3.0, 1.5)), crate::motion::press_scale(a));
+        crate::ruppy::paint(&p, icon_r);
+    } else {
+        p.rect_stroke(r.shrink(0.5), 6.0, egui::Stroke::new(1.0, pal.border), egui::StrokeKind::Inside);
+        crate::ruppy::paint(&p, r.shrink2(Vec2::new(3.0, 1.5)));
+        p.rect_filled(r, 6.0, crate::motion::fade(pal.bar, 0.55));
+    }
+    resp.on_hover_text(tip.to_string())
 }
 
 /// The overflow button: the same footprint as an action, so folding one action
@@ -542,7 +596,7 @@ impl Editor {
                     let hidden = &cluster[..first];
                     let badge = hidden.iter().map(|i| i.badge).sum::<usize>();
                     let more = cluster_more_icon(ui, badge, &rustudio_core::i18n::t("More actions"));
-                    // A folded File Sync or MCP still anchors its popover to
+                    // A folded File Sync or Ruppy still anchors to
                     // this button, so the menu never hides a working panel.
                     for item in hidden {
                         self.register_cluster_rect(item.action, more.rect);
@@ -576,8 +630,6 @@ impl Editor {
         use crate::top_cluster::{Item, TopAction};
         let (fs_col, fs_text) = self.file_sync_status_text();
         let fs_waiting = self.file_sync.pending.as_ref().map(|p| p.lines.len()).unwrap_or(0);
-        let (mcp_col, mcp_text) = self.mcp_status_text();
-        let mcp_clients = self.mcp.clients().len();
         let tc = match (&self.game.doc.cloud, &self.cloud.status) {
             (Some(o), Some((u, s))) if *u == o.universe_id => self.describe_team_create_status(*u, s),
             _ => rustudio_core::i18n::t("Open a Team Create place to see its live collaborators").into_owned(),
@@ -599,11 +651,8 @@ impl Editor {
             Item::new(TopAction::SendToPc, rustudio_core::i18n::t("Send to PC (QR)")),
             Item::new(TopAction::ShareFile, rustudio_core::i18n::t("Share file…")),
             Item::new(TopAction::Collaborate, tc),
-            Item {
-                dot: Some(mcp_col),
-                badge: mcp_clients,
-                ..Item::new(TopAction::Mcp, format!("MCP server: {mcp_text}"))
-            },
+            // Ruppy is the special one: no status dot or count, the art carries it.
+            Item::new(TopAction::Ruppy, rustudio_core::i18n::t("Ruppy AI — coming soon")),
             Item {
                 dot: Some(fs_col),
                 badge: fs_waiting,
@@ -612,13 +661,13 @@ impl Editor {
         ]
     }
 
-    /// Where an action's button is this frame. File Sync and MCP anchor their
-    /// popovers to these, so a folded action registers the overflow button.
+    /// Where an action's button is this frame. File Sync anchors its popover to
+    /// these, so a folded action registers the overflow button.
     fn register_cluster_rect(&mut self, action: crate::top_cluster::TopAction, r: Rect) {
         use crate::top_cluster::TopAction;
         let key = match action {
             TopAction::FileSync => "filesync.button",
-            TopAction::Mcp => "mcp.button",
+            TopAction::Ruppy => "ruppy.button",
             TopAction::Collaborate => "top.collaborate",
             TopAction::ShareFile => "top.share_file",
             TopAction::SendToPc => "top.send_to_pc",
@@ -646,7 +695,7 @@ impl Editor {
             TopAction::SendToPc => self.handoff.send_to_pc(&self.game.doc),
             TopAction::ShareFile => self.handoff.share_file(&self.game.doc),
             TopAction::Collaborate => self.cloud.live_collaborators_open = true,
-            TopAction::Mcp => self.mcp.panel_open = !self.mcp.panel_open,
+            TopAction::Ruppy => self.ruppy_open = !self.ruppy_open,
             TopAction::FileSync => self.file_sync.popover = !self.file_sync.popover,
         }
     }
