@@ -92,6 +92,13 @@ impl Cookie {
     pub fn appears_in(&self, text: &str) -> bool {
         self.0.len() >= 8 && text.contains(&self.0)
     }
+
+    /// The raw value. Exactly one caller exists: the Ruppy sign-in handshake,
+    /// which sends it once over HTTPS to RForge's own worker for validation.
+    /// Never print it, log it, store it anywhere, or show it in UI.
+    pub fn expose(&self) -> &str {
+        &self.0
+    }
 }
 
 /// `~/.config/rustudio/roblox-cookie`.

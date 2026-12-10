@@ -695,7 +695,7 @@ impl Editor {
             TopAction::SendToPc => self.handoff.send_to_pc(&self.game.doc),
             TopAction::ShareFile => self.handoff.share_file(&self.game.doc),
             TopAction::Collaborate => self.cloud.live_collaborators_open = true,
-            TopAction::Ruppy => self.ruppy_open = !self.ruppy_open,
+            TopAction::Ruppy => self.ruppy.open = !self.ruppy.open,
             TopAction::FileSync => self.file_sync.popover = !self.file_sync.popover,
         }
     }
