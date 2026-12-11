@@ -296,8 +296,8 @@ impl crate::app::Editor {
                             self.ruppy.refresh_quota(true);
                             ui_state.refreshed_at = Some(Instant::now());
                         }
-                        refresh.1.on_hover_text(rustudio_core::i18n::t("Check the worker again"));
-                        refresh.1.on_hover_cursor(egui::CursorIcon::PointingHand);
+                        let refresh_1 = refresh.1.on_hover_text(rustudio_core::i18n::t("Check the worker again"));
+                        let _ = refresh_1.on_hover_cursor(egui::CursorIcon::PointingHand);
                     });
                 });
             });

@@ -1500,9 +1500,11 @@ fn paint_thread(ui: &mut egui::Ui, ed: &mut crate::app::Editor, st: &mut State, 
                 let send_tex = embedded(ui.ctx(), "send", ART_SEND);
                 let icon_tint = if can_send { Color32::WHITE } else { FAINT };
                 fit_art(ui.painter(), &send_tex, Rect::from_center_size(send_r.center(), Vec2::new(21.0, 21.0)), icon_tint);
-                if can_send {
-                    let send_resp = send_resp.on_hover_cursor(egui::CursorIcon::PointingHand);
-                }
+                let send_resp = if can_send {
+                    send_resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+                } else {
+                    send_resp
+                };
                 let enter = te.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                 if (send_resp.clicked() || enter) && can_send {
                     let additive = compose_additive(&st.settings);
@@ -1616,7 +1618,7 @@ fn paint_empty_chat(ui: &mut egui::Ui, st: &mut State, ed: &mut crate::app::Edit
             let hov = motion::hover(ui.ctx(), resp.id.with("starter_h"), resp.hovered());
             ui.painter().rect_filled(r, 13.0, motion::mix(CARD_LO, CARD_HI, hov));
             ui.painter().rect_stroke(r, 13.0, Stroke::new(1.0, LINE), egui::StrokeKind::Inside);
-            ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, prompt, font, motion::mix(MUTED, TEXT, hov));
+            ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, prompt.as_str(), font, motion::mix(MUTED, TEXT, hov));
             let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
             if resp.clicked() {
                 ed.ruppy.input = prompt;
