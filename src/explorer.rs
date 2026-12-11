@@ -640,6 +640,8 @@ impl Editor {
                     .unwrap_or(1.0);
                 if t < 1.0 {
                     ui.ctx().request_repaint();
+                    // The world is not changing while the rows fade in.
+                    crate::motion::mark_ui_anim(ui.ctx());
                 }
                 let base = ui.opacity();
                 if t < 0.999 {
@@ -744,6 +746,8 @@ impl Editor {
         });
         if !self.explorer.fx_ghosts.is_empty() {
             ui.ctx().request_repaint();
+            // The world is not changing while the rows dissolve.
+            crate::motion::mark_ui_anim(ui.ctx());
         }
     }
 

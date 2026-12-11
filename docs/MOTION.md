@@ -40,15 +40,19 @@ Easing is `out_cubic` (`motion::ease_out`); `motion::spring` overshoots to about
 ### The viewport rests while only the chrome moves
 
 A UI-only animation (a panel fading in/out, the ribbon height chase, the tab
-pill) drives repaints at the display rate, but the 3D world is not changing.
-Re-rendering the whole scene on the GPU for each of those frames is what used to
-tank the frame rate on a phone. The animation drivers call
+pill, the account popover's spring, a `window_fx` surface, a `list_fx` row
+cascade, the Explorer's filter ramp, a docked-panel open/close toggle's first
+reflow frame) drives repaints at the display rate, but the 3D world is not
+changing. Re-rendering the whole scene on the GPU for each of those frames is
+what used to tank the frame rate on a phone. The animation drivers call
 `motion::mark_ui_anim`; `finish_frame` publishes the mark with
 `motion::end_ui_anim_frame`; and the viewport (`Game::draw_world`) reuses its last
 rendered texture while the mark is set **and** a doc-journal + camera signature
 still matches. A moved camera or an edited document always forces a fresh render,
 so the shortcut can never show a stale world. This generalizes the cached-texture
-trick the dock separator drag already used.
+trick the dock separator drag already used. Any animation that requests a repaint
+without marking leaves the viewport rendering the full scene every frame of the
+animation — that gap is what kept re-introducing the "lag on open/close" reports.
 
 Two more costs are avoided for the whole animation, not just the reuse frames:
 
@@ -133,13 +137,22 @@ Two more costs are avoided for the whole animation, not just the reuse frames:
    runs tests in parallel threads; without the lock a test that disables motion
    flakes the animation tests running beside it. `pin` holds the lock *and*
    restores the previous value, so every switch-dependent test uses it.
-7. **Request your own frames.** egui is reactive: an `Instant`-driven animation
-   advances only when something else schedules a frame. Every time-driven
-   animation calls `ctx.request_repaint()` while it is still travelling — and
-   stops asking once it settles, or an idle editor repaints forever. Missing
-   this is what made the Settings dialog look like "the first tap on Close does
-   nothing, then tapping anywhere makes it disappear": the fade had frozen at
-   its first value and only finished when the next touch woke the frame loop.
+7. **Request your own frames — and mark them.** egui is reactive: an
+   `Instant`-driven animation advances only when something else schedules a
+   frame. Every time-driven animation calls `ctx.request_repaint()` while it is
+   still travelling — and stops asking once it settles, or an idle editor
+   repaints forever. Missing this is what made the Settings dialog look like
+   "the first tap on Close does nothing, then tapping anywhere makes it
+   disappear": the fade had frozen at its first value and only finished when
+   the next touch woke the frame loop. But a repaint at display rate is not
+   enough by itself: the 3D viewport only stands down when
+   `motion::mark_ui_anim` was also called (rule of thumb: every animation that
+   calls `request_repaint` in this file also calls `mark_ui_anim`), and when a
+   docked panel's open state flips, `panel_requests` in `frame()` marks the
+   frame itself so the next frame's dock reflow reuses the cached scene.
+   A driver that only repaints re-renders the world every frame of the
+   animation — that is the "lag on open/close" bug, seen and fixed too many
+   times in the ribbon tabs, the panels, the popovers and the row cascades.
 8. **Never size a floating surface against the soft keyboard.** On Android the
    keyboard arrives as a bottom safe-area inset, so `ctx.content_rect()` loses
    that strip. `egui::Window` clamps `Resize::max_size` to its constrain rect and
