@@ -1755,7 +1755,7 @@ fn toggle_row(
         let t = if *value { 1.0 } else { 0.0 };
         ui.painter().rect_filled(track, 11.0, motion::mix(CARD_HI, ACCENT_DEEP, t));
         ui.painter().rect_stroke(track, 11.0, Stroke::new(1.0, if *value { motion::fade(ACCENT, 0.7) } else { LINE }), egui::StrokeKind::Inside);
-        let knob_x = motion::mix(track.min.x + 11.0, track.max.x - 11.0, t);
+        let knob_x = track.min.x + 11.0 + (track.max.x - track.min.x - 22.0) * t;
         ui.painter().circle_filled(pos2(knob_x, track.center().y), 8.0, if *value { Color32::WHITE } else { MUTED });
     }
     resp.on_hover_cursor(if enabled { egui::CursorIcon::PointingHand } else { egui::CursorIcon::Default });
@@ -2227,7 +2227,7 @@ fn paint_skills(ui: &mut egui::Ui, st: &mut State, body: Rect, anim: bool) {
                     let t = if on { 1.0 } else { 0.0 };
                     ui.painter().rect_filled(track, 11.0, motion::mix(CARD_LO, ACCENT_DEEP, t));
                     ui.painter().rect_stroke(track, 11.0, Stroke::new(1.0, if on { motion::fade(ACCENT, 0.7) } else { LINE }), egui::StrokeKind::Inside);
-                    let knob_x = motion::mix(track.min.x + 11.0, track.max.x - 11.0, t);
+                    let knob_x = track.min.x + 11.0 + (track.max.x - track.min.x - 22.0) * t;
                     ui.painter().circle_filled(pos2(knob_x, track.center().y), 8.0, if on { Color32::WHITE } else { MUTED });
                     resp.on_hover_cursor(egui::CursorIcon::PointingHand);
                     resp.on_hover_text(if on {
