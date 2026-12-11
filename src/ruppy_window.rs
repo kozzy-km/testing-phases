@@ -36,8 +36,8 @@ const INK_TOP: Color32 = Color32::from_rgb(0x1b, 0x19, 0x36);
 const CARD: Color32 = Color32::from_rgb(0x21, 0x1f, 0x3c);
 const CARD_HI: Color32 = Color32::from_rgb(0x2a, 0x28, 0x48);
 const CARD_LO: Color32 = Color32::from_rgb(0x1b, 0x1a, 0x33);
-const LINE: Color32 = Color32::from_rgba_unmultiplied(0xb4, 0xb0, 0xe8, 0x26);
-const LINE_HI: Color32 = Color32::from_rgba_unmultiplied(0xd9, 0xd6, 0xff, 0x44);
+const LINE: Color32 = Color32::from_rgba_unmultiplied_const(0xb4, 0xb0, 0xe8, 0x26);
+const LINE_HI: Color32 = Color32::from_rgba_unmultiplied_const(0xd9, 0xd6, 0xff, 0x44);
 const TEXT: Color32 = Color32::from_rgb(0xf4, 0xf2, 0xfb);
 const MUTED: Color32 = Color32::from_rgb(0xa9, 0xa6, 0xce);
 const FAINT: Color32 = Color32::from_rgb(0x7a, 0x77, 0xa6);
@@ -47,7 +47,7 @@ const ACCENT_DEEP: Color32 = Color32::from_rgb(0x8f, 0x8b, 0xd8);
 const ON_ACCENT: Color32 = Color32::from_rgb(0x1b, 0x1a, 0x36);
 const AMBER: Color32 = Color32::from_rgb(0xf0, 0xc8, 0x78);
 const GREEN: Color32 = Color32::from_rgb(0x9b, 0xe3, 0xb1);
-const NOD_SHADOW: egui::Shadow = egui::Shadow { offset: [0, 22], blur: 44, spread: 2, color: Color32::from_rgba_unmultiplied(4, 4, 14, 170) };
+const NOD_SHADOW: egui::Shadow = egui::Shadow { offset: [0, 22], blur: 44, spread: 2, color: Color32::from_rgba_unmultiplied_const(4, 4, 14, 170) };
 
 // ------------------------------------------------------------- brand art
 const BUBBLE: &[u8] = include_bytes!("../assets/ruppy/ruppy_bubble.png");

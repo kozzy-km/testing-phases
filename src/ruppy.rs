@@ -306,13 +306,13 @@ fn spawn_quota(shared: std::sync::Arc<std::sync::Mutex<Shared>>, token: String) 
                     Notice::Error("Ruppy answered with an unreadable quota.".to_string())
                 }),
                 Ok((401, _)) => {
-                    Notice::Error(rustudio_core::i18n::t("Your Ruppy session expired. Press Retry.").into_owned()).into()
+                    Err(Notice::Error(rustudio_core::i18n::t("Your Ruppy session expired. Press Retry.").into_owned()))
                 }
-                Ok((_, _)) => Notice::Error("Ruppy is not available right now.".to_string()).into(),
-                Err(e) => Notice::Error(format!("Ruppy unreachable ({e}).")).into(),
+                Ok((_, _)) => Err(Notice::Error("Ruppy is not available right now.".to_string())),
+                Err(e) => Err(Notice::Error(format!("Ruppy unreachable ({e})."))),
             }
         }))
-        .unwrap_or(Notice::Error("Ruppy's quota check crashed.".to_string()).into());
+        .unwrap_or_else(|_| Err(Notice::Error("Ruppy's quota check crashed.".to_string())));
         lock_shared(&shared).quota = Some(result);
     });
 }
