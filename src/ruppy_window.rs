@@ -876,7 +876,7 @@ pub(crate) fn show(ed: &mut crate::app::Editor, ctx: &egui::Context) {
     }
     if st.maximized {
         st.target = max_size(screen);
-        st.pos = Some(screen.min + Vec2::new(8.0, 8.0));
+        st.pos = Some(Vec2::new(screen.min.x + 8.0, screen.min.y + 8.0));
     } else if st.target.x > screen.width() - 12.0 || st.target.y > screen.height() - 12.0 {
         // The screen shrank under us (rotate / keyboard): pull the goal in.
         st.target.x = st.target.x.min(screen.width() - 12.0);
@@ -910,7 +910,7 @@ pub(crate) fn show(ed: &mut crate::app::Editor, ctx: &egui::Context) {
     let hi_y = (screen.max.y - 56.0).max(lo_y);
     pos.y = pos.y.clamp(lo_y, hi_y);
     st.pos = Some(pos);
-    let rect = Rect::from_min_size(pos, size);
+    let rect = Rect::from_min_size(pos2(pos.x, pos.y), size);
 
     let (phase, phase_t) = crate::window_fx::phase(ctx, "ruppy.window", ed.ruppy.open);
     if phase == crate::window_fx::Phase::Absent {
@@ -1009,7 +1009,7 @@ fn paint_window(
         toggle_maximize(st, screen_rect);
     }
     if drag.dragged() {
-        let mut p = st.pos.unwrap_or(rect.min);
+        let mut p = st.pos.unwrap_or_else(|| Vec2::new(rect.min.x, rect.min.y));
         p += drag.drag_delta();
         st.pos = Some(p);
         ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
@@ -1161,10 +1161,10 @@ fn paint_edge_resize(ui: &mut egui::Ui, st: &mut State, rect: Rect) {
     if resp_v.dragged() {
         st.target.x = clamp_dim(st.target.x + resp_v.drag_delta().x, MIN_SIZE.x, screen.width() - 8.0);
         st.maximized = false;
-        ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeCol);
+        ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeColumn);
         motion::mark_ui_anim(ui.ctx());
     }
-    let resp_v = resp_v.on_hover_cursor(egui::CursorIcon::ResizeCol);
+    let resp_v = resp_v.on_hover_cursor(egui::CursorIcon::ResizeColumn);
     let resp_h = ui.interact(h, ui.id().with("ruppy_resize_s"), egui::Sense::drag());
     if resp_h.dragged() {
         st.target.y = clamp_dim(st.target.y + resp_h.drag_delta().y, MIN_SIZE.y, screen.height() - 8.0);
