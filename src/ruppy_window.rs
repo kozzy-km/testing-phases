@@ -615,7 +615,8 @@ fn toggle_maximize(st: &mut State, screen: Rect) {
         }
     } else {
         let center = screen.center() + Vec2::new(0.0, screen.height() * 0.015);
-        let fallback = Rect::from_center_size(center, st.target).min;
+        let fm = Rect::from_center_size(center, st.target).min;
+        let fallback = Vec2::new(fm.x, fm.y);
         st.restore = Some((st.pos.unwrap_or(fallback), st.target));
         st.maximized = true;
     }
@@ -893,7 +894,10 @@ pub(crate) fn show(ed: &mut crate::app::Editor, ctx: &egui::Context) {
 
     let size = st.size;
     let center = screen.center() + Vec2::new(0.0, screen.height() * 0.015);
-    let mut pos = st.pos.unwrap_or_else(|| Rect::from_center_size(center, size).min);
+    let mut pos = st.pos.unwrap_or_else(|| {
+        let m = Rect::from_center_size(center, size).min;
+        Vec2::new(m.x, m.y)
+    });
     // Keep a usable strip of the sheet on screen after rotations / window moves.
     let lo_x = screen.min.x - size.x + 96.0;
     let hi_x = screen.max.x - 96.0;

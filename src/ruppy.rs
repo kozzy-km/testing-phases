@@ -309,7 +309,7 @@ fn spawn_quota(shared: std::sync::Arc<std::sync::Mutex<Shared>>, token: String) 
                     Err(Notice::Error(rustudio_core::i18n::t("Your Ruppy session expired. Press Retry.").into_owned()))
                 }
                 Ok((_, _)) => Err(Notice::Error(rustudio_core::i18n::t("Ruppy is not available right now.").into_owned())),
-                Err(e) => Err(Notice::Error(rustudio_core::i18n::t("Ruppy unreachable ({e}).").replace("{e}", &e))),
+                Err(e) => Err(Notice::Error(rustudio_core::i18n::t("Ruppy unreachable ({e}).").replace("{e}", &e.to_string()))),
             }
         }))
         .unwrap_or_else(|_| Err(Notice::Error(rustudio_core::i18n::t("Ruppy's quota check crashed.").into_owned())));
@@ -371,7 +371,7 @@ fn auth_blocking() -> Result<(String, String, Quota), Notice> {
     // The worker validates it against Roblox, discards it and returns our token.
     let body = serde_json::json!({ "cookie": cookie_val });
     let (status, text) = post_json(&format!("{WORKER_BASE}/v1/auth/roblox"), &body, None)
-        .map_err(|e| Notice::Error(rustudio_core::i18n::t("Ruppy unreachable ({e})").replace("{e}", &e)))?;
+        .map_err(|e| Notice::Error(rustudio_core::i18n::t("Ruppy unreachable ({e})").replace("{e}", &e.to_string())))?;
     if status != 200 {
         return Err(match status {
             401 | 403 => Notice::Error(
@@ -402,7 +402,7 @@ fn auth_blocking() -> Result<(String, String, Quota), Notice> {
         .unwrap_or("player")
         .to_string();
     let (qs, qbody) = get_with_bearer(&format!("{WORKER_BASE}/v1/quota"), &token)
-        .map_err(|e| Notice::Error(rustudio_core::i18n::t("Ruppy unreachable ({e})").replace("{e}", &e)))?;
+        .map_err(|e| Notice::Error(rustudio_core::i18n::t("Ruppy unreachable ({e})").replace("{e}", &e.to_string())))?;
     if qs != 200 {
         return Err(http_notice(qs, &qbody));
     }
@@ -497,7 +497,7 @@ fn spawn_chat(shared: std::sync::Arc<std::sync::Mutex<Shared>>, token: String, p
                             let mut sh = lock_shared(&shared);
                             if let Some(chat) = sh.chat.as_mut() {
                                 if chat.error.is_none() {
-                                    chat.error = Some(Notice::Error(rustudio_core::i18n::t("Connection dropped ({e}).").replace("{e}", &e)));
+                                    chat.error = Some(Notice::Error(rustudio_core::i18n::t("Connection dropped ({e}).").replace("{e}", &e.to_string())));
                                 }
                                 chat.done = true;
                             }
@@ -516,7 +516,7 @@ fn spawn_chat(shared: std::sync::Arc<std::sync::Mutex<Shared>>, token: String, p
             Err(e) => {
                 let mut sh = lock_shared(&shared);
                 if let Some(chat) = sh.chat.as_mut() {
-                    chat.error = Some(Notice::Error(rustudio_core::i18n::t("Ruppy unreachable ({e})").replace("{e}", &e)));
+                    chat.error = Some(Notice::Error(rustudio_core::i18n::t("Ruppy unreachable ({e})").replace("{e}", &e.to_string())));
                     chat.done = true;
                 }
             }

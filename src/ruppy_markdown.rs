@@ -406,7 +406,7 @@ fn build_galley(
     strong: bool,
 ) -> Built {
     let mut job = egui::text::LayoutJob::default();
-    job.wrap = egui::TextWrapping {
+    job.wrap = egui::text::TextWrapping {
         max_width: max_width.max(40.0),
         break_anywhere: false,
         max_rows: usize::MAX,
@@ -576,7 +576,7 @@ pub fn render(ui: &mut egui::Ui, text: &str, max_width: f32, skin: &Skin) {
             Block::CodeBlock { lang, code } => {
                 let font = FontId::new(10.5, FontFamily::Monospace);
                 let mut job = egui::text::LayoutJob::default();
-                job.wrap = egui::TextWrapping {
+                job.wrap = egui::text::TextWrapping {
                     max_width: (max_width - 18.0).max(40.0),
                     break_anywhere: true,
                     max_rows: usize::MAX,
