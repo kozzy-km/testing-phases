@@ -424,6 +424,8 @@ add("Welcome to RForge","Bienvenido a RForge","Bem-vindo ao RForge","Bienvenue d
 # ---- Additional UI vocabulary (ribbon, menus, bootstrapper, panels) ----
 from extra_entries import register
 register(add)
+from ruppy_entries import register as register_ruppy
+register_ruppy(add)
 
 # ---- RForge settings sub-pages (Performance, Controls, Plugins, General) ----
 from rforge_settings_labels import register as register_rforge_labels

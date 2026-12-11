@@ -90,6 +90,7 @@ pub mod engine_tables;
 pub mod plush;
 pub mod icon_pack;
 pub mod ruppy;
+pub mod ruppy_markdown;
 pub mod ruppy_window;
 pub mod usage_screen;
 pub mod icons;
