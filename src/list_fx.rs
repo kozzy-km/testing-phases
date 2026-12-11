@@ -177,6 +177,10 @@ pub fn rows(ctx: &Context, list_id: impl egui::AsId, keys: &[u64]) -> Vec<Row> {
         if out.iter().any(|r| r.t < 1.0) {
             // Time-driven, so it needs its own frames (see window_fx::phase).
             ctx.request_repaint();
+            // The world is not changing while the rows cascade: let the
+            // viewport reuse its cached scene texture instead of re-rendering
+            // every frame.
+            crate::motion::mark_ui_anim(ctx);
         }
         out
     }

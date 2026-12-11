@@ -226,6 +226,10 @@ impl Editor {
         let opens_up = anchor.center().y > screen.center().y;
         let pivot = egui::pos2(anchor.max.x, if opens_up { anchor.min.y } else { anchor.max.y });
         let layer = egui::LayerId::new(egui::Order::Foreground, egui::Id::new("account_popover"));
+        // The popover owns its own entrance/exit: keep exit_fx from cloning
+        // its (opacity-animated, so per-frame different) shape list every
+        // frame, and from fading the remnant a second time once it vanishes.
+        crate::exit_fx::handled(layer);
         // Closing collapses the bubble back into the account button.
         let exit = popover_closing_elapsed().map(|e| (e / 0.22).clamp(0.0, 1.0));
         if let Some(t) = exit {
@@ -237,6 +241,11 @@ impl Editor {
                     * egui::emath::TSTransform::from_translation(-pivot.to_vec2());
                 ctx.set_transform_layer(layer, ts);
                 ctx.request_repaint();
+                // The world is not changing while the popover collapses:
+                // let the viewport reuse its cached scene texture instead of
+                // re-rendering every frame (the same contract docked panels
+                // get from panel_fx).
+                crate::motion::mark_ui_anim(ctx);
             } else {
                 ctx.set_transform_layer(layer, egui::emath::TSTransform::IDENTITY);
             }
@@ -255,6 +264,10 @@ impl Editor {
                         ctx.set_transform_layer(layer, egui::emath::TSTransform::IDENTITY);
                     }
                     ctx.request_repaint();
+                    // The world is not changing while the popover springs in:
+                    // let the viewport reuse its cached scene texture instead
+                    // of re-rendering every frame.
+                    crate::motion::mark_ui_anim(ctx);
                 } else {
                     ctx.set_transform_layer(layer, egui::emath::TSTransform::IDENTITY);
                 }
@@ -429,6 +442,8 @@ impl Editor {
                     crate::icons::paint_logo_blink(&p, hr, pal.text, blink);
                     if crate::motion::enabled() {
                         ui.ctx().request_repaint_after(std::time::Duration::from_millis(150));
+                        // The world is not changing between blinks.
+                        crate::motion::mark_ui_anim(ui.ctx());
                     }
                 }
             }

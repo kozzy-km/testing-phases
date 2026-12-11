@@ -102,6 +102,10 @@ pub fn phase(ctx: &Context, key: impl egui::AsId, live: bool) -> (Phase, f32) {
                 // egui is reactive: without this the entrance would advance only
                 // when something else happened to schedule a frame.
                 ctx.request_repaint();
+                // The world is not changing while the surface springs in:
+                // let the viewport reuse its cached scene texture instead of
+                // re-rendering every frame.
+                crate::motion::mark_ui_anim(ctx);
             }
             return (Phase::Live, t);
         }
@@ -125,6 +129,10 @@ pub fn phase(ctx: &Context, key: impl egui::AsId, live: bool) -> (Phase, f32) {
         // only vanished when the next touch happened to schedule a frame: the
         // "first tap does nothing, tapping anywhere closes it" bug.
         ctx.request_repaint();
+        // The world is not changing while the surface fades out: let the
+        // viewport reuse its cached scene texture instead of re-rendering
+        // every frame.
+        crate::motion::mark_ui_anim(ctx);
         (Phase::Closing, crate::motion::ease_out(elapsed / EXIT))
     }
 }

@@ -6637,6 +6637,12 @@ impl RustudioApp {
             let is_open = found.is_some() || mobile_id.as_ref().is_some_and(|(_, vis)| *vis);
             let open = want.unwrap_or(!is_open);
             if open != is_open {
+                // The dock reflows on the next frame, resizing the 3D viewport.
+                // The mark lets it reuse the cached scene (and hold its render
+                // target) instead of re-rendering and realloc every texture on
+                // the toggle frame — the one frame panel_fx's entrance marks
+                // cannot cover, because the panel was not drawn this frame.
+                crate::motion::mark_ui_anim(&ctx);
                 rustudio_core::dev_log::event(
                     rustudio_core::dev_log::Area::Ui,
                     format!("{} {}", if open { "opened" } else { "closed" }, tab.title()),
