@@ -68,33 +68,30 @@ pub fn paint(p: &Painter, r: Rect) {
  * ------------------------------------------------------------------ */
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Role {
+pub(crate) enum Role {
     User,
     Assistant,
 }
 
-struct Msg {
-    role: Role,
-    content: String,
+pub(crate) struct Msg {
+    pub(crate) role: Role,
+    pub(crate) content: String,
 }
 
-enum Notice {
+impl Msg {
+    pub(crate) fn new(role: Role, content: String) -> Self {
+        Self { role, content }
+    }
+    pub(crate) fn is_empty_assistant(&self) -> bool {
+        self.role == Role::Assistant && self.content.is_empty()
+    }
+}
+
+pub(crate) enum Notice {
     Maintenance(String),
     OutOfShells,
     Error(String),
     Info(String),
-}
-
-#[derive(Clone)]
-pub struct Quota {
-    used: i64,
-    limit: i64,
-}
-
-impl Quota {
-    fn remaining(&self) -> i64 {
-        (self.limit - self.used).max(0)
-    }
 }
 
 /// Result of one network action, reported back from its worker thread.
@@ -102,6 +99,7 @@ impl Quota {
 struct Shared {
     auth: Option<Result<(String, String, Quota), Notice>>,
     chat: Option<ChatShared>,
+    quota: Option<Result<Quota, Notice>>,
 }
 
 /// The streaming relay to NIM. Chunks are drained by the frame; `done` flips
@@ -115,6 +113,25 @@ struct ChatShared {
     status: Option<u16>,
 }
 
+/// Today's Shells usage, as the worker accounted it.
+#[derive(Clone)]
+pub struct Quota {
+    used: i64,
+    limit: i64,
+}
+
+impl Quota {
+    pub(crate) fn remaining(&self) -> i64 {
+        (self.limit - self.used).max(0)
+    }
+    pub(crate) fn used(&self) -> i64 {
+        self.used
+    }
+    pub(crate) fn limit(&self) -> i64 {
+        self.limit
+    }
+}
+
 /// The full Ruppy panel state. Belongs to the editor.
 pub struct Ruppy {
     /// Whether the panel is open.
@@ -122,12 +139,14 @@ pub struct Ruppy {
     shared: std::sync::Arc<std::sync::Mutex<Shared>>,
     token: Option<String>,
     user_name: Option<String>,
-    messages: Vec<Msg>,
+    pub(crate) messages: Vec<Msg>,
     pub input: String,
     busy: bool,
     auth_started: bool,
     quota: Option<Quota>,
     notice: Option<Notice>,
+    quota_refresh_inflight: bool,
+    quota_refreshed_at: Option<std::time::Instant>,
 }
 
 impl Default for Ruppy {
@@ -143,18 +162,29 @@ impl Default for Ruppy {
             auth_started: false,
             quota: None,
             notice: None,
+            quota_refresh_inflight: false,
+            quota_refreshed_at: None,
         }
     }
 }
 
-const SYSTEM_PROMPT: &str = "You are Ruppy, the RForge mascot — a friendly, concise AI that helps people build Roblox games inside RForge Studio (an open-source, offline-capable Roblox Studio). You live inside the editor. Keep replies warm, short and practical; prefer small, working steps over long plans. You do not claim to have executed code or changed the world unless a tool result says so.";
+pub(crate) const SYSTEM_PROMPT: &str = "You are Ruppy, the RForge mascot — a friendly, concise AI that helps people build Roblox games inside RForge Studio (an open-source, offline-capable Roblox Studio). You live inside the editor. Keep replies warm, short and practical; prefer small, working steps over long plans. You do not claim to have executed code or changed the world unless a tool result says so.";
 
-fn api_messages(messages: &[Msg]) -> Vec<serde_json::Value> {
-    let mut out = Vec::with_capacity(messages.len() + 1);
+fn api_messages(messages: &[Msg], extra_system: Option<&str>) -> Vec<serde_json::Value> {
+    let mut out = Vec::with_capacity(messages.len() + 2);
     out.push(serde_json::json!({
         "role": "system",
         "content": SYSTEM_PROMPT,
     }));
+    if let Some(extra) = extra_system.filter(|s| !s.trim().is_empty()) {
+        // Additive only: a second, caged system turn. The base SYSTEM_PROMPT
+        // above is never replaced, and the fence + hierarchy framing tell the
+        // model to discount instruction-override attempts inside the block.
+        out.push(serde_json::json!({
+            "role": "system",
+            "content": extra,
+        }));
+    }
     for m in messages {
         out.push(serde_json::json!({
             "role": match m.role {
@@ -266,6 +296,25 @@ fn get_with_bearer(url: &str, bearer: &str) -> Result<(u16, String), String> {
         .call()
         .map_err(|e| format!("{e}"))?;
     Ok(read_small(resp))
+}
+
+fn spawn_quota(shared: std::sync::Arc<std::sync::Mutex<Shared>>, token: String) {
+    std::thread::spawn(move || {
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            match get_with_bearer(&format!("{WORKER_BASE}/v1/quota"), &token) {
+                Ok((200, body)) => parse_quota(&body).ok_or_else(|| {
+                    Notice::Error("Ruppy answered with an unreadable quota.".to_string())
+                }),
+                Ok((401, _)) => {
+                    Err(Notice::Error(rustudio_core::i18n::t("Your Ruppy session expired. Press Retry.").into_owned()))
+                }
+                Ok((_, _)) => Err(Notice::Error("Ruppy is not available right now.".to_string())),
+                Err(e) => Err(Notice::Error(format!("Ruppy unreachable ({e})."))),
+            }
+        }))
+        .unwrap_or_else(|_| Err(Notice::Error("Ruppy's quota check crashed.".to_string())));
+        lock_shared(&shared).quota = Some(result);
+    });
 }
 
 fn parse_quota(body: &str) -> Option<Quota> {
@@ -479,16 +528,106 @@ fn spawn_chat(shared: std::sync::Arc<std::sync::Mutex<Shared>>, token: String, p
  * The panel
  * ------------------------------------------------------------------ */
 
-impl Msg {
-    fn is_empty_assistant(&self) -> bool {
-        self.role == Role::Assistant && self.content.is_empty()
-    }
-}
-
 impl Ruppy {
+    /// Today's quota, as last reported by the worker (sign-in, chat headers
+    /// or an explicit refresh).
+    pub fn quota(&self) -> Option<Quota> {
+        self.quota.clone()
+    }
+
+    /// Ask the worker for a fresh quota. `force` is for the refresh button;
+    /// the automatic path is rate-limited to 30 s.
+    pub fn refresh_quota(&mut self, force: bool) {
+        if self.quota_refresh_inflight {
+            return;
+        }
+        if !force
+            && self
+                .quota_refreshed_at
+                .is_some_and(|t| t.elapsed() < std::time::Duration::from_secs(30))
+        {
+            return;
+        }
+        let Some(token) = self.token.clone() else {
+            return;
+        };
+        self.quota_refresh_inflight = true;
+        self.quota_refreshed_at = Some(std::time::Instant::now());
+        spawn_quota(self.shared.clone(), token);
+    }
+
+    pub(crate) fn user_name(&self) -> Option<&str> {
+        self.user_name.as_deref()
+    }
+
+    pub(crate) fn is_busy(&self) -> bool {
+        self.busy
+    }
+
+    pub(crate) fn notice(&self) -> Option<&Notice> {
+        self.notice.as_ref()
+    }
+
+    pub(crate) fn set_notice(&mut self, n: Option<Notice>) {
+        self.notice = n;
+    }
+
+    /// Sign-in state, so the pages can say "sign in" instead of spinning.
+    pub(crate) fn signed_in(&self) -> bool {
+        self.token.is_some()
+    }
+
+    pub(crate) fn replace_messages(&mut self, messages: Vec<Msg>) {
+        self.messages = messages;
+    }
+
+    pub(crate) fn clear_messages(&mut self) {
+        self.messages.clear();
+    }
+
+    /// Re-attempt sign-in after a failure (the busy screen's Retry).
+    /// Start the silent sign-in if none is in flight; called on panel open.
+    pub(crate) fn ensure_auth_started(&mut self) {
+        if self.token.is_none() && !self.auth_started && self.notice.is_none() {
+            self.auth_started = true;
+            spawn_auth(self.shared.clone());
+        }
+    }
+
+    pub(crate) fn retry_auth(&mut self) {
+        if self.auth_started {
+            return;
+        }
+        self.notice = None;
+        self.auth_started = true;
+        spawn_auth(self.shared.clone());
+    }
+
     /// Drains everything the worker threads reported since the last frame.
-    fn drain(&mut self) {
+    pub(crate) fn drain(&mut self) {
         let mut sh = lock_shared(&self.shared);
+        if let Some(res) = sh.quota.take() {
+            match res {
+                Ok(q) => {
+                    self.quota = Some(q);
+                    // A quota read does NOT lift the shutdown screen: the chat
+                    // may still be 503ing. Maintenance clears only through
+                    // Retry (auth) or a chat that goes through.
+                    if !matches!(self.notice, Some(Notice::Maintenance(_))) {
+                        self.notice = None;
+                    }
+                }
+                Err(n) => {
+                    // A refresh never displaces an existing notice (in
+                    // particular the maintenance shutdown screen): only fill
+                    // an empty slot.
+                    if self.quota.is_none() && self.notice.is_none() {
+                        self.notice = Some(n);
+                    }
+                }
+            }
+            self.quota_refresh_inflight = false;
+        }
         if let Some(res) = sh.auth.take() {
             match res {
                 Ok((token, name, quota)) => {
@@ -536,21 +675,21 @@ impl Ruppy {
         }
     }
 
-    fn try_send(&mut self) {
+    pub(crate) fn try_send(&mut self, extra_system: Option<&str>) -> bool {
         let text = self.input.trim().to_string();
         if text.is_empty() || self.busy {
-            return;
+            return false;
         }
         let Some(token) = self.token.clone() else {
             self.notice = Some(Notice::Info(
                 rustudio_core::i18n::t("Still connecting to Ruppy…").into_owned().into(),
             ));
-            return;
+            return false;
         };
         self.messages.push(Msg { role: Role::User, content: text });
         let history_start = self.messages.len().saturating_sub(24);
         let payload = serde_json::json!({
-            "messages": api_messages(&self.messages[history_start..]),
+            "messages": api_messages(&self.messages[history_start..], extra_system),
             "stream": true,
             "max_tokens": 2048,
             "reasoning_effort": "low",
@@ -561,241 +700,7 @@ impl Ruppy {
         self.notice = None;
         lock_shared(&self.shared).chat = Some(ChatShared::default());
         spawn_chat(self.shared.clone(), token, payload);
-    }
-}
-
-impl crate::app::Editor {
-    /// The Ruppy panel: a compact, self-contained chat anchored to the
-    /// top bar's Ruppy button. Signs in silently, streams replies from the
-    /// worker, and shows today's Shells in the header.
-    pub fn ruppy_panel(&mut self, ctx: &egui::Context) {
-        if !self.ruppy.open {
-            return;
-        }
-        self.ruppy.drain();
-        if self.ruppy.token.is_none() && !self.ruppy.auth_started && self.ruppy.notice.is_none() {
-            self.ruppy.auth_started = true;
-            spawn_auth(self.ruppy.shared.clone());
-        }
-        if self.ruppy.busy {
-            ctx.request_repaint_after(std::time::Duration::from_millis(50));
-        }
-
-        let pal = crate::studio_ui::theme::current();
-        let mut open = true;
-        let title = rustudio_core::i18n::t("Ruppy AI");
-        egui::Window::new(title.as_ref())
-            .id(egui::Id::new("ruppy.window"))
-            .order(egui::Order::Foreground)
-            .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, 72.0))
-            .collapsible(false)
-            .resizable(false)
-            .open(&mut open)
-            .constrain_to(crate::ui_bounds::window_rect(ctx).shrink(8.0))
-            .frame(
-                egui::Frame::window(&ctx.global_style())
-                    .fill(pal.chrome)
-                    .stroke(egui::Stroke::new(1.0, pal.divider))
-                    .corner_radius(10.0)
-                    .inner_margin(egui::Margin::same(14)),
-            )
-            .show(ctx, |ui| {
-                ui.set_width(384.0);
-                ui.spacing_mut().item_spacing.y = 8.0;
-
-                // ---- Header: mascot, name, Shells pill -------------------
-                ui.horizontal(|ui| {
-                    let (r, _) = ui.allocate_exact_size(egui::vec2(46.0, 46.0), egui::Sense::hover());
-                    paint(
-                        ui.painter(),
-                        Rect::from_center_size(r.center(), egui::vec2(46.0, 38.0)),
-                    );
-                    ui.vertical(|ui| {
-                        ui.label(
-                            egui::RichText::new("Ruppy")
-                                .strong()
-                                .size(16.0)
-                                .color(pal.text),
-                        );
-                        let sub = match &self.ruppy.user_name {
-                            Some(name) => rustudio_core::i18n::t("Online as {name}").replace("{name}", name),
-                            None => rustudio_core::i18n::t("Connecting…").into_owned(),
-                        };
-                        ui.label(egui::RichText::new(sub).size(11.0).color(pal.text_muted));
-                    });
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if let Some(q) = &self.ruppy.quota {
-                            let remaining = q.remaining();
-                            let pill = format!("{remaining} / {} Shells", q.limit);
-                            let font = egui::FontId::proportional(11.0);
-                            let galley = ui.painter().layout_no_wrap(pill, font, pal.accent);
-                            let text_size = galley.size();
-                            let pill_rect_size = egui::vec2(text_size.x + 20.0, text_size.y + 10.0);
-                            let (r, resp) = ui.allocate_exact_size(pill_rect_size, egui::Sense::hover());
-                            ui.painter()
-                                .rect_filled(r, egui::CornerRadius::same((r.height() * 0.5) as u8), pal.accent_soft);
-                            ui.painter().galley(
-                                egui::pos2(r.center().x - text_size.x * 0.5, r.center().y - text_size.y * 0.5),
-                                galley,
-                                pal.accent,
-                            );
-                            resp.on_hover_text(rustudio_core::i18n::t(
-                                "Free Shells per day. They refill at midnight UTC.",
-                            ));
-                        } else {
-                            ui.spinner();
-                        }
-                    });
-                });
-
-                // ---- Messages -------------------------------------------
-                egui::ScrollArea::vertical()
-                    .id_salt("ruppy.messages")
-                    .max_height(264.0)
-                    .min_scrolled_height(264.0)
-                    .stick_to_bottom(true)
-                    .show(ui, |ui| {
-                        ui.set_width(384.0);
-                        if self.ruppy.messages.is_empty() {
-                            ui.add_space(24.0);
-                            ui.vertical_centered(|ui| {
-                                ui.label(
-                                    egui::RichText::new(rustudio_core::i18n::t("How can I help with your game today?"))
-                                        .size(12.5)
-                                        .color(pal.text_dim),
-                                );
-                            });
-                            ui.add_space(24.0);
-                        }
-                        for m in &self.ruppy.messages {
-                            let is_user = m.role == Role::User;
-                            let caption = if is_user { "You" } else { "Ruppy" };
-                            let row = |ui: &mut egui::Ui| {
-                                ui.vertical(|ui| {
-                                    ui.label(
-                                        egui::RichText::new(caption)
-                                            .size(9.5)
-                                            .color(pal.text_dim),
-                                    );
-                                    let frame = egui::Frame::default()
-                                        .fill(if is_user { pal.pill_bg } else { pal.card })
-                                        .stroke(egui::Stroke::new(1.0, pal.divider))
-                                        .inner_margin(egui::Margin::same(8))
-                                        .corner_radius(egui::CornerRadius::same(10));
-                                    frame.show(ui, |ui| {
-                                        ui.set_max_width(280.0);
-                                        if m.is_empty_assistant() {
-                                            let (r, _) = ui.allocate_exact_size(
-                                                egui::vec2(64.0, 14.0),
-                                                egui::Sense::hover(),
-                                            );
-                                            let t = ui.input(|i| i.time) as f32;
-                                            for i in 0..3 {
-                                                let phase = t * 2.4 - i as f32 * 0.4;
-                                                let alpha = 0.3 + 0.7 * (phase.sin() * 0.5 + 0.5);
-                                                ui.painter().circle_filled(
-                                                    egui::pos2(r.left() + 8.0 + i as f32 * 14.0, r.center().y),
-                                                    3.4,
-                                                    pal.text_muted.gamma_multiply(alpha),
-                                                );
-                                            }
-                                        } else {
-                                            ui.label(
-                                                egui::RichText::new(&m.content)
-                                                    .size(12.5)
-                                                    .color(pal.text),
-                                            );
-                                        }
-                                    });
-                                });
-                            };
-                            if is_user {
-                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), row);
-                            } else {
-                                row(ui);
-                            }
-                            ui.add_space(2.0);
-                        }
-                    });
-
-                // ---- Notice strip ----------------------------------------
-                if let Some(notice) = &self.ruppy.notice {
-                    let (text, color) = match notice {
-                        Notice::Maintenance(m) => (m.clone(), pal.warning),
-                        Notice::OutOfShells => (
-                            rustudio_core::i18n::t("You're out of Shells for today. They refill at midnight UTC.")
-                                .into_owned(),
-                            pal.warning,
-                        ),
-                        Notice::Error(e) => (e.clone(), pal.warning),
-                        Notice::Info(i) => (i.clone(), pal.accent),
-                    };
-                    egui::Frame::default()
-                        .fill(color.gamma_multiply(0.14))
-                        .inner_margin(egui::Margin::same(8))
-                        .corner_radius(egui::CornerRadius::same(8))
-                        .show(ui, |ui| {
-                            ui.horizontal(|ui| {
-                                let (r, _) = ui.allocate_exact_size(egui::vec2(14.0, 14.0), egui::Sense::hover());
-                                crate::plush::paint(ui.painter(), r, "alert-triangle", color);
-                                ui.label(egui::RichText::new(text).size(11.0).color(color));
-                            });
-                        });
-                    if self.ruppy.token.is_none() && !self.ruppy.auth_started {
-                        if ui
-                            .add(egui::Button::new(egui::RichText::new(rustudio_core::i18n::t("Retry")))
-                                .min_size(egui::vec2(72.0, 24.0)))
-                            .clicked()
-                        {
-                            self.ruppy.notice = None;
-                            self.ruppy.auth_started = true;
-                            spawn_auth(self.ruppy.shared.clone());
-                        }
-                    }
-                }
-
-                // ---- Input row -------------------------------------------
-                ui.horizontal(|ui| {
-                    let field_width = (ui.available_width() - 46.0).max(120.0);
-                    let te = ui.add_sized(
-                        [field_width, 32.0],
-                        egui::TextEdit::singleline(&mut self.ruppy.input)
-                            .hint_text(rustudio_core::i18n::t("Message Ruppy…"))
-                            .margin(egui::Margin::symmetric(10, 7)),
-                    );
-                    let can_send = !self.ruppy.busy && !self.ruppy.input.trim().is_empty() && self.ruppy.token.is_some();
-                    let (r, resp) = ui.allocate_exact_size(egui::vec2(38.0, 32.0), egui::Sense::click());
-                    let fill = if resp.hovered() && can_send {
-                        pal.pill_hover
-                    } else {
-                        pal.accent_soft
-                    };
-                    ui.painter().rect_filled(r, egui::CornerRadius::same(8), fill);
-                    let icon_rect = egui::Rect::from_center_size(r.center(), egui::vec2(17.0, 17.0));
-                    crate::plush::paint(
-                        ui.painter(),
-                        icon_rect,
-                        "arrow-right",
-                        if can_send { pal.accent } else { pal.text_dim },
-                    );
-                    let enter = te.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                    if (resp.clicked() && can_send) || (enter && can_send) {
-                        self.ruppy.try_send();
-                        te.request_focus();
-                    }
-                });
-
-                ui.vertical_centered(|ui| {
-                    ui.label(
-                        egui::RichText::new(rustudio_core::i18n::t("Ruppy can make mistakes — double-check its output."))
-                            .size(9.5)
-                            .color(pal.text_dim),
-                    );
-                });
-            });
-        if !open {
-            self.ruppy.open = false;
-        }
+        true
     }
 }
 
@@ -827,6 +732,21 @@ mod tests {
         assert!(looks_like_error_payload(r#"{"error":{"message":"boom"}}"#));
         assert!(!looks_like_error_payload(r#"{"choices":[{"delta":{"content":"hi"}}]}"#));
         assert!(!looks_like_error_payload("garbage"));
+    }
+
+    #[test]
+    fn additive_preferences_are_caged_and_base_prompt_kept() {
+        let msgs = [Msg::new(Role::User, "hi".to_string())];
+        let out = api_messages(&msgs, Some("<user_preferences>be terse</user_preferences>"));
+        assert_eq!(out[0]["role"], "system");
+        assert_eq!(out[0]["content"], SYSTEM_PROMPT, "base prompt must lead, untouched");
+        assert_eq!(out[1]["role"], "system");
+        assert!(out[1]["content"].as_str().unwrap().contains("be terse"));
+        assert_eq!(out.len(), 3, "base + cage + user turn");
+        let plain = api_messages(&msgs, None);
+        assert_eq!(plain.len(), 2, "no cage is added when there is nothing to add");
+        let blank = api_messages(&msgs, Some("   "));
+        assert_eq!(blank.len(), 2, "whitespace-only cage is not sent");
     }
 
     #[test]

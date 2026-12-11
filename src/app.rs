@@ -295,6 +295,10 @@ pub struct Editor {
     pub mcp: crate::mcp::Mcp,
     /// The Ruppy AI panel and its session (src/ruppy).
     pub ruppy: crate::ruppy::Ruppy,
+    /// The redesigned Ruppy window (src/ruppy_window): tabs, spring resize.
+    pub ruppy_window: crate::ruppy_window::State,
+    /// My Shells — the full-screen usage page (src/usage_screen).
+    pub usage_screen: crate::usage_screen::UsageScreen,
     /// File Sync: a project folder attached to the open place (src/file_sync).
     pub file_sync: crate::file_sync::FileSync,
     /// The Terrain Editor's tools and settings.
@@ -640,6 +644,8 @@ impl RustudioApp {
             control: None,
             mcp: Default::default(),
             ruppy: crate::ruppy::Ruppy::default(),
+            ruppy_window: Default::default(),
+            usage_screen: Default::default(),
             file_sync: Default::default(),
             terrain_ed: Default::default(),
             toolbox: Default::default(),
@@ -5893,6 +5899,7 @@ impl RustudioApp {
             ed.cloud_windows(&ctx);
             ed.mcp_windows(&ctx);
             ed.ruppy_panel(&ctx);
+            ed.usage_screen_ui(&ctx);
             ed.file_sync_popover_ui(&ctx);
             ed.graphics_settings_ui(&ctx);
             ed.studio_settings_ui(&ctx);
@@ -6003,6 +6010,7 @@ impl RustudioApp {
                 });
             self.ed.mcp_windows(&ctx);
             self.ed.ruppy_panel(&ctx);
+            self.ed.usage_screen_ui(&ctx);
             self.ed.mcp_tick(&ctx);
             self.ed.game.touch.zones.viewport = egui::Rect::NOTHING;
             self.ed.game.touch.zones.frame = self.ed.game.frame_no;
@@ -6807,6 +6815,7 @@ impl RustudioApp {
         ed.import_3d_settings_modal(&ctx);
         ed.mcp_windows(&ctx);
         ed.ruppy_panel(&ctx);
+        ed.usage_screen_ui(&ctx);
         ed.file_sync_popover_ui(&ctx);
         let _ = ed;
         let end_modal_open = self.is_modal_open(&ctx);
@@ -7253,6 +7262,7 @@ impl RustudioApp {
         ed.cloud_windows(ctx);
         ed.mcp_windows(ctx);
         ed.ruppy_panel(ctx);
+        ed.usage_screen_ui(ctx);
         #[cfg(target_os = "android")]
         let vm_kb_open = self.keyboard.height(ctx) > 0.0;
         #[cfg(not(target_os = "android"))]
@@ -7393,6 +7403,7 @@ impl RustudioApp {
         ed.cloud_windows(ctx);
         ed.mcp_windows(ctx);
         ed.ruppy_panel(ctx);
+        ed.usage_screen_ui(ctx);
         let _ = ed;
 
         let end_modal_open = self.is_modal_open(ctx);
