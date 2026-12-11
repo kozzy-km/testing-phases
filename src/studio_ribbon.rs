@@ -652,7 +652,7 @@ impl Editor {
             Item::new(TopAction::ShareFile, rustudio_core::i18n::t("Share file…")),
             Item::new(TopAction::Collaborate, tc),
             // Ruppy is the special one: no status dot or count, the art carries it.
-            Item::new(TopAction::Ruppy, rustudio_core::i18n::t("Ruppy AI — coming soon")),
+            Item::new(TopAction::Ruppy, rustudio_core::i18n::t("Ruppy AI")),
             Item {
                 dot: Some(fs_col),
                 badge: fs_waiting,

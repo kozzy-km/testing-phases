@@ -367,6 +367,7 @@ impl Editor {
             Retry,
             BrowserSignIn,
             Settings,
+            Usage,
         }
         let pal = theme::current();
         let mut todo: Option<Do> = None;
@@ -785,6 +786,18 @@ impl Editor {
         if settings_clicked {
             todo = Some(Do::Settings);
         }
+        // Block 2b: My Shells — the fuel gauge for Ruppy, one row below
+        // Settings, same language as the rest of the sheet.
+        let mut shells_clicked = false;
+        ui.scope(|ui| {
+            ui.multiply_opacity(enter2);
+            ui.add_space(dy2 * 0.4);
+            let remaining = self.ruppy.quota().map(|q| q.remaining());
+            shells_clicked = shells_row(ui, remaining).clicked();
+        });
+        if shells_clicked {
+            todo = Some(Do::Usage);
+        }
         // The footer action row: sign out when in, re-check when out.
         if !a.adding {
             if signed {
@@ -856,6 +869,12 @@ impl Editor {
                 // The popover collapses out behind the settings window.
                 begin_popover_close();
                 self.ui.studio_settings.open_at("rustudio", false);
+            }
+            Some(Do::Usage) => {
+                // My Shells: the full-screen usage page. The popover collapses
+                // out behind it exactly like it does for Settings.
+                begin_popover_close();
+                self.usage_screen.open_screen();
             }
             None => {}
         }
@@ -1092,6 +1111,40 @@ fn divider(ui: &mut egui::Ui) {
 
 
 /// A full-width menu row: icon and label, hover highlight.
+/// The My Shells row: the coin, the label, and today's remaining count on
+/// the right. Mirrors pop_row's rhythm, with brand art instead of a glyph.
+fn shells_row(ui: &mut egui::Ui, remaining: Option<i64>) -> egui::Response {
+    let pal = theme::current();
+    let (r, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 36.0), egui::Sense::click());
+    let hov = crate::motion::hover(ui.ctx(), resp.id.with("shells_hov"), resp.hovered());
+    if hov > 0.001 {
+        ui.painter().rect_filled(
+            r.shrink2(egui::vec2(6.0, 1.0)),
+            egui::CornerRadius::same(8),
+            crate::motion::fade(pal.hover, hov),
+        );
+    }
+    let ir = egui::Rect::from_min_size(egui::pos2(r.min.x + 22.0, r.center().y - 9.0), egui::vec2(18.0, 18.0));
+    crate::usage_screen::paint_coin(ui.painter(), ui.ctx(), ir);
+    ui.painter().text(
+        egui::pos2(r.min.x + 52.0, r.center().y),
+        egui::Align2::LEFT_CENTER,
+        t("My Shells"),
+        crate::display::regular(13.0),
+        pal.text,
+    );
+    if let Some(remaining) = remaining {
+        let font = crate::display::semibold(10.5);
+        let label = format!("{} today", remaining);
+        let tw = ui.painter().layout_no_wrap(label.clone(), font.clone(), pal.accent).size().x;
+        let chip = egui::Rect::from_center_size(egui::pos2(r.max.x - 20.0 - tw * 0.5, r.center().y), egui::vec2(tw + 16.0, 20.0));
+        ui.painter().rect_filled(chip, egui::CornerRadius::same(10), pal.accent_soft);
+        ui.painter().text(chip.center(), egui::Align2::CENTER_CENTER, label, font, pal.accent);
+    }
+    resp.on_hover_text(t("How many Shells Ruppy has left today — and how to get more."));
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
 fn pop_row(ui: &mut egui::Ui, icon: &str, label: &str, enabled: bool) -> egui::Response {
     let pal = theme::current();
     let label_cow = t(label);
