@@ -266,7 +266,7 @@ impl crate::app::Editor {
 
             // ---- Top bar: back, title, refresh --------------------------
             let bar = egui::Rect::from_min_size(rect.min, Vec2::new(rect.width(), 56.0));
-            ui.allocate_ui_at_rect(bar, |ui| {
+            ui.scope_builder(egui::UiBuilder::new().max_rect(bar), |ui| {
                 ui.horizontal_centered(|ui| {
                     ui.add_space(14.0);
                     let back = ui.allocate_exact_size(Vec2::new(38.0, 38.0), egui::Sense::click());
@@ -306,7 +306,7 @@ impl crate::app::Editor {
                 pos2(rect.min.x, rect.min.y + 56.0),
                 rect.max,
             );
-            ui.allocate_ui_at_rect(content, |ui| {
+            ui.scope_builder(egui::UiBuilder::new().max_rect(content), |ui| {
                 egui::ScrollArea::vertical()
                     .id_salt("my_shells_scroll")
                     .auto_shrink([false, false])

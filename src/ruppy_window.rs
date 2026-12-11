@@ -888,7 +888,7 @@ fn paint_window(
     let header_top = rect.top() + 16.0;
     let header_h = 58.0;
     let header = Rect::from_min_size(pos2(rect.min.x, header_top), Vec2::new(rect.width(), header_h));
-    ui.allocate_ui_at_rect(header, |ui| {
+    ui.scope_builder(egui::UiBuilder::new().max_rect(header), |ui| {
         ui.horizontal_centered(|ui| {
             ui.add_space(16.0);
             let bub = Rect::from_min_size(pos2(ui.cursor().min.x, header.center().y - 24.0), Vec2::new(56.0, 48.0));
@@ -1105,7 +1105,7 @@ fn paint_grip(ui: &mut egui::Ui, st: &mut State, rect: Rect) {
 /// inline hiccup card: art, code, and a door back (Retry), nothing else.
 fn paint_busy(ui: &mut egui::Ui, ed: &mut crate::app::Editor, body: Rect, msg: &str, time: f32, anim: bool) {
     let p = ui.painter().clone();
-    ui.allocate_ui_at_rect(body, |ui| {
+    ui.scope_builder(egui::UiBuilder::new().max_rect(body), |ui| {
         ui.vertical_centered(|ui| {
             let avail_h = body.height();
             ui.add_space(((avail_h - 420.0) * 0.5).max(4.0));
@@ -1210,7 +1210,7 @@ fn elide(ui: &egui::Ui, text: &str, font: FontId, max: f32) -> String {
 }
 
 fn paint_chat_list(ui: &mut egui::Ui, ed: &mut crate::app::Editor, st: &mut State, rect: Rect, narrow: bool) {
-    ui.allocate_ui_at_rect(rect, |ui| {
+    ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
         ui.set_width(rect.width());
         ui.spacing_mut().item_spacing.y = 6.0;
 
@@ -1361,7 +1361,7 @@ fn paint_thread(ui: &mut egui::Ui, ed: &mut crate::app::Editor, st: &mut State, 
         pos2(rect.max.x, notice_top - 2.0),
     );
 
-    ui.allocate_ui_at_rect(rect, |ui| {
+    ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
         // ---- Narrow layouts: a back row instead of the list pane --------
         if narrow {
             let back_h = 30.0;
@@ -1380,7 +1380,7 @@ fn paint_thread(ui: &mut egui::Ui, ed: &mut crate::app::Editor, st: &mut State, 
         }
 
         // ---- The conversation -------------------------------------------
-        ui.allocate_ui_at_rect(messages_rect, |ui| {
+        ui.scope_builder(egui::UiBuilder::new().max_rect(messages_rect), |ui| {
             egui::ScrollArea::vertical()
                 .id_salt("ruppy.thread")
                 .stick_to_bottom(true)
@@ -1467,7 +1467,7 @@ fn paint_thread(ui: &mut egui::Ui, ed: &mut crate::app::Editor, st: &mut State, 
 
         // ---- Input: field, send ----------------------------------------
         let input_rect = Rect::from_min_size(pos2(rect.min.x, input_top), Vec2::new(rect.width(), input_h));
-        ui.allocate_ui_at_rect(input_rect, |ui| {
+        ui.scope_builder(egui::UiBuilder::new().max_rect(input_rect), |ui| {
             ui.horizontal_centered(|ui| {
                 ui.add_space(2.0);
                 let field_w = (ui.available_width() - 54.0).max(100.0);
@@ -1517,7 +1517,7 @@ fn paint_thread(ui: &mut egui::Ui, ed: &mut crate::app::Editor, st: &mut State, 
 
         // ---- Chips: what Ruppy can see + the additive whisper -----------
         let chips_rect = Rect::from_min_size(pos2(rect.min.x, chips_top), Vec2::new(rect.width(), chips_h));
-        ui.allocate_ui_at_rect(chips_rect, |ui| {
+        ui.scope_builder(egui::UiBuilder::new().max_rect(chips_rect), |ui| {
             ui.horizontal_centered(|ui| {
                 ui.add_space(4.0);
                 paint_perm_chip(ui, st, "eye", "See screen", st.settings.view_screen, |s| s.view_screen = !s.view_screen);
@@ -1538,7 +1538,7 @@ fn paint_thread(ui: &mut egui::Ui, ed: &mut crate::app::Editor, st: &mut State, 
 
         // ---- Footer whisper ----------------------------------------------
         let footer_rect = Rect::from_min_size(pos2(rect.min.x, footer_top), Vec2::new(rect.width(), footer_h));
-        ui.allocate_ui_at_rect(footer_rect, |ui| {
+        ui.scope_builder(egui::UiBuilder::new().max_rect(footer_rect), |ui| {
             ui.vertical_centered(|ui| {
                 ui.label(
                     RichText::new(rustudio_core::i18n::t("Ruppy can make mistakes — double-check his output."))
@@ -1660,7 +1660,7 @@ fn paint_inline_notice(ui: &mut egui::Ui, ed: &mut crate::app::Editor, st: &mut 
         crate::ruppy::Notice::Maintenance(_) => (None, String::new(), String::new(), None, false), // owned by the busy screen
     };
     let Some(action) = action else { return };
-    ui.allocate_ui_at_rect(rect, |ui| {
+    ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
         let row = ui.horizontal_centered(|ui| {
             if let Some(bytes) = art {
                 let tex = embedded(ui.ctx(), if is_shells { "coin" } else { "alert" }, bytes);
@@ -1772,7 +1772,7 @@ fn paint_shells_whisper(ui: &mut egui::Ui, text: &str) {
 // ---------------------------------------------------------------- settings
 fn paint_settings(ui: &mut egui::Ui, st: &mut State, body: Rect, anim: bool) {
     let _ = anim;
-    ui.allocate_ui_at_rect(body, |ui| {
+    ui.scope_builder(egui::UiBuilder::new().max_rect(body), |ui| {
         egui::ScrollArea::vertical()
             .id_salt("ruppy.settings")
             .auto_shrink([false, false])
@@ -1910,7 +1910,7 @@ fn paint_settings(ui: &mut egui::Ui, st: &mut State, body: Rect, anim: bool) {
 // ------------------------------------------------------------------- byok
 fn paint_byok(ui: &mut egui::Ui, st: &mut State, body: Rect, anim: bool) {
     let _ = anim;
-    ui.allocate_ui_at_rect(body, |ui| {
+    ui.scope_builder(egui::UiBuilder::new().max_rect(body), |ui| {
         egui::ScrollArea::vertical()
             .id_salt("ruppy.byok")
             .auto_shrink([false, false])
@@ -2164,7 +2164,7 @@ fn skill_icon(id: &str) -> &'static str {
 
 fn paint_skills(ui: &mut egui::Ui, st: &mut State, body: Rect, anim: bool) {
     let _ = anim;
-    ui.allocate_ui_at_rect(body, |ui| {
+    ui.scope_builder(egui::UiBuilder::new().max_rect(body), |ui| {
         egui::ScrollArea::vertical()
             .id_salt("ruppy.skills")
             .auto_shrink([false, false])
@@ -2263,7 +2263,7 @@ fn paint_info_overlay(ui: &mut egui::Ui, st: &mut State, body: Rect) {
     p.rect_filled(card, 20.0, INK_TOP);
     p.rect_stroke(card, 20.0, Stroke::new(1.2, LINE_HI), egui::StrokeKind::Inside);
     motion::radial_glow(&p, pos2(card.min.x + card_w * 0.5, card.min.y), card_w * 0.6, ACCENT, 0.10);
-    ui.allocate_ui_at_rect(card, |ui| {
+    ui.scope_builder(egui::UiBuilder::new().max_rect(card), |ui| {
         ui.add_space(14.0);
         ui.horizontal(|ui| {
             ui.add_space(16.0);
