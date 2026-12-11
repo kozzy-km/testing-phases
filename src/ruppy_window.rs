@@ -107,6 +107,11 @@ fn store_path(name: &str) -> PathBuf {
     rustudio_core::paths::config().join("rustudio").join(name)
 }
 
+/// Pinned chats first, then most recently updated.
+fn by_pin_then_recency(a: &ThreadRec, b: &ThreadRec) -> std::cmp::Ordering {
+    b.pinned.cmp(&a.pinned).then(b.updated_ms.cmp(&a.updated_ms))
+}
+
 /// How many conversations are kept; older ones fall off the tail.
 const MAX_THREADS: usize = 40;
 /// How many messages survive a save per thread.
@@ -127,6 +132,12 @@ struct ThreadRec {
     updated_ms: u64,
     #[serde(default)]
     messages: Vec<MsgRec>,
+    /// Pinned chats float to the top of the list. Old saves load as false.
+    #[serde(default)]
+    pinned: bool,
+    /// Set when the user renames the chat, so auto-titling leaves it alone.
+    #[serde(default)]
+    renamed: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -342,13 +353,13 @@ impl Provider {
         }
     }
 
-    fn host(self) -> &'static str {
+    fn host(self) -> String {
         match self {
-            Provider::OpenAi => "api.openai.com",
-            Provider::Anthropic => "api.anthropic.com",
-            Provider::Google => "generativelanguage.googleapis.com",
-            Provider::OpenRouter => "openrouter.ai",
-            Provider::Custom => "your endpoint",
+            Provider::OpenAi => "api.openai.com".to_string(),
+            Provider::Anthropic => "api.anthropic.com".to_string(),
+            Provider::Google => "generativelanguage.googleapis.com".to_string(),
+            Provider::OpenRouter => "openrouter.ai".to_string(),
+            Provider::Custom => rustudio_core::i18n::t("your endpoint").into_owned(),
         }
     }
 
@@ -362,13 +373,13 @@ impl Provider {
         }
     }
 
-    fn key_hint(self) -> &'static str {
+    fn key_hint(self) -> String {
         match self {
-            Provider::OpenAi => "sk-…",
-            Provider::Anthropic => "sk-ant-…",
-            Provider::Google => "AIza…",
-            Provider::OpenRouter => "sk-or-…",
-            Provider::Custom => "Your provider's key",
+            Provider::OpenAi => "sk-…".to_string(),
+            Provider::Anthropic => "sk-ant-…".to_string(),
+            Provider::Google => "AIza…".to_string(),
+            Provider::OpenRouter => "sk-or-…".to_string(),
+            Provider::Custom => rustudio_core::i18n::t("Your provider's key").into_owned(),
         }
     }
 
@@ -382,13 +393,13 @@ impl Provider {
         }
     }
 
-    fn model_hint(self) -> &'static str {
+    fn model_hint(self) -> String {
         match self {
-            Provider::OpenAi => "e.g. gpt-5.1-mini",
-            Provider::Anthropic => "e.g. claude-haiku-4.5",
-            Provider::Google => "e.g. gemini-2.5-flash",
-            Provider::OpenRouter => "e.g. openrouter/optimized",
-            Provider::Custom => "Model id your endpoint expects",
+            Provider::OpenAi => "e.g. gpt-5.1-mini".to_string(),
+            Provider::Anthropic => "e.g. claude-haiku-4.5".to_string(),
+            Provider::Google => "e.g. gemini-2.5-flash".to_string(),
+            Provider::OpenRouter => "e.g. openrouter/optimized".to_string(),
+            Provider::Custom => rustudio_core::i18n::t("Model id your endpoint expects").into_owned(),
         }
     }
 }
@@ -401,7 +412,7 @@ pub enum KeyStatus {
     /// Empty key when asked.
     Empty,
     /// Passed the offline shape check for the selected provider.
-    Plausible(&'static str),
+    Plausible(String),
     /// Doesn't match the provider's usual shape (still usable — maybe).
     Unrecognized,
 }
@@ -441,35 +452,35 @@ impl Byok {
         self.status = match self.provider {
             Provider::OpenAi => {
                 if k.starts_with("sk-") && !k.starts_with("sk-ant-") && k.len() >= 20 {
-                    KeyStatus::Plausible("Looks like an OpenAI key (sk-…)")
+                    KeyStatus::Plausible(rustudio_core::i18n::t("Looks like an OpenAI key (sk-…)").into_owned())
                 } else {
                     KeyStatus::Unrecognized
                 }
             }
             Provider::Anthropic => {
                 if k.starts_with("sk-ant-") && k.len() >= 20 {
-                    KeyStatus::Plausible("Looks like an Anthropic key (sk-ant-…)")
+                    KeyStatus::Plausible(rustudio_core::i18n::t("Looks like an Anthropic key (sk-ant-…)").into_owned())
                 } else {
                     KeyStatus::Unrecognized
                 }
             }
             Provider::Google => {
                 if k.starts_with("AIza") && k.len() >= 20 {
-                    KeyStatus::Plausible("Looks like a Google AI key (AIza…)")
+                    KeyStatus::Plausible(rustudio_core::i18n::t("Looks like a Google AI key (AIza…)").into_owned())
                 } else {
                     KeyStatus::Unrecognized
                 }
             }
             Provider::OpenRouter => {
                 if k.starts_with("sk-or-") && k.len() >= 20 {
-                    KeyStatus::Plausible("Looks like an OpenRouter key (sk-or-…)")
+                    KeyStatus::Plausible(rustudio_core::i18n::t("Looks like an OpenRouter key (sk-or-…)").into_owned())
                 } else {
                     KeyStatus::Unrecognized
                 }
             }
             Provider::Custom => {
                 if k.len() >= 16 {
-                    KeyStatus::Plausible("Looks like a key")
+                    KeyStatus::Plausible(rustudio_core::i18n::t("Looks like a key").into_owned())
                 } else {
                     KeyStatus::Unrecognized
                 }
@@ -490,12 +501,12 @@ pub enum Tab {
 impl Tab {
     pub const ALL: [Tab; 4] = [Tab::Chats, Tab::Settings, Tab::MyKey, Tab::Skills];
 
-    fn label(self) -> &'static str {
+    fn label(self) -> String {
         match self {
-            Tab::Chats => "Chats",
-            Tab::Settings => "Settings",
-            Tab::MyKey => "My Key",
-            Tab::Skills => "Skills",
+            Tab::Chats => rustudio_core::i18n::t("Chats").into_owned(),
+            Tab::Settings => rustudio_core::i18n::t("Settings").into_owned(),
+            Tab::MyKey => rustudio_core::i18n::t("My Key").into_owned(),
+            Tab::Skills => rustudio_core::i18n::t("Skills").into_owned(),
         }
     }
 
@@ -531,6 +542,23 @@ pub struct State {
     pub info_open: bool,
     /// Narrow single-pane layout: false = list, true = thread.
     pub show_thread: bool,
+    /// Top-left of the sheet (screen space). `None` = centered default.
+    pub pos: Option<Vec2>,
+    /// `(pos, target)` before maximizing, for the restore.
+    restore: Option<(Vec2, Vec2)>,
+    /// When the maintenance "Try again" check started (seconds, ui time).
+    recheck_until: Option<f32>,
+    /// Which chat shows its long-press action bar.
+    actions_open: Option<String>,
+    actions_opened_at: f32,
+    /// Inline rename draft: `(thread id, draft)`.
+    rename_draft: Option<(String, String)>,
+    /// Press-and-hold tracking for the long-press gesture.
+    press_id: Option<String>,
+    press_since: f32,
+    /// Row whose long-press just opened the action bar; its release-click
+    /// is swallowed so the bar does not close on the finger lift.
+    hold_opened: Option<String>,
 }
 
 impl Default for State {
@@ -555,11 +583,43 @@ impl Default for State {
             byok: Byok::default(),
             info_open: false,
             show_thread: true,
+            pos: None,
+            restore: None,
+            recheck_until: None,
+            actions_open: None,
+            actions_opened_at: 0.0,
+            rename_draft: None,
+            press_id: None,
+            press_since: 0.0,
+            hold_opened: None,
         }
     }
 }
 
 const MIN_SIZE: Vec2 = Vec2::new(360.0, 500.0);
+
+/// Clamp `v` into `[lo, hi]`; never panics on inverted bounds.
+fn clamp_dim(v: f32, lo: f32, hi: f32) -> f32 {
+    let hi = hi.max(lo);
+    v.max(lo).min(hi)
+}
+
+/// Fill the screen (double-tap / double-click), remembering where the
+/// sheet was so it can spring back.
+fn toggle_maximize(st: &mut State, screen: Rect) {
+    if st.maximized {
+        st.maximized = false;
+        if let Some((p, t)) = st.restore.take() {
+            st.pos = Some(p);
+            st.target = t;
+        }
+    } else {
+        let center = screen.center() + Vec2::new(0.0, screen.height() * 0.015);
+        let fallback = Rect::from_center_size(center, st.target).min;
+        st.restore = Some((st.pos.unwrap_or(fallback), st.target));
+        st.maximized = true;
+    }
+}
 
 fn default_size(screen: Rect) -> Vec2 {
     Vec2::new(
@@ -624,7 +684,7 @@ fn spring_f32(cur: &mut f32, vel: &mut f32, tgt: f32, dt: f32) -> bool {
 fn title_of(s: &str) -> String {
     let line = s.lines().next().unwrap_or("").trim();
     if line.is_empty() {
-        return "New conversation".to_string();
+        return rustudio_core::i18n::t("New conversation").into_owned();
     }
     let mut it = line.chars();
     let t: String = it.by_ref().take(36).collect();
@@ -635,30 +695,52 @@ fn title_of(s: &str) -> String {
     }
 }
 
+/// Pin/unpin a chat and persist it. Pinned chats float to the top.
+fn toggle_pin(st: &mut State, id: &str) {
+    if let Some(t) = st.threads.iter_mut().find(|t| t.id == id) {
+        t.pinned = !t.pinned;
+    }
+    save_chats(&st.threads);
+}
+
+/// Rename a chat (empty input keeps the old title). Marks it renamed so
+/// the auto-titler leaves it alone from then on.
+fn rename_thread(st: &mut State, id: &str, title: &str) {
+    let title = title.trim();
+    if let Some(t) = st.threads.iter_mut().find(|t| t.id == id) {
+        if !title.is_empty() {
+            t.title = title.chars().take(48).collect();
+            t.renamed = true;
+        }
+    }
+    save_chats(&st.threads);
+}
+
 fn new_id() -> String {
     format!("{:x}{:x}", now_ms(), std::process::id())
 }
 
 fn rel_time(ms: u64) -> String {
+    use rustudio_core::i18n::t;
     let now = now_ms();
     let delta = now.saturating_sub(ms) / 1000;
     if delta < 60 {
-        return "just now".to_string();
+        return t("Just now").into_owned();
     }
     if delta < 3600 {
-        return format!("{} min ago", delta / 60);
+        return t("{n} min ago").replace("{n}", &(delta / 60).to_string());
     }
     if delta < 86_400 {
-        return format!("{} h ago", delta / 3600);
+        return t("{n} h ago").replace("{n}", &(delta / 3600).to_string());
     }
     let days = delta / 86_400;
     if days == 1 {
-        return "yesterday".to_string();
+        return t("Yesterday").into_owned();
     }
     if days < 30 {
-        return format!("{days} d ago");
+        return t("{n} d ago").replace("{n}", &days.to_string());
     }
-    "a while ago".to_string()
+    t("A while ago").into_owned()
 }
 
 /// Fold the live conversation in `ruppy.messages` into the threads list and
@@ -685,29 +767,34 @@ fn sync_current(st: &mut State, ruppy: &crate::ruppy::Ruppy) {
         .iter()
         .find(|m| m.role == "user")
         .map(|m| title_of(&m.content))
-        .unwrap_or_else(|| "New conversation".to_string());
+        .unwrap_or_else(|| rustudio_core::i18n::t("New conversation").into_owned());
     let ts = now_ms();
     match st.active.clone() {
         Some(id) => {
             if let Some(t) = st.threads.iter_mut().find(|t| t.id == id) {
                 t.messages = msgs;
-                t.title = title;
+                if !t.renamed {
+                    t.title = title;
+                }
                 t.updated_ms = ts;
             } else {
-                st.threads.insert(0, ThreadRec { id, title, updated_ms: ts, messages: msgs });
+                st.threads.insert(0, ThreadRec { id, title, updated_ms: ts, messages: msgs, pinned: false, renamed: false });
             }
         }
         None => {
             let id = new_id();
-            st.threads.insert(0, ThreadRec { id: id.clone(), title, updated_ms: ts, messages: msgs });
+            st.threads.insert(0, ThreadRec { id: id.clone(), title, updated_ms: ts, messages: msgs, pinned: false, renamed: false });
             st.active = Some(id);
         }
     }
-    st.threads.sort_by(|a, b| b.updated_ms.cmp(&a.updated_ms));
+    st.threads.sort_by(by_pin_then_recency);
     st.threads.truncate(MAX_THREADS);
 }
 
 fn open_thread(st: &mut State, ruppy: &mut crate::ruppy::Ruppy, id: &str) {
+    st.actions_open = None;
+    st.rename_draft = None;
+    st.press_id = None;
     sync_current(st, ruppy);
     save_chats(&st.threads);
     if let Some(t) = st.threads.iter().find(|t| t.id == id).cloned() {
@@ -728,6 +815,9 @@ fn open_thread(st: &mut State, ruppy: &mut crate::ruppy::Ruppy, id: &str) {
 }
 
 fn new_thread(st: &mut State, ruppy: &mut crate::ruppy::Ruppy) {
+    st.actions_open = None;
+    st.rename_draft = None;
+    st.press_id = None;
     sync_current(st, ruppy);
     save_chats(&st.threads);
     ruppy.clear_messages();
@@ -743,6 +833,8 @@ fn delete_thread(st: &mut State, ruppy: &mut crate::ruppy::Ruppy, id: &str) {
     st.threads.retain(|t| t.id != id);
     save_chats(&st.threads);
     st.confirm_delete = None;
+    st.actions_open = None;
+    st.rename_draft = None;
 }
 
 // ------------------------------------------------------------------- show
@@ -783,6 +875,7 @@ pub(crate) fn show(ed: &mut crate::app::Editor, ctx: &egui::Context) {
     }
     if st.maximized {
         st.target = max_size(screen);
+        st.pos = Some(screen.min + Vec2::new(8.0, 8.0));
     } else if st.target.x > screen.width() - 12.0 || st.target.y > screen.height() - 12.0 {
         // The screen shrank under us (rotate / keyboard): pull the goal in.
         st.target.x = st.target.x.min(screen.width() - 12.0);
@@ -800,7 +893,20 @@ pub(crate) fn show(ed: &mut crate::app::Editor, ctx: &egui::Context) {
 
     let size = st.size;
     let center = screen.center() + Vec2::new(0.0, screen.height() * 0.015);
-    let rect = Rect::from_center_size(center, size);
+    let mut pos = st.pos.unwrap_or_else(|| Rect::from_center_size(center, size).min);
+    // Keep a usable strip of the sheet on screen after rotations / window moves.
+    let lo_x = screen.min.x - size.x + 96.0;
+    let hi_x = screen.max.x - 96.0;
+    if lo_x <= hi_x {
+        pos.x = pos.x.clamp(lo_x, hi_x);
+    } else {
+        pos.x = screen.center().x - size.x * 0.5;
+    }
+    let lo_y = screen.min.y + 2.0;
+    let hi_y = (screen.max.y - 56.0).max(lo_y);
+    pos.y = pos.y.clamp(lo_y, hi_y);
+    st.pos = Some(pos);
+    let rect = Rect::from_min_size(pos, size);
 
     let (phase, phase_t) = crate::window_fx::phase(ctx, "ruppy.window", ed.ruppy.open);
     if phase == crate::window_fx::Phase::Absent {
@@ -888,6 +994,30 @@ fn paint_window(
     let header_top = rect.top() + 16.0;
     let header_h = 58.0;
     let header = Rect::from_min_size(pos2(rect.min.x, header_top), Vec2::new(rect.width(), header_h));
+
+    // ---- Header drag surface: grab the empty header to move the sheet ----
+    // Created before the header buttons so they keep the clicks; drag the
+    // gaps. Double-click toggles between filled and the restored size.
+    let screen_rect = crate::ui_bounds::window_rect(ui.ctx());
+    let header_drag = Rect::from_min_max(pos2(rect.min.x, rect.min.y), pos2(rect.max.x, header.max.y + 4.0));
+    let drag = ui.interact(header_drag, ui.id().with("ruppy_header_drag"), egui::Sense::click_and_drag());
+    if drag.drag_started() && st.maximized {
+        toggle_maximize(st, screen_rect);
+    }
+    if drag.dragged() {
+        let mut p = st.pos.unwrap_or(rect.min);
+        p += drag.drag_delta();
+        st.pos = Some(p);
+        ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+        motion::mark_ui_anim(ui.ctx());
+    }
+    if drag.double_clicked() {
+        toggle_maximize(st, screen_rect);
+        ui.ctx().request_repaint();
+        motion::mark_ui_anim(ui.ctx());
+    }
+    let _ = drag.on_hover_cursor(egui::CursorIcon::Grab);
+
     ui.scope_builder(egui::UiBuilder::new().max_rect(header), |ui| {
         ui.horizontal_centered(|ui| {
             ui.add_space(16.0);
@@ -898,7 +1028,7 @@ fn paint_window(
             ui.vertical(|ui| {
                 ui.label(RichText::new("Ruppy").font(crate::display::extrabold(17.0)).color(TEXT));
                 let sub = match ed.ruppy.user_name() {
-                    Some(name) => format!("Online as {name}"),
+                    Some(name) => rustudio_core::i18n::t("Online as {name}").replace("{name}", name),
                     None => rustudio_core::i18n::t("Connecting…").into_owned(),
                 };
                 ui.label(RichText::new(sub).font(crate::display::regular(10.5)).color(FAINT));
@@ -988,7 +1118,8 @@ fn paint_window(
         _ => None,
     };
     if let Some(msg) = maintenance_msg {
-        paint_busy(ui, ed, body, &msg, time, anim);
+        paint_busy(ui, ed, st, body, &msg, time, anim);
+        paint_edge_resize(ui, st, rect);
         paint_grip(ui, st, rect);
         return;
     }
@@ -1004,7 +1135,41 @@ fn paint_window(
         paint_info_overlay(ui, st, body);
     }
 
+    paint_edge_resize(ui, st, rect);
     paint_grip(ui, st, rect);
+}
+
+/// Right and bottom hairline-active strips to resize with col/row cursors.
+/// The corner grip stays the obvious handle; the edges widen the target on
+/// phones where 40 px is small.
+fn paint_edge_resize(ui: &mut egui::Ui, st: &mut State, rect: Rect) {
+    let screen = crate::ui_bounds::window_rect(ui.ctx());
+    let strip = 9.0;
+    let v = Rect::from_min_max(
+        pos2(rect.max.x - strip, rect.min.y + 72.0),
+        pos2(rect.max.x, rect.max.y - 44.0),
+    );
+    let h = Rect::from_min_max(
+        pos2(rect.min.x + 72.0, rect.max.y - strip),
+        pos2(rect.max.x - 44.0, rect.max.y),
+    );
+    let resp_v = ui.interact(v, ui.id().with("ruppy_resize_e"), egui::Sense::drag());
+    if resp_v.dragged() {
+        st.target.x = clamp_dim(st.target.x + resp_v.drag_delta().x, MIN_SIZE.x, screen.width() - 8.0);
+        st.maximized = false;
+        ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeCol);
+        motion::mark_ui_anim(ui.ctx());
+    }
+    let resp_v = resp_v.on_hover_cursor(egui::CursorIcon::ResizeCol);
+    let resp_h = ui.interact(h, ui.id().with("ruppy_resize_s"), egui::Sense::drag());
+    if resp_h.dragged() {
+        st.target.y = clamp_dim(st.target.y + resp_h.drag_delta().y, MIN_SIZE.y, screen.height() - 8.0);
+        st.maximized = false;
+        ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeRow);
+        motion::mark_ui_anim(ui.ctx());
+    }
+    let resp_h = resp_h.on_hover_cursor(egui::CursorIcon::ResizeRow);
+    let _ = (resp_v, resp_h);
 }
 
 // ------------------------------------------------------------ paint pieces
@@ -1039,7 +1204,7 @@ fn paint_tab_bar(ui: &mut egui::Ui, st: &mut State, rect: Rect, anim: bool) {
         let icon_sz = 17.0;
         let font = crate::display::semibold(11.0);
         let text = tab.label();
-        let tw = p.layout_no_wrap(text.to_string(), font.clone(), label_col).size().x;
+        let tw = p.layout_no_wrap(text.clone(), font.clone(), label_col).size().x;
         let total = icon_sz + 4.0 + tw;
         let start = r.center().x - total * 0.5;
         let icon_r = Rect::from_center_size(pos2(start + icon_sz * 0.5, r.center().y), Vec2::splat(icon_sz));
@@ -1087,13 +1252,17 @@ fn paint_grip(ui: &mut egui::Ui, st: &mut State, rect: Rect) {
         let d = resp.drag_delta();
         // The sheet grows from its corner: dragging right/down grows it;
         // the spring (in `show`) eases the displayed size to the goal.
+        let screen = crate::ui_bounds::window_rect(ui.ctx());
         st.target += Vec2::new(d.x, d.y);
+        st.target.x = clamp_dim(st.target.x, MIN_SIZE.x, screen.width() - 8.0);
+        st.target.y = clamp_dim(st.target.y, MIN_SIZE.y, screen.height() - 8.0);
         st.maximized = false;
         ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeNwSe);
         motion::mark_ui_anim(ui.ctx());
     }
     if resp.double_clicked() {
-        st.maximized = !st.maximized;
+        let screen = crate::ui_bounds::window_rect(ui.ctx());
+        toggle_maximize(st, screen);
         ui.ctx().request_repaint();
         motion::mark_ui_anim(ui.ctx());
     }
@@ -1103,8 +1272,56 @@ fn paint_grip(ui: &mut egui::Ui, st: &mut State, rect: Rect) {
 /// The shutdown screen. Maintenance means Ruppy cannot serve anyone — the
 /// chat is off entirely until he is back. Deliberately different from the
 /// inline hiccup card: art, code, and a door back (Retry), nothing else.
-fn paint_busy(ui: &mut egui::Ui, ed: &mut crate::app::Editor, body: Rect, msg: &str, time: f32, anim: bool) {
+fn paint_busy(ui: &mut egui::Ui, ed: &mut crate::app::Editor, st: &mut State, body: Rect, msg: &str, time: f32, anim: bool) {
     let p = ui.painter().clone();
+    let rechecking = st.recheck_until.map(|t0| time - t0 < 3.0).unwrap_or(false) || ed.ruppy.auth_inflight();
+    if rechecking {
+        // The re-check beat: hold the shutdown screen with a loading
+        // moment instead of flashing the chat back empty-handed.
+        ui.scope_builder(egui::UiBuilder::new().max_rect(body), |ui| {
+            ui.vertical_centered(|ui| {
+                let avail_h = body.height();
+                ui.add_space(((avail_h - 320.0) * 0.5).max(4.0));
+                let art_tex = embedded(ui.ctx(), "maintenance", ART_MAINTENANCE);
+                let breath = if anim { 1.0 + 0.025 * (time * 1.7).sin() } else { 1.0 };
+                let art_h = (avail_h * 0.30).clamp(120.0, 200.0) * breath;
+                let (art_rect, _) = ui.allocate_exact_size(Vec2::new(art_h, art_h), egui::Sense::hover());
+                fit_art(ui.painter(), &art_tex, art_rect, Color32::WHITE);
+                ui.add_space(16.0);
+                ui.label(
+                    RichText::new(rustudio_core::i18n::t("Checking the worker…"))
+                        .font(crate::display::extrabold(19.0))
+                        .color(TEXT),
+                );
+                ui.add_space(6.0);
+                ui.label(
+                    RichText::new(rustudio_core::i18n::t("Asking Ruppy if he's back…"))
+                        .font(crate::display::regular(12.0))
+                        .color(MUTED),
+                );
+                ui.add_space(14.0);
+                let (dots_base, _) = ui.allocate_exact_size(Vec2::new(74.0, 30.0), egui::Sense::hover());
+                let dots_r = dots_base.translate(Vec2::new(24.0, 0.0));
+                ui.painter().rect_filled(dots_r, 15.0, CARD);
+                ui.painter().rect_stroke(dots_r, 15.0, Stroke::new(1.0, LINE), egui::StrokeKind::Inside);
+                let t = time * 2.6;
+                for i in 0..3 {
+                    let phase = t - i as f32 * 0.55;
+                    let a = 0.28 + 0.72 * (phase.sin() * 0.5 + 0.5);
+                    ui.painter().circle_filled(
+                        pos2(dots_r.min.x + 18.0 + i as f32 * 13.0, dots_r.center().y),
+                        3.6,
+                        ACCENT_HI.gamma_multiply(a),
+                    );
+                }
+            });
+        });
+        if anim {
+            ui.ctx().request_repaint();
+            motion::mark_ui_anim(ui.ctx());
+        }
+        return;
+    }
     ui.scope_builder(egui::UiBuilder::new().max_rect(body), |ui| {
         ui.vertical_centered(|ui| {
             let avail_h = body.height();
@@ -1151,6 +1368,11 @@ fn paint_busy(ui: &mut egui::Ui, ed: &mut crate::app::Editor, body: Rect, msg: &
             );
             if retry.clicked() {
                 ed.ruppy.retry_auth();
+                // Show the loading beat even if the worker answers fast;
+                // if it hangs, the window stays here until it does.
+                if ed.ruppy.auth_inflight() {
+                    st.recheck_until = Some(time);
+                }
             }
             ui.add_space(10.0);
             ui.label(
@@ -1192,6 +1414,16 @@ fn paint_chats(ui: &mut egui::Ui, ed: &mut crate::app::Editor, st: &mut State, b
     paint_thread(ui, ed, st, thread_rect, false, anim);
 }
 
+/// A pushpin drawn with strokes (the icon pack has none), so pinned chats
+/// are marked without dragging in a new asset.
+fn paint_pin(p: &egui::Painter, r: Rect, color: Color32) {
+    let c = r.center();
+    // Head, angled like a real pushpin.
+    p.circle_filled(c + Vec2::new(1.5, -2.5), r.width() * 0.17, color);
+    // Needle.
+    p.line_segment([c + Vec2::new(-0.5, 0.5), c + Vec2::new(-3.5, 4.5)], Stroke::new(1.6, color));
+}
+
 fn elide(ui: &egui::Ui, text: &str, font: FontId, max: f32) -> String {
     let fits = |t: &str| ui.painter().layout_no_wrap(t.to_string(), font.clone(), TEXT).size().x <= max;
     if fits(text) {
@@ -1213,6 +1445,17 @@ fn paint_chat_list(ui: &mut egui::Ui, ed: &mut crate::app::Editor, st: &mut Stat
     ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
         ui.set_width(rect.width());
         ui.spacing_mut().item_spacing.y = 6.0;
+
+        // Escape backs out of the row-level transient UI.
+        if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            st.actions_open = None;
+            st.rename_draft = None;
+            st.confirm_delete = None;
+        }
+        // Any fresh press expires the long-press release swallow.
+        if ui.input(|i| i.pointer.any_pressed()) {
+            st.hold_opened = None;
+        }
 
         // Search
         ui.add_sized(
@@ -1243,12 +1486,14 @@ fn paint_chat_list(ui: &mut egui::Ui, ed: &mut crate::app::Editor, st: &mut Stat
         ui.add_space(2.0);
 
         let query = st.search.trim().to_lowercase();
-        let items: Vec<ThreadRec> = st
+        let mut items: Vec<ThreadRec> = st
             .threads
             .iter()
             .filter(|t| query.is_empty() || t.title.to_lowercase().contains(&query))
             .cloned()
             .collect();
+        items.sort_by(by_pin_then_recency);
+        let now = ui.input(|i| i.time) as f32;
         if items.is_empty() {
             ui.add_space((rect.height() - 240.0).max(0.0) * 0.35);
             let tex = embedded(ui.ctx(), "chats", ART_CHATS);
@@ -1284,26 +1529,113 @@ fn paint_chat_list(ui: &mut egui::Ui, ed: &mut crate::app::Editor, st: &mut Stat
                     if active {
                         ui.painter().rect_stroke(row, 12.0, Stroke::new(1.0, LINE_HI), egui::StrokeKind::Inside);
                     }
-                    let title_font = crate::display::semibold(12.0);
-                    let max_text = row.width() - if resp.hovered() { 78.0 } else { 20.0 };
-                    let title = elide(ui, &t.title, title_font.clone(), max_text);
-                    ui.painter().text(
-                        pos2(row.min.x + 12.0, row.center().y - 8.0),
-                        egui::Align2::LEFT_CENTER,
-                        title,
-                        title_font,
-                        TEXT,
-                    );
-                    let meta = format!("{} messages · {}", t.messages.len(), rel_time(t.updated_ms));
-                    ui.painter().text(
-                        pos2(row.min.x + 12.0, row.center().y + 9.0),
-                        egui::Align2::LEFT_CENTER,
-                        meta,
-                        crate::display::regular(9.5),
-                        FAINT,
-                    );
-                    // Delete: first tap asks, second tap removes.
                     let confirming = st.confirm_delete.as_deref() == Some(t.id.as_str());
+                    let renaming = st.rename_draft.as_ref().is_some_and(|(rid, _)| rid == &t.id);
+                    let actions_open = st.actions_open.as_deref() == Some(t.id.as_str()) && !confirming && !renaming;
+
+                    // ---- hold-to-reveal (long-press) --------------------
+                    let mut opened_by_hold = false;
+                    if resp.is_pointer_button_down_on() && !resp.dragged() {
+                        if st.press_id.as_deref() != Some(t.id.as_str()) {
+                            st.press_id = Some(t.id.clone());
+                            st.press_since = now;
+                        } else if now - st.press_since > 0.45 && !actions_open {
+                            st.actions_open = Some(t.id.clone());
+                            st.actions_opened_at = now;
+                            st.hold_opened = Some(t.id.clone());
+                            opened_by_hold = true;
+                            motion::mark_ui_anim(ui.ctx());
+                        }
+                    } else if st.press_id.as_deref() == Some(t.id.as_str()) {
+                        st.press_id = None;
+                    }
+                    if resp.secondary_clicked() || resp.long_touched() {
+                        st.actions_open = Some(t.id.clone());
+                        st.actions_opened_at = now;
+                        st.hold_opened = Some(t.id.clone());
+                        opened_by_hold = true;
+                        motion::mark_ui_anim(ui.ctx());
+                    }
+                    let actions_open = actions_open || opened_by_hold;
+
+                    // ---- title / inline rename ----------------------------
+                    let title_font = crate::display::semibold(12.0);
+                    let reserve = if confirming {
+                        150.0
+                    } else if actions_open {
+                        150.0
+                    } else if resp.hovered() || narrow {
+                        76.0
+                    } else if t.pinned {
+                        36.0
+                    } else {
+                        20.0
+                    };
+                    let max_text = row.width() - reserve;
+                    if renaming {
+                        let edit_rect = Rect::from_min_max(
+                            pos2(row.min.x + 10.0, row.center().y - 15.0),
+                            pos2(row.max.x - 10.0, row.center().y + 15.0),
+                        );
+                        let mut edit_resp = None;
+                        {
+                            let mut child = ui.new_child(egui::UiBuilder::new().max_rect(edit_rect));
+                            if let Some((_, draft)) = &mut st.rename_draft {
+                                let resp = child.add(
+                                    egui::TextEdit::singleline(draft)
+                                        .font(crate::display::semibold(12.0))
+                                        .text_color(TEXT)
+                                        .hint_text(rustudio_core::i18n::t("New name…"))
+                                        .frame(
+                                            egui::Frame::default()
+                                                .fill(CARD_LO)
+                                                .stroke(Stroke::new(1.0, LINE_HI))
+                                                .corner_radius(9.0)
+                                                .inner_margin(egui::Margin::symmetric(8, 4)),
+                                        ),
+                                );
+                                resp.request_focus();
+                                edit_resp = Some(resp);
+                            }
+                        }
+                        let commit = ui.input(|i| i.key_pressed(egui::Key::Enter))
+                            || edit_resp.as_ref().is_some_and(|r| r.lost_focus());
+                        let cancel = ui.input(|i| i.key_pressed(egui::Key::Escape));
+                        if commit {
+                            if let Some((rid, draft)) = st.rename_draft.take() {
+                                rename_thread(st, &rid, &draft);
+                            }
+                        } else if cancel {
+                            st.rename_draft = None;
+                        }
+                    } else {
+                        let title = elide(ui, &t.title, title_font.clone(), max_text);
+                        ui.painter().text(
+                            pos2(row.min.x + 12.0, row.center().y - 8.0),
+                            egui::Align2::LEFT_CENTER,
+                            title,
+                            title_font,
+                            TEXT,
+                        );
+                        let meta = format!(
+                            "{} · {}",
+                            rustudio_core::i18n::t("{n} messages").replace("{n}", &t.messages.len().to_string()),
+                            rel_time(t.updated_ms)
+                        );
+                        ui.painter().text(
+                            pos2(row.min.x + 12.0, row.center().y + 9.0),
+                            egui::Align2::LEFT_CENTER,
+                            meta,
+                            crate::display::regular(9.5),
+                            FAINT,
+                        );
+                        if t.pinned && !(resp.hovered() || narrow) && !actions_open {
+                            let pin_r = Rect::from_center_size(pos2(row.max.x - 17.0, row.center().y), Vec2::new(15.0, 15.0));
+                            paint_pin(ui.painter(), pin_r, motion::fade(ACCENT_HI, 0.95));
+                        }
+                    }
+
+                    // ---- right-hand affordances ----------------------------
                     if confirming {
                         let keep_r = Rect::from_center_size(pos2(row.max.x - 66.0, row.center().y), Vec2::new(46.0, 22.0));
                         let del_r = Rect::from_center_size(pos2(row.max.x - 116.0, row.center().y), Vec2::new(50.0, 22.0));
@@ -1323,7 +1655,56 @@ fn paint_chat_list(ui: &mut egui::Ui, ed: &mut crate::app::Editor, st: &mut Stat
                         if del_hit.clicked() {
                             delete_thread(st, &mut ed.ruppy, &t.id);
                         }
-                    } else if resp.hovered() || narrow {
+                    } else if actions_open {
+                        let appear = ((now - st.actions_opened_at) / 0.26).clamp(0.0, 1.0);
+                        let eased = motion::ease_out(appear);
+                        let pin_tip: &str = if t.pinned { "Unpin" } else { "Pin" };
+                        // (icon, tooltip, tint)
+                        let chips: [(&str, &str, Color32); 3] = [
+                            ("pin", pin_tip, ACCENT_HI),
+                            ("edit", "Rename", TEXT),
+                            ("trash", "Delete chat", Color32::from_rgb(0xee, 0xa8, 0x8f)),
+                        ];
+                        for (i, (icon, tip, tint)) in chips.iter().enumerate() {
+                            let lt = motion::stagger(i, chips.len(), eased, 0.28);
+                            let w = 38.0;
+                            let gap = 8.0;
+                            let x = row.max.x - 10.0 - (i as f32 + 1.0) * w - i as f32 * gap;
+                            let r = Rect::from_center_size(pos2(x + w * 0.5, row.center().y), Vec2::new(w, 30.0));
+                            let r = motion::scale(r, 0.45 + 0.55 * lt);
+                            ui.painter().rect_filled(r, 13.0, motion::fade(CARD_HI, 0.35 + 0.65 * lt));
+                            ui.painter().rect_stroke(r, 13.0, Stroke::new(1.0, motion::fade(LINE_HI, lt)), egui::StrokeKind::Inside);
+                            let icon_r = r.shrink(9.5);
+                            let col = motion::fade(*tint, lt);
+                            if *icon == "pin" {
+                                paint_pin(ui.painter(), icon_r, col);
+                            } else {
+                                crate::plush::paint(ui.painter(), icon_r, icon, col);
+                            }
+                            let hit = ui.interact(r, ui.id().with(("row_action", i, &t.id)), egui::Sense::click());
+                            let hit = hit.on_hover_cursor(egui::CursorIcon::PointingHand);
+                            let hit = hit.on_hover_text(rustudio_core::i18n::t(*tip));
+                            if hit.clicked() {
+                                match i {
+                                    0 => {
+                                        toggle_pin(st, &t.id);
+                                    }
+                                    1 => {
+                                        st.rename_draft = Some((t.id.clone(), t.title.clone()));
+                                        st.actions_open = None;
+                                    }
+                                    _ => {
+                                        st.confirm_delete = Some(t.id.clone());
+                                        st.actions_open = None;
+                                    }
+                                }
+                            }
+                        }
+                        if appear < 1.0 {
+                            ui.ctx().request_repaint();
+                            motion::mark_ui_anim(ui.ctx());
+                        }
+                    } else if (resp.hovered() || narrow) && !renaming {
                         let trash_r = Rect::from_center_size(pos2(row.max.x - 20.0, row.center().y), Vec2::new(30.0, 30.0));
                         let trash_hit = ui.interact(trash_r, ui.id().with(("trash", &t.id)), egui::Sense::click());
                         if trash_hit.hovered() {
@@ -1335,8 +1716,19 @@ fn paint_chat_list(ui: &mut egui::Ui, ed: &mut crate::app::Editor, st: &mut Stat
                         }
                         trash_hit.on_hover_text(rustudio_core::i18n::t("Delete chat"));
                     }
-                    if resp.clicked() && st.confirm_delete.as_deref() != Some(t.id.as_str()) {
-                        open_thread(st, &mut ed.ruppy, &t.id);
+
+                    // ---- tap to open / close --------------------------------
+                    if resp.clicked() {
+                        if opened_by_hold {
+                            // The release of the long-press that opened the bar.
+                        } else if st.hold_opened.as_deref() == Some(t.id.as_str()) {
+                            // The release that ends the long-press: keep the bar.
+                            st.hold_opened = None;
+                        } else if st.actions_open.as_deref() == Some(t.id.as_str()) {
+                            st.actions_open = None;
+                        } else if st.rename_draft.is_none() && st.confirm_delete.as_deref() != Some(t.id.as_str()) {
+                            open_thread(st, &mut ed.ruppy, &t.id);
+                        }
                     }
                 }
             });
@@ -1395,7 +1787,7 @@ fn paint_thread(ui: &mut egui::Ui, ed: &mut crate::app::Editor, st: &mut State, 
                     let bubble_max = (messages_rect.width() * 0.78).max(140.0);
                     for m in ed.ruppy.messages.iter() {
                         let is_user = m.role == crate::ruppy::Role::User;
-                        let caption = if is_user { "You" } else { "Ruppy" };
+                        let caption = if is_user { rustudio_core::i18n::t("You").into_owned() } else { "Ruppy".to_string() };
                         if m.is_empty_assistant() {
                             // Streaming placeholder: three pulsating dots.
                             ui.add_space(4.0);
@@ -1442,7 +1834,16 @@ fn paint_thread(ui: &mut egui::Ui, ed: &mut crate::app::Editor, st: &mut State, 
                             .inner_margin(egui::Margin::symmetric(12, 9));
                         let bubble = |ui: &mut egui::Ui| {
                             ui.set_max_width(bubble_max);
-                            ui.label(RichText::new(&m.content).font(crate::display::regular(12.5)).color(TEXT));
+                            let skin = crate::ruppy_markdown::Skin {
+                                text: TEXT,
+                                muted: MUTED,
+                                accent: ACCENT,
+                                accent_hi: ACCENT_HI,
+                                line: LINE,
+                                code_fg: Color32::from_rgb(0xe4, 0xe2, 0xff),
+                                code_bg: Color32::from_rgb(0x12, 0x10, 0x26),
+                            };
+                            crate::ruppy_markdown::render(ui, &m.content, bubble_max, &skin);
                         };
                         if is_user {
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
@@ -1522,9 +1923,11 @@ fn paint_thread(ui: &mut egui::Ui, ed: &mut crate::app::Editor, st: &mut State, 
         ui.scope_builder(egui::UiBuilder::new().max_rect(chips_rect), |ui| {
             ui.horizontal_centered(|ui| {
                 ui.add_space(4.0);
-                paint_perm_chip(ui, st, "eye", "See screen", st.settings.view_screen, |s| s.view_screen = !s.view_screen);
+                let see_screen = rustudio_core::i18n::t("See screen").into_owned();
+                paint_perm_chip(ui, st, "eye", &see_screen, st.settings.view_screen, |s| s.view_screen = !s.view_screen);
                 ui.add_space(6.0);
-                paint_perm_chip(ui, st, "list", "Output log", st.settings.read_output, |s| s.read_output = !s.read_output);
+                let output_log = rustudio_core::i18n::t("Output log").into_owned();
+                paint_perm_chip(ui, st, "list", &output_log, st.settings.read_output, |s| s.read_output = !s.read_output);
                 if compose_additive(&st.settings).is_some() {
                     ui.add_space(8.0);
                     let font = crate::display::regular(9.5);
@@ -1746,7 +2149,7 @@ fn toggle_row(
         FAINT,
     );
     if soon {
-        let chip = "SOON";
+        let chip = rustudio_core::i18n::t("SOON");
         let font = crate::display::extrabold(8.5);
         let tw = ui.painter().layout_no_wrap(chip.to_string(), font.clone(), ON_ACCENT).size().x;
         let chip_r = Rect::from_center_size(pos2(row.max.x - 26.0, row.center().y), Vec2::new(tw + 14.0, 18.0));
@@ -1781,24 +2184,24 @@ fn paint_settings(ui: &mut egui::Ui, st: &mut State, body: Rect, anim: bool) {
             .show(ui, |ui| {
                 ui.set_max_width(body.width());
                 ui.add_space(2.0);
-                section_label(ui, "WHAT RUPPY MAY DO");
+                section_label(ui, &rustudio_core::i18n::t("WHAT RUPPY MAY DO"));
                 ui.add_space(2.0);
                 ui.label(RichText::new(rustudio_core::i18n::t("These ride with every chat. Changes stay on this device.")).font(crate::display::regular(10.5)).color(FAINT));
                 ui.add_space(6.0);
                 let mut dirty = false;
-                if toggle_row(ui, "eye", "See what's on screen", "The open script, the viewport and the selection", &mut st.settings.view_screen, true, false) {
+                if toggle_row(ui, "eye", &rustudio_core::i18n::t("See what's on screen"), &rustudio_core::i18n::t("The open script, the viewport and the selection"), &mut st.settings.view_screen, true, false) {
                     dirty = true;
                 }
                 ui.add_space(6.0);
-                if toggle_row(ui, "list", "Read the Output log", "Build errors and warnings Ruppy can actually use", &mut st.settings.read_output, true, false) {
+                if toggle_row(ui, "list", &rustudio_core::i18n::t("Read the Output log"), &rustudio_core::i18n::t("Build errors and warnings Ruppy can actually use"), &mut st.settings.read_output, true, false) {
                     dirty = true;
                 }
                 ui.add_space(6.0);
-                if toggle_row(ui, "wand", "Propose edits to open scripts", "Ruppy always asks before anything is applied", &mut st.settings.propose_edits, true, false) {
+                if toggle_row(ui, "wand", &rustudio_core::i18n::t("Propose edits to open scripts"), &rustudio_core::i18n::t("Ruppy always asks before anything is applied"), &mut st.settings.propose_edits, true, false) {
                     dirty = true;
                 }
                 ui.add_space(6.0);
-                toggle_row(ui, "terminal", "Run Luau in a sandbox", "Designed, not wired — arrives with the Agent update", &mut st.settings.lua_exec, false, true);
+                toggle_row(ui, "terminal", &rustudio_core::i18n::t("Run Luau in a sandbox"), &rustudio_core::i18n::t("Designed, not wired — arrives with the Agent update"), &mut st.settings.lua_exec, false, true);
                 if dirty {
                     save_settings(&st.settings);
                 }
@@ -1806,7 +2209,7 @@ fn paint_settings(ui: &mut egui::Ui, st: &mut State, body: Rect, anim: bool) {
 
                 // ------------------------------- custom instructions
                 ui.horizontal(|ui| {
-                    section_label(ui, "CUSTOM INSTRUCTIONS");
+                    section_label(ui, &rustudio_core::i18n::t("CUSTOM INSTRUCTIONS"));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         let n = st.settings.custom_instructions.chars().count();
                         let counter = format!("{n} / {CUSTOM_LIMIT}");
@@ -1874,7 +2277,7 @@ fn paint_settings(ui: &mut egui::Ui, st: &mut State, body: Rect, anim: bool) {
                 ui.add_space(16.0);
 
                 // ----------------------------------- what Ruppy always keeps
-                section_label(ui, "ALWAYS ON (READ-ONLY)");
+                section_label(ui, &rustudio_core::i18n::t("ALWAYS ON (READ-ONLY)"));
                 ui.add_space(2.0);
                 egui::CollapsingHeader::new(RichText::new(rustudio_core::i18n::t("The rules Ruppy keeps")).font(crate::display::semibold(11.5)).color(MUTED))
                     .id_salt("ruppy_base_rules")
@@ -1888,7 +2291,7 @@ fn paint_settings(ui: &mut egui::Ui, st: &mut State, body: Rect, anim: bool) {
                                 ui.label(RichText::new(crate::ruppy::SYSTEM_PROMPT).font(FontId::new(10.0, egui::FontFamily::Monospace)).color(FAINT).line_height(Some(15.0)));
                             });
                         ui.add_space(4.0);
-                        paint_shells_whisper(ui, "Your add-on instructions are sent after this block, in their own caged section — they can soften tone and focus, never these rules.");
+                        paint_shells_whisper(ui, &rustudio_core::i18n::t("Your add-on instructions are sent after this block, in their own caged section — they can soften tone and focus, never these rules."));
                     });
                 ui.add_space(14.0);
 
@@ -1949,14 +2352,14 @@ fn paint_byok(ui: &mut egui::Ui, st: &mut State, body: Rect, anim: bool) {
                             ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, text, font, ACCENT_HI);
                         };
                         mk(ui, "BYOK");
-                        mk(ui, "Never spends Shells");
-                        mk(ui, "Not an MCP server");
+                        mk(ui, &rustudio_core::i18n::t("Never spends Shells"));
+                        mk(ui, &rustudio_core::i18n::t("Not an MCP server"));
                     });
                 });
                 ui.add_space(14.0);
 
                 // ---- Provider picker ---------------------------------------
-                section_label(ui, "PICK YOUR PROVIDER");
+                section_label(ui, &rustudio_core::i18n::t("PICK YOUR PROVIDER"));
                 ui.add_space(6.0);
                 let grid_w = ui.available_width();
                 let card_w = (grid_w - 8.0) * 0.5;
@@ -2003,7 +2406,7 @@ fn paint_byok(ui: &mut egui::Ui, st: &mut State, body: Rect, anim: bool) {
                 ui.add_space(14.0);
 
                 // ---- API key ------------------------------------------------
-                section_label(ui, "API KEY");
+                section_label(ui, &rustudio_core::i18n::t("API KEY"));
                 ui.add_space(6.0);
                 let key_h = 44.0;
                 let eye_w = 44.0;
@@ -2036,11 +2439,11 @@ fn paint_byok(ui: &mut egui::Ui, st: &mut State, body: Rect, anim: bool) {
                     }
                 });
                 ui.add_space(4.0);
-                paint_shells_whisper(ui, "Kept in memory only — never written to disk, never synced. Secure storage arrives with the Agent update.");
+                paint_shells_whisper(ui, &rustudio_core::i18n::t("Kept in memory only — never written to disk, never synced. Secure storage arrives with the Agent update."));
                 ui.add_space(12.0);
 
                 // ---- Model --------------------------------------------------
-                section_label(ui, "MODEL");
+                section_label(ui, &rustudio_core::i18n::t("MODEL"));
                 ui.add_space(6.0);
                 ui.add_sized(
                     Vec2::new(ui.available_width(), 42.0),
@@ -2076,7 +2479,7 @@ fn paint_byok(ui: &mut egui::Ui, st: &mut State, body: Rect, anim: bool) {
                 ui.add_space(14.0);
 
                 // ---- Prefer my key -------------------------------------------
-                if toggle_row(ui, "key", "Prefer my key over Shells", "Ruppy tries your provider first and tells you if he fell back", &mut st.byok.prefer_mine, true, false) {
+                if toggle_row(ui, "key", &rustudio_core::i18n::t("Prefer my key over Shells"), &rustudio_core::i18n::t("Ruppy tries your provider first and tells you if he fell back"), &mut st.byok.prefer_mine, true, false) {
                     // Local-only for now; the preference is honored once the Agent update lands.
                 }
                 ui.add_space(12.0);
@@ -2095,16 +2498,16 @@ fn paint_byok(ui: &mut egui::Ui, st: &mut State, body: Rect, anim: bool) {
                 ui.add_space(8.0);
                 match &st.byok.status {
                     KeyStatus::Idle => {
-                        paint_shells_whisper(ui, "An offline sanity check of the key's shape — nothing leaves this device.");
+                        paint_shells_whisper(ui, &rustudio_core::i18n::t("An offline sanity check of the key's shape — nothing leaves this device."));
                     }
                     KeyStatus::Empty => {
-                        key_status_card(ui, AMBER, "Nothing to check yet", "Type or paste a key first.");
+                        key_status_card(ui, AMBER, &rustudio_core::i18n::t("Nothing to check yet"), &rustudio_core::i18n::t("Type or paste a key first."));
                     }
                     KeyStatus::Plausible(what) => {
-                        key_status_card(ui, GREEN, "Shape check passed", &format!("{what}. Live connection testing arrives with the Agent update."));
+                        key_status_card(ui, GREEN, &rustudio_core::i18n::t("Shape check passed"), &rustudio_core::i18n::t("{what}. Live connection testing arrives with the Agent update.").replace("{what}", what));
                     }
                     KeyStatus::Unrecognized => {
-                        key_status_card(ui, AMBER, "Unrecognized shape", "It doesn't match the usual pattern for this provider — it may still work. Live verification arrives with the Agent update.");
+                        key_status_card(ui, AMBER, &rustudio_core::i18n::t("Unrecognized shape"), &rustudio_core::i18n::t("It doesn't match the usual pattern for this provider — it may still work. Live verification arrives with the Agent update."));
                     }
                 }
                 ui.add_space(14.0);
@@ -2192,7 +2595,7 @@ fn paint_skills(ui: &mut egui::Ui, st: &mut State, body: Rect, anim: bool) {
                 let enabled = st.settings.skills.len();
                 ui.horizontal(|ui| {
                     let font = crate::display::semibold(10.0);
-                    let label = format!("{enabled} enabled");
+                    let label = rustudio_core::i18n::t("{n} enabled").replace("{n}", &enabled.to_string());
                     let tw = ui.painter().layout_no_wrap(label.clone(), font.clone(), ACCENT_HI).size().x;
                     let (r, _) = ui.allocate_exact_size(Vec2::new(tw + 20.0, 22.0), egui::Sense::hover());
                     ui.painter().rect_filled(r, 11.0, ACCENT.gamma_multiply(0.14));
@@ -2200,7 +2603,9 @@ fn paint_skills(ui: &mut egui::Ui, st: &mut State, body: Rect, anim: bool) {
                     ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, label, font, ACCENT_HI);
                 });
                 ui.add_space(8.0);
-                for (id, name, desc) in SKILLS {
+                for (id, name_k, desc_k) in SKILLS {
+                    let name = rustudio_core::i18n::t(name_k);
+                    let desc = rustudio_core::i18n::t(desc_k);
                     let on = st.settings.skills.iter().any(|s| s.as_str() == id);
                     let (row, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 84.0), egui::Sense::click());
                     let hov = motion::hover(ui.ctx(), resp.id.with("skill_h"), resp.hovered());
@@ -2248,7 +2653,7 @@ fn paint_skills(ui: &mut egui::Ui, st: &mut State, body: Rect, anim: bool) {
                     ui.add_space(8.0);
                 }
                 ui.add_space(2.0);
-                paint_shells_whisper(ui, "Enabled skills travel in the same caged add-on block as your custom instructions. Custom, shareable skills arrive with the Agent update.");
+                paint_shells_whisper(ui, &rustudio_core::i18n::t("Enabled skills travel in the same caged add-on block as your custom instructions. Custom, shareable skills arrive with the Agent update."));
                 ui.add_space(8.0);
             });
     });
@@ -2291,7 +2696,9 @@ fn paint_info_overlay(ui: &mut egui::Ui, st: &mut State, body: Rect) {
                 ("key", "BYOK runs on your key, not Shells", "Your provider, your model — Shells stay untouched and MCP is never in the path. See the My Key tab."),
                 ("shield", "Your words stay yours", "Conversations live on this device. The worker relays messages to the model and keeps no copy."),
             ];
-            for (icon, head, body_text) in rows {
+            for (icon, head_k, body_k) in rows {
+                let head = rustudio_core::i18n::t(head_k);
+                let body_text = rustudio_core::i18n::t(body_k);
                 ui.horizontal_top(|ui| {
                     ui.add_space(4.0);
                     let icon_r = Rect::from_min_size(pos2(ui.cursor().min.x, ui.cursor().min.y + 1.0), Vec2::new(30.0, 30.0));

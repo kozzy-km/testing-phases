@@ -242,7 +242,7 @@ fn http_notice(status: u16, body: &str) -> Notice {
                 });
             Notice::Maintenance(msg)
         }
-        _ => Notice::Error(format!("Ruppy is not available right now (HTTP {status}).")),
+        _ => Notice::Error(rustudio_core::i18n::t("Ruppy is not available right now (HTTP {status}).").replace("{status}", &status.to_string())),
     }
 }
 
@@ -303,16 +303,16 @@ fn spawn_quota(shared: std::sync::Arc<std::sync::Mutex<Shared>>, token: String) 
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             match get_with_bearer(&format!("{WORKER_BASE}/v1/quota"), &token) {
                 Ok((200, body)) => parse_quota(&body).ok_or_else(|| {
-                    Notice::Error("Ruppy answered with an unreadable quota.".to_string())
+                    Notice::Error(rustudio_core::i18n::t("Ruppy answered with an unreadable quota.").into_owned())
                 }),
                 Ok((401, _)) => {
                     Err(Notice::Error(rustudio_core::i18n::t("Your Ruppy session expired. Press Retry.").into_owned()))
                 }
-                Ok((_, _)) => Err(Notice::Error("Ruppy is not available right now.".to_string())),
-                Err(e) => Err(Notice::Error(format!("Ruppy unreachable ({e})."))),
+                Ok((_, _)) => Err(Notice::Error(rustudio_core::i18n::t("Ruppy is not available right now.").into_owned())),
+                Err(e) => Err(Notice::Error(rustudio_core::i18n::t("Ruppy unreachable ({e}).").replace("{e}", &e))),
             }
         }))
-        .unwrap_or_else(|_| Err(Notice::Error("Ruppy's quota check crashed.".to_string())));
+        .unwrap_or_else(|_| Err(Notice::Error(rustudio_core::i18n::t("Ruppy's quota check crashed.").into_owned())));
         lock_shared(&shared).quota = Some(result);
     });
 }
@@ -355,7 +355,7 @@ fn auth_blocking() -> Result<(String, String, Quota), Notice> {
     let client = rustudio_core::assets::session_client()
         .ok_or_else(|| Notice::Info(rustudio_core::i18n::t("Sign in with your Roblox account to use Ruppy.").into_owned().into()))?;
     let cookie = {
-        let guard = client.lock().map_err(|_| Notice::Error("Session lock poisoned.".to_string()))?;
+        let guard = client.lock().map_err(|_| Notice::Error(rustudio_core::i18n::t("Session lock poisoned.").into_owned()))?;
         match guard.as_ref() {
             Some(c) => c.session.cookie(),
             None => {
@@ -371,7 +371,7 @@ fn auth_blocking() -> Result<(String, String, Quota), Notice> {
     // The worker validates it against Roblox, discards it and returns our token.
     let body = serde_json::json!({ "cookie": cookie_val });
     let (status, text) = post_json(&format!("{WORKER_BASE}/v1/auth/roblox"), &body, None)
-        .map_err(|e| Notice::Error(format!("Ruppy unreachable ({e})")))?;
+        .map_err(|e| Notice::Error(rustudio_core::i18n::t("Ruppy unreachable ({e})").replace("{e}", &e)))?;
     if status != 200 {
         return Err(match status {
             401 | 403 => Notice::Error(
@@ -381,18 +381,18 @@ fn auth_blocking() -> Result<(String, String, Quota), Notice> {
                 let msg = serde_json::from_str::<serde_json::Value>(&text)
                     .ok()
                     .and_then(|v| v.get("message").and_then(|m| m.as_str()).map(str::to_owned))
-                    .unwrap_or_else(|| "RForge is under maintenance. Try again later.".to_string());
+                    .unwrap_or_else(|| rustudio_core::i18n::t("RForge is under maintenance. Try again later.").into_owned());
                 Notice::Maintenance(msg)
             }
-            _ => Notice::Error(format!("Ruppy refused the sign-in (HTTP {status}).")),
+            _ => Notice::Error(rustudio_core::i18n::t("Ruppy refused the sign-in (HTTP {status}).").replace("{status}", &status.to_string())),
         });
     }
     let v: serde_json::Value = serde_json::from_str(&text)
-        .map_err(|_| Notice::Error("Ruppy answered with an unreadable payload.".to_string()))?;
+        .map_err(|_| Notice::Error(rustudio_core::i18n::t("Ruppy answered with an unreadable payload.").into_owned()))?;
     let token = v
         .get("token")
         .and_then(|t| t.as_str())
-        .ok_or_else(|| Notice::Error("Ruppy answered without a token.".to_string()))?
+        .ok_or_else(|| Notice::Error(rustudio_core::i18n::t("Ruppy answered without a token.").into_owned()))?
         .to_string();
     let user = v.get("user").cloned().unwrap_or(serde_json::json!({}));
     let name = user
@@ -402,19 +402,19 @@ fn auth_blocking() -> Result<(String, String, Quota), Notice> {
         .unwrap_or("player")
         .to_string();
     let (qs, qbody) = get_with_bearer(&format!("{WORKER_BASE}/v1/quota"), &token)
-        .map_err(|e| Notice::Error(format!("Ruppy unreachable ({e})")))?;
+        .map_err(|e| Notice::Error(rustudio_core::i18n::t("Ruppy unreachable ({e})").replace("{e}", &e)))?;
     if qs != 200 {
         return Err(http_notice(qs, &qbody));
     }
     let quota = parse_quota(&qbody)
-        .ok_or_else(|| Notice::Error("Ruppy answered with an unreadable quota.".to_string()))?;
+        .ok_or_else(|| Notice::Error(rustudio_core::i18n::t("Ruppy answered with an unreadable quota.").into_owned()))?;
     Ok((token, name, quota))
 }
 
 fn spawn_auth(shared: std::sync::Arc<std::sync::Mutex<Shared>>) {
     std::thread::spawn(move || {
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(auth_blocking))
-            .unwrap_or(Err(Notice::Error("Ruppy sign-in crashed.".to_string())));
+            .unwrap_or(Err(Notice::Error(rustudio_core::i18n::t("Ruppy sign-in crashed.").into_owned())));
         lock_shared(&shared).auth = Some(result);
     });
 }
@@ -434,7 +434,7 @@ fn handle_sse_line(shared: &std::sync::Arc<std::sync::Mutex<Shared>>, raw: &[u8]
         return;
     }
     if looks_like_error_payload(data) && chat.error.is_none() {
-        chat.error = Some(Notice::Error("Ruppy had a problem.".to_string()));
+        chat.error = Some(Notice::Error(rustudio_core::i18n::t("Ruppy had a problem.").into_owned()));
     }
 }
 
@@ -497,7 +497,7 @@ fn spawn_chat(shared: std::sync::Arc<std::sync::Mutex<Shared>>, token: String, p
                             let mut sh = lock_shared(&shared);
                             if let Some(chat) = sh.chat.as_mut() {
                                 if chat.error.is_none() {
-                                    chat.error = Some(Notice::Error(format!("Connection dropped ({e}).")));
+                                    chat.error = Some(Notice::Error(rustudio_core::i18n::t("Connection dropped ({e}).").replace("{e}", &e)));
                                 }
                                 chat.done = true;
                             }
@@ -516,7 +516,7 @@ fn spawn_chat(shared: std::sync::Arc<std::sync::Mutex<Shared>>, token: String, p
             Err(e) => {
                 let mut sh = lock_shared(&shared);
                 if let Some(chat) = sh.chat.as_mut() {
-                    chat.error = Some(Notice::Error(format!("Ruppy unreachable ({e})")));
+                    chat.error = Some(Notice::Error(rustudio_core::i18n::t("Ruppy unreachable ({e})").replace("{e}", &e)));
                     chat.done = true;
                 }
             }
@@ -598,9 +598,17 @@ impl Ruppy {
         if self.auth_started {
             return;
         }
-        self.notice = None;
+        // Do NOT drop the current notice here: the caller (maintenance
+        // screen) stays up with a loading beat, and `drain` replaces this
+        // notice with whatever the re-check finds — a clean session clears
+        // it, a 503 puts the maintenance screen right back.
         self.auth_started = true;
         spawn_auth(self.shared.clone());
+    }
+
+    /// Is a sign-in / re-auth attempt currently in flight?
+    pub(crate) fn auth_inflight(&self) -> bool {
+        self.auth_started
     }
 
     /// Drains everything the worker threads reported since the last frame.

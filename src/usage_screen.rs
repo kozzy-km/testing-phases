@@ -30,9 +30,6 @@ const ON_ACCENT: Color32 = Color32::from_rgb(0x1b, 0x1a, 0x36);
 /// The coin, painted exactly like brand art — never tinted.
 const COIN: &[u8] = include_bytes!("../assets/ruppy/shells_coin.png");
 
-/// Free Shells refill every UTC midnight; the hero copy must not drift from
-/// the worker's own accounting.
-const REFILL_NOTE: &str = "They refill at midnight UTC";
 
 pub struct UsageScreen {
     pub open: bool,
@@ -232,7 +229,7 @@ impl crate::app::Editor {
         ctx.move_to_top(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("my_shells")));
 
         let screen = crate::ui_bounds::window_rect(ctx);
-        let mut win = egui::Window::new("My Shells")
+        let mut win = egui::Window::new(rustudio_core::i18n::t("My Shells"))
             .id(egui::Id::new("my_shells"))
             .order(egui::Order::Foreground)
             .constrain_to(screen)
@@ -281,8 +278,8 @@ impl crate::app::Editor {
                     }
                     ui.add_space(10.0);
                     ui.vertical(|ui| {
-                        ui.label(RichText::new("My Shells").font(crate::display::extrabold(16.5)).color(TEXT));
-                        ui.label(RichText::new("Ruppy's fuel, counted per UTC day").font(crate::display::regular(10.5)).color(FAINT));
+                        ui.label(RichText::new(rustudio_core::i18n::t("My Shells")).font(crate::display::extrabold(16.5)).color(TEXT));
+                        ui.label(RichText::new(rustudio_core::i18n::t("Ruppy's fuel, counted per UTC day")).font(crate::display::regular(10.5)).color(FAINT));
                     });
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.add_space(14.0);
@@ -339,25 +336,25 @@ impl crate::app::Editor {
                                             .font(crate::display::extrabold(44.0))
                                             .color(TEXT),
                                     );
+                                    let pct_used = 100.0 * frac * sweep.min(1.0);
+                                    let shells_left = rustudio_core::i18n::t("{n} Shells left · {pct}% used today")
+                                        .replace("{n}", &q.remaining().to_string())
+                                        .replace("{pct}", &format!("{pct_used:.0}"));
                                     ui.label(
-                                        RichText::new(format!(
-                                            "of {} Shells left · {:.0}% used today",
-                                            q.limit(),
-                                            100.0 * frac * sweep.min(1.0)
-                                        ))
-                                        .font(crate::display::regular(12.5))
-                                        .color(MUTED),
+                                        RichText::new(shells_left)
+                                            .font(crate::display::regular(12.5))
+                                            .color(MUTED),
                                     );
                                     ui.add_space(14.0);
                                     ui.horizontal(|ui| {
-                                        stat_chip(ui, "USED TODAY", &q.used().to_string(), ACCENT_HI);
+                                        stat_chip(ui, &rustudio_core::i18n::t("USED TODAY"), &q.used().to_string(), ACCENT_HI);
                                         ui.add_space(8.0);
-                                        stat_chip(ui, "REMAINING", &q.remaining().to_string(), TEXT);
+                                        stat_chip(ui, &rustudio_core::i18n::t("REMAINING"), &q.remaining().to_string(), TEXT);
                                         ui.add_space(8.0);
-                                        stat_chip(ui, "REFILL", "UTC 00:00", MUTED);
+                                        stat_chip(ui, &rustudio_core::i18n::t("REFILL"), "UTC 00:00", MUTED);
                                     });
                                     ui.add_space(6.0);
-                                    ui.label(RichText::new(REFILL_NOTE).font(crate::display::regular(10.0)).color(FAINT));
+                                    ui.label(RichText::new(rustudio_core::i18n::t("They refill at midnight UTC")).font(crate::display::regular(10.0)).color(FAINT));
                                 }
                                 None => {
                                     ui.add_space(18.0);
@@ -375,17 +372,23 @@ impl crate::app::Editor {
                                 }
                             }
                             ui.add_space(16.0);
-                            info_card(ui, "HOW SHELLS WORK", &[
-                                ("Shells are Ruppy's fuel", "Every message to Ruppy spends a few Shells from today's batch."),
-                                ("They refill at midnight UTC", "The counter resets once a day, for every account, automatically."),
-                                ("They are free", "Shells cannot be bought, traded or earned into a larger balance."),
-                            ]);
+                            let how_title = rustudio_core::i18n::t("HOW SHELLS WORK").into_owned();
+                            let how_rows: [(String, String); 3] = [
+                                (rustudio_core::i18n::t("Shells are Ruppy's fuel").into_owned(), rustudio_core::i18n::t("Every message to Ruppy spends a few Shells from today's batch.").into_owned()),
+                                (rustudio_core::i18n::t("They refill at midnight UTC").into_owned(), rustudio_core::i18n::t("The counter resets once a day, for every account, automatically.").into_owned()),
+                                (rustudio_core::i18n::t("They are free").into_owned(), rustudio_core::i18n::t("Shells cannot be bought, traded or earned into a larger balance.").into_owned()),
+                            ];
+                            let how_refs: Vec<(&str, &str)> = how_rows.iter().map(|(a, b)| (a.as_str(), b.as_str())).collect();
+                            info_card(ui, &how_title, &how_refs);
                             ui.add_space(12.0);
-                            info_card(ui, "HOW TO GET MORE", &[
-                                ("Just sign in", "Every weekday the worker hands every account a fresh batch — nothing to claim."),
-                                ("Watch for in-Studio news", "Bonus Shell events are announced inside Studio when they happen."),
-                                ("Bring your own key", "Add your own provider key in Ruppy's \u{201c}My Key\u{201d} tab and chat without spending Shells at all."),
-                            ]);
+                            let more_title = rustudio_core::i18n::t("HOW TO GET MORE").into_owned();
+                            let more_rows: [(String, String); 3] = [
+                                (rustudio_core::i18n::t("Just sign in").into_owned(), rustudio_core::i18n::t("Every weekday the worker hands every account a fresh batch — nothing to claim.").into_owned()),
+                                (rustudio_core::i18n::t("Watch for in-Studio news").into_owned(), rustudio_core::i18n::t("Bonus Shell events are announced inside Studio when they happen.").into_owned()),
+                                (rustudio_core::i18n::t("Bring your own key").into_owned(), rustudio_core::i18n::t("Add your own provider key in Ruppy's \u{201c}My Key\u{201d} tab and chat without spending Shells at all.").into_owned()),
+                            ];
+                            let more_refs: Vec<(&str, &str)> = more_rows.iter().map(|(a, b)| (a.as_str(), b.as_str())).collect();
+                            info_card(ui, &more_title, &more_refs);
                             ui.add_space(12.0);
                             egui::Frame::default()
                                 .fill(Color32::TRANSPARENT)
