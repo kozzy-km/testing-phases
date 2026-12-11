@@ -17,7 +17,7 @@
 
 use std::ops::Range;
 
-use egui::{Color32, FontFamily, FontId, Rect, Stroke, Vec2, pos2};
+use egui::{Color32, FontFamily, FontId, Id, Rect, Stroke, Vec2, pos2};
 
 /// The colors the renderer needs; the caller passes the Ruppy palette.
 #[derive(Clone, Copy)]
@@ -54,6 +54,9 @@ struct Span {
     strike: bool,
     code: bool,
     link: Option<String>,
+    /// A pulsing caret bar drawn at the end of a streaming reply. Painted as
+    /// a background-filled space so it needs no glyph coverage.
+    caret: bool,
 }
 
 enum Block {
@@ -253,6 +256,7 @@ fn push_span(spans: &mut Vec<Span>, text: &mut String, ctx: Ctx, link: Option<St
         strike: ctx.strike,
         code: false,
         link,
+        caret: false,
     });
 }
 
@@ -368,8 +372,11 @@ fn safe_url(url: &str) -> bool {
     url.starts_with("https://") || url.starts_with("http://") || url.starts_with("mailto:")
 }
 
-fn format_for(span: &Span, base_size: f32, color: Color32, strong: bool) -> egui::text::TextFormat {
-    let font_id = if span.code {
+/// `caret_alpha` pulses the streaming caret between frames.
+fn format_for(span: &Span, base_size: f32, color: Color32, strong: bool, caret_alpha: f32) -> egui::text::TextFormat {
+    let font_id = if span.caret {
+        crate::display::semibold(base_size)
+    } else if span.code {
         FontId::new(base_size * 0.92, FontFamily::Monospace)
     } else if span.bold {
         crate::display::bold(base_size)
@@ -380,16 +387,25 @@ fn format_for(span: &Span, base_size: f32, color: Color32, strong: bool) -> egui
     };
     let link = span.link.is_some();
     let mut fg = color;
-    if link {
+    if span.caret {
+        fg = Color32::TRANSPARENT;
+    } else if link {
         fg = Color32::from_rgb(0xd9, 0xd6, 0xff);
     } else if span.code {
         fg = Color32::from_rgb(0xe4, 0xe2, 0xff);
     }
+    let caret_bg = Color32::from_rgba_unmultiplied(0xd9, 0xd6, 0xff, (caret_alpha * 235.0) as u8);
     egui::text::TextFormat {
         font_id,
         color: fg,
-        expand_bg: if span.code { 1.6 } else { 0.0 },
-        background: if span.code { Color32::from_rgb(0x12, 0x10, 0x26) } else { Color32::TRANSPARENT },
+        expand_bg: if span.caret || span.code { 2.0 } else { 0.0 },
+        background: if span.caret {
+            caret_bg
+        } else if span.code {
+            Color32::from_rgb(0x12, 0x10, 0x26)
+        } else {
+            Color32::TRANSPARENT
+        },
         italics: span.italic,
         underline: if link { Stroke::new(1.0, fg) } else { Stroke::NONE },
         strikethrough: if span.strike { Stroke::new(1.1, fg) } else { Stroke::NONE },
@@ -405,6 +421,9 @@ fn build_galley(
     base_color: Color32,
     strong: bool,
 ) -> Built {
+    // The streaming caret breathes; one frame every ~250 ms is plenty.
+    let t = ui.input(|i| i.time) as f32;
+    let caret_alpha = 0.45 + 0.55 * (t * 5.4).sin().abs();
     let mut job = egui::text::LayoutJob::default();
     job.wrap = egui::text::TextWrapping {
         max_width: max_width.max(40.0),
@@ -416,7 +435,7 @@ fn build_galley(
     let mut links = Vec::new();
     let mut char_pos = 0usize;
     for span in spans {
-        job.append(&span.text, 0.0, format_for(span, size, base_color, strong));
+        job.append(&span.text, 0.0, format_for(span, size, base_color, strong, caret_alpha));
         let len = span.text.chars().count();
         if let Some(url) = &span.link {
             if safe_url(url) {
@@ -495,8 +514,32 @@ fn heading_size(level: u8) -> f32 {
 
 /// Render `text` as Markdown inside the current ui. `max_width` is the hard
 /// cap every line wraps to — the bubble can never overflow again.
-pub fn render(ui: &mut egui::Ui, text: &str, max_width: f32, skin: &Skin) {
-    let blocks = parse_blocks(text);
+///
+/// `streaming` marks the reply as in flight: a pulsing caret bar is appended
+/// to the last text block, so the text never "pops" in as a finished slab.
+pub fn render(ui: &mut egui::Ui, text: &str, max_width: f32, skin: &Skin, streaming: bool) {
+    let mut blocks = parse_blocks(text);
+    if streaming && !blocks.is_empty() {
+        let mut caret_spans: Option<&mut Vec<Span>> = None;
+        for block in blocks.iter_mut().rev() {
+            caret_spans = match block {
+                Block::Paragraph(spans)
+                | Block::Quote(spans)
+                | Block::Heading(_, spans)
+                | Block::Bullet { spans, .. }
+                | Block::Numbered { spans, .. } => Some(spans),
+                // A trailing code fence carries no prose; skip the caret.
+                _ => None,
+            };
+            if caret_spans.is_some() {
+                break;
+            }
+        }
+        if let Some(spans) = caret_spans {
+            spans.push(Span { text: " ".to_string(), caret: true, ..Span::default() });
+        }
+        ui.ctx().request_repaint_after(std::time::Duration::from_millis(240));
+    }
     if blocks.is_empty() {
         return;
     }
@@ -574,10 +617,14 @@ pub fn render(ui: &mut egui::Ui, text: &str, max_width: f32, skin: &Skin) {
                 place(ui, built, text_indent, max_width, &mut link_tag);
             }
             Block::CodeBlock { lang, code } => {
+                // Header strip: language on the left, a Copy button on the
+                // right — the code is the thing you came for, so it keeps
+                // the full width and the chrome stays out of the way.
+                let header_h = 22.0;
                 let font = FontId::new(10.5, FontFamily::Monospace);
                 let mut job = egui::text::LayoutJob::default();
                 job.wrap = egui::text::TextWrapping {
-                    max_width: (max_width - 18.0).max(40.0),
+                    max_width: (max_width - 20.0).max(40.0),
                     break_anywhere: true,
                     max_rows: usize::MAX,
                     overflow_character: Some('…'),
@@ -590,21 +637,82 @@ pub fn render(ui: &mut egui::Ui, text: &str, max_width: f32, skin: &Skin) {
                 );
                 let galley = ui.painter().layout_job(job);
                 let content = galley.size();
-                let pad_top = if lang.is_some() { 18.0 } else { 8.0 };
-                let block_h = content.y + pad_top + 8.0;
+                let block_h = header_h + 6.0 + content.y + 10.0;
                 let (block, _) = ui.allocate_exact_size(Vec2::new(max_width, block_h), egui::Sense::hover());
-                ui.painter().rect_filled(block, 9.0, skin.code_bg);
-                ui.painter().rect_stroke(block, 9.0, Stroke::new(1.0, skin.line), egui::StrokeKind::Inside);
-                if let Some(lang) = &lang {
+                ui.painter().rect_filled(block, 10.0, skin.code_bg);
+                ui.painter().rect_stroke(block, 10.0, Stroke::new(1.0, skin.line), egui::StrokeKind::Inside);
+                // Header band: a hair lighter than the body so the strip reads.
+                let band = Rect::from_min_max(block.min, pos2(block.max.x, block.min.y + header_h));
+                ui.painter().rect_filled(band, 10.0, Color32::from_rgba_unmultiplied(255, 255, 255, 7));
+                // Square off the band's bottom corners under the hairline.
+                ui.painter().rect_filled(
+                    Rect::from_min_max(pos2(band.min.x, band.min.y + header_h * 0.5), band.max),
+                    0.0,
+                    Color32::from_rgba_unmultiplied(255, 255, 255, 7),
+                );
+                ui.painter().line_segment(
+                    [pos2(block.min.x + 1.0, block.min.y + header_h), pos2(block.max.x - 1.0, block.min.y + header_h)],
+                    Stroke::new(1.0, skin.line),
+                );
+                if let Some(lang_label) = lang.as_deref().map(|l| l.to_lowercase()).filter(|l| !l.is_empty()) {
                     ui.painter().text(
-                        pos2(block.max.x - 10.0, block.min.y + 9.0),
-                        egui::Align2::RIGHT_CENTER,
-                        lang.to_lowercase(),
+                        pos2(block.min.x + 10.0, block.min.y + header_h * 0.5),
+                        egui::Align2::LEFT_CENTER,
+                        lang_label,
                         FontId::new(8.5, FontFamily::Monospace),
-                        skin.muted.gamma_multiply(0.8),
+                        skin.muted,
                     );
                 }
-                ui.painter().galley(block.min + Vec2::new(9.0, pad_top), galley, skin.code_fg);
+                // Copy button, fading to a check for a beat after the tap.
+                let code_hash = code.bytes().fold(0xcbf29ce484222325u64, |h, b| (h ^ b as u64).wrapping_mul(0x100000001b3));
+                let copy_id = Id::new(("ruppy_code_copy", code_hash));
+                let copied = ui
+                    .ctx()
+                    .data(|d| d.get_temp::<std::time::Instant>(copy_id))
+                    .is_some_and(|t| t.elapsed().as_secs_f32() < 1.6);
+                let copy_w = 66.0;
+                let copy_r = Rect::from_min_max(
+                    pos2(block.max.x - copy_w - 6.0, block.min.y + 3.0),
+                    pos2(block.max.x - 6.0, block.min.y + header_h - 3.0),
+                );
+                let copy_resp = ui.interact(copy_r, copy_id, egui::Sense::click());
+                let copy_hov = copy_resp.hovered();
+                if copy_hov || copied {
+                    ui.painter().rect_filled(copy_r, 5.0, Color32::from_rgba_unmultiplied(255, 255, 255, if copy_hov { 16 } else { 10 }));
+                }
+                let icon_r = Rect::from_center_size(pos2(copy_r.min.x + 9.5, copy_r.center().y), Vec2::new(12.0, 12.0));
+                crate::plush::paint(
+                    ui.painter(),
+                    icon_r,
+                    if copied { "check" } else { "copy" },
+                    if copied { Color32::from_rgb(0x9b, 0xe3, 0xb1) } else { skin.accent_hi },
+                );
+                let copied_text = rustudio_core::i18n::t("Copied");
+                let copy_text = rustudio_core::i18n::t("Copy");
+                ui.painter().text(
+                    pos2(copy_r.min.x + 18.0, copy_r.center().y),
+                    egui::Align2::LEFT_CENTER,
+                    if copied { copied_text.as_ref() } else { copy_text.as_ref() },
+                    FontId::new(9.0, FontFamily::Proportional),
+                    if copied { Color32::from_rgb(0x9b, 0xe3, 0xb1) } else { skin.accent_hi },
+                );
+                let hover = if copied {
+                    rustudio_core::i18n::t("Copied to clipboard")
+                } else {
+                    rustudio_core::i18n::t("Copy code to clipboard")
+                };
+                let copy_resp = copy_resp
+                    .on_hover_text(hover.as_ref())
+                    .on_hover_cursor(egui::CursorIcon::PointingHand);
+                if copy_resp.clicked() {
+                    ui.ctx().copy_text(code.clone());
+                    ui.ctx().data_mut(|d| d.insert_temp(copy_id, std::time::Instant::now()));
+                    ui.ctx().request_repaint();
+                }
+                if copied {
+                    ui.ctx().request_repaint_after(std::time::Duration::from_millis(150));
+                }
+                ui.painter().galley(block.min + Vec2::new(10.0, header_h + 4.0), galley, skin.code_fg);
             }
             Block::Hr => {
                 let (rect, _) = ui.allocate_exact_size(Vec2::new(max_width, 12.0), egui::Sense::hover());

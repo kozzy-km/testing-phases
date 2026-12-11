@@ -203,7 +203,13 @@ pub fn value(ctx: &Context, id: Id, target: f32, secs: f32) -> f32 {
     if !enabled() || secs <= 0.0 {
         return target;
     }
-    ctx.animate_value_with_time(id, target, secs)
+    let v = ctx.animate_value_with_time(id, target, secs);
+    if v != target {
+        // Still travelling: the world is not changing, so the viewport may
+        // coast on its cached texture (same contract as `bool_eased`).
+        mark_ui_anim(ctx);
+    }
+    v
 }
 
 /// 0.0 -> 1.0 while `on`, eased. The workhorse for hover/presence.
@@ -211,7 +217,19 @@ fn bool_eased(ctx: &Context, id: Id, on: bool, secs: f32, ease: fn(f32) -> f32) 
     if !enabled() || secs <= 0.0 {
         return if on { 1.0 } else { 0.0 };
     }
-    ctx.animate_bool_with_time_and_easing(id, on, secs, ease)
+    let eased = ctx.animate_bool_with_time_and_easing(id, on, secs, ease);
+    // Any easing here passes exactly 0.0/1.0 at rest, so a value off the rest
+    // pole is an animation in flight. Every chrome control animates through
+    // this path (hover, press, tab pill, window presence…), so flagging it
+    // here lets the 3D viewport reuse its cached scene texture instead of
+    // re-rendering the world for a fade nobody can tell apart frame to frame
+    // — that full render on every hover and every tab switch was the Studio
+    // "Avatar ↔ UI" dip and the panel open/close stutter.
+    let in_flight = if on { eased != 1.0 } else { eased != 0.0 };
+    if in_flight {
+        mark_ui_anim(ctx);
+    }
+    eased
 }
 
 /// Hover progress for a control (0 = resting, 1 = fully hovered).
