@@ -912,8 +912,8 @@ fn paint_window(
                 ui.painter().rect_filled(close_r, 10.0, motion::mix(CARD, CARD_HI, hov));
                 ui.painter().rect_stroke(close_r, 10.0, Stroke::new(1.0, LINE), egui::StrokeKind::Inside);
                 crate::plush::paint(ui.painter(), close_r.shrink(10.0), "x", MUTED);
-                close_resp.on_hover_text(rustudio_core::i18n::t("Close"));
-                close_resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+                let close_resp = close_resp.on_hover_text(rustudio_core::i18n::t("Close"));
+                let close_resp = close_resp.on_hover_cursor(egui::CursorIcon::PointingHand);
                 if close_resp.clicked() {
                     *close = true;
                 }
@@ -927,8 +927,8 @@ fn paint_window(
                 ui.painter().rect_stroke(info_r, 10.0, Stroke::new(1.0, if st.info_open { LINE_HI } else { LINE }), egui::StrokeKind::Inside);
                 let info_tex = embedded(ui.ctx(), "info", ART_INFO);
                 fit_art(ui.painter(), &info_tex, info_r.shrink(6.5), Color32::WHITE);
-                info_resp.on_hover_text(rustudio_core::i18n::t("How Ruppy works"));
-                info_resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+                let info_resp = info_resp.on_hover_text(rustudio_core::i18n::t("How Ruppy works"));
+                let info_resp = info_resp.on_hover_cursor(egui::CursorIcon::PointingHand);
                 if info_resp.clicked() {
                     st.info_open = !st.info_open;
                 }
@@ -954,8 +954,8 @@ fn paint_window(
                         font,
                         ACCENT_HI,
                     );
-                    pill_resp.on_hover_text(rustudio_core::i18n::t("Free Shells per day — they refill at midnight UTC. Click to open My Shells."));
-                    pill_resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+                    let pill_resp = pill_resp.on_hover_text(rustudio_core::i18n::t("Free Shells per day — they refill at midnight UTC. Click to open My Shells."));
+                    let pill_resp = pill_resp.on_hover_cursor(egui::CursorIcon::PointingHand);
                     if pill_resp.clicked() {
                         // My Shells lives one tap away from anywhere Ruppy is.
                         ed.usage_screen.open_screen();
@@ -1051,7 +1051,7 @@ fn paint_tab_bar(ui: &mut egui::Ui, st: &mut State, rect: Rect, anim: bool) {
             font,
             label_col,
         );
-        hit.on_hover_cursor(egui::CursorIcon::PointingHand);
+        let hit = hit.on_hover_cursor(egui::CursorIcon::PointingHand);
         if hit.clicked() && st.tab != *tab {
             st.tab = *tab;
             st.info_open = false;
@@ -1236,7 +1236,7 @@ fn paint_chat_list(ui: &mut egui::Ui, ed: &mut crate::app::Editor, st: &mut Stat
             crate::display::semibold(12.0),
             ACCENT_HI,
         );
-        new_resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+        let new_resp = new_resp.on_hover_cursor(egui::CursorIcon::PointingHand);
         if new_resp.clicked() {
             new_thread(st, &mut ed.ruppy);
         }
@@ -1315,8 +1315,8 @@ fn paint_chat_list(ui: &mut egui::Ui, ed: &mut crate::app::Editor, st: &mut Stat
                         ui.painter().text(del_r.center(), egui::Align2::CENTER_CENTER, rustudio_core::i18n::t("Delete"), crate::display::semibold(9.0), Color32::from_rgb(0xee, 0xa8, 0x8f));
                         let keep_hit = ui.interact(keep_r, ui.id().with(("keep", &t.id)), egui::Sense::click());
                         let del_hit = ui.interact(del_r, ui.id().with(("del", &t.id)), egui::Sense::click());
-                        keep_hit.on_hover_cursor(egui::CursorIcon::PointingHand);
-                        del_hit.on_hover_cursor(egui::CursorIcon::PointingHand);
+                        let keep_hit = keep_hit.on_hover_cursor(egui::CursorIcon::PointingHand);
+                        let del_hit = del_hit.on_hover_cursor(egui::CursorIcon::PointingHand);
                         if keep_hit.clicked() {
                             st.confirm_delete = None;
                         }
@@ -1371,7 +1371,7 @@ fn paint_thread(ui: &mut egui::Ui, ed: &mut crate::app::Editor, st: &mut State, 
             ui.painter().rect_filled(back_r, 15.0, motion::mix(CARD_LO, CARD, hov));
             crate::plush::paint(ui.painter(), Rect::from_center_size(pos2(back_r.min.x + 15.0, back_r.center().y), Vec2::new(14.0, 14.0)), "chevron-left", MUTED);
             ui.painter().text(pos2(back_r.min.x + 28.0, back_r.center().y), egui::Align2::LEFT_CENTER, rustudio_core::i18n::t("Chats"), crate::display::semibold(11.5), MUTED);
-            back_resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+            let back_resp = back_resp.on_hover_cursor(egui::CursorIcon::PointingHand);
             if back_resp.clicked() {
                 sync_current(st, &ed.ruppy);
                 save_chats(&st.threads);
@@ -1501,7 +1501,7 @@ fn paint_thread(ui: &mut egui::Ui, ed: &mut crate::app::Editor, st: &mut State, 
                 let icon_tint = if can_send { Color32::WHITE } else { FAINT };
                 fit_art(ui.painter(), &send_tex, Rect::from_center_size(send_r.center(), Vec2::new(21.0, 21.0)), icon_tint);
                 if can_send {
-                    send_resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+                    let send_resp = send_resp.on_hover_cursor(egui::CursorIcon::PointingHand);
                 }
                 let enter = te.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                 if (send_resp.clicked() || enter) && can_send {
@@ -1579,12 +1579,12 @@ fn paint_perm_chip(ui: &mut egui::Ui, st: &mut State, icon: &str, label: &str, o
         font,
         if on { ACCENT_HI } else { FAINT },
     );
-    resp.on_hover_text(if on {
+    let resp = resp.on_hover_text(if on {
         rustudio_core::i18n::t("Ruppy may use this — tap to turn it off.")
     } else {
         rustudio_core::i18n::t("Ruppy may not use this — tap to allow.")
     });
-    resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
     if resp.clicked() {
         flip(&mut st.settings);
         save_settings(&st.settings);
@@ -1617,7 +1617,7 @@ fn paint_empty_chat(ui: &mut egui::Ui, st: &mut State, ed: &mut crate::app::Edit
             ui.painter().rect_filled(r, 13.0, motion::mix(CARD_LO, CARD_HI, hov));
             ui.painter().rect_stroke(r, 13.0, Stroke::new(1.0, LINE), egui::StrokeKind::Inside);
             ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, prompt, font, motion::mix(MUTED, TEXT, hov));
-            resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+            let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
             if resp.clicked() {
                 ed.ruppy.input = prompt;
                 let additive = compose_additive(&st.settings);
@@ -1679,7 +1679,7 @@ fn paint_inline_notice(ui: &mut egui::Ui, ed: &mut crate::app::Editor, st: &mut 
                     ui.painter().rect_filled(r, 11.0, ACCENT.gamma_multiply(0.20));
                     ui.painter().rect_stroke(r, 11.0, Stroke::new(1.0, motion::fade(ACCENT, 0.6)), egui::StrokeKind::Inside);
                     ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, rustudio_core::i18n::t("Use my key →"), crate::display::semibold(9.5), ACCENT_HI);
-                    resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+                    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
                     if resp.clicked() {
                         st.tab = Tab::MyKey;
                     }
@@ -1689,7 +1689,7 @@ fn paint_inline_notice(ui: &mut egui::Ui, ed: &mut crate::app::Editor, st: &mut 
                     ui.painter().rect_filled(r, 11.0, CARD_HI);
                     ui.painter().rect_stroke(r, 11.0, Stroke::new(1.0, LINE), egui::StrokeKind::Inside);
                     ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, rustudio_core::i18n::t("Dismiss"), crate::display::semibold(9.5), MUTED);
-                    resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+                    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
                     if resp.clicked() {
                         ed.ruppy.set_notice(None);
                     }
@@ -1758,7 +1758,7 @@ fn toggle_row(
         let knob_x = track.min.x + 11.0 + (track.max.x - track.min.x - 22.0) * t;
         ui.painter().circle_filled(pos2(knob_x, track.center().y), 8.0, if *value { Color32::WHITE } else { MUTED });
     }
-    resp.on_hover_cursor(if enabled { egui::CursorIcon::PointingHand } else { egui::CursorIcon::Default });
+    let resp = resp.on_hover_cursor(if enabled { egui::CursorIcon::PointingHand } else { egui::CursorIcon::Default });
     if soon && resp.hovered() {
         resp.clone().on_hover_text(rustudio_core::i18n::t("Arrives with the Agent update — nothing runs today."));
     }
@@ -1987,7 +1987,7 @@ fn paint_byok(ui: &mut egui::Ui, st: &mut State, body: Rect, anim: bool) {
                             ui.painter().circle_filled(check_c, 8.5, ACCENT);
                             crate::plush::paint(ui.painter(), Rect::from_center_size(check_c, Vec2::new(10.0, 10.0)), "check", ON_ACCENT);
                         }
-                        resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+                        let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
                         if resp.clicked() && st.byok.provider != *provider {
                             st.byok.provider = *provider;
                             st.byok.status = KeyStatus::Idle;
@@ -2027,8 +2027,8 @@ fn paint_byok(ui: &mut egui::Ui, st: &mut State, body: Rect, anim: bool) {
                     ui.painter().rect_filled(eye_r, 12.0, motion::mix(CARD, CARD_HI, hov));
                     ui.painter().rect_stroke(eye_r, 12.0, Stroke::new(1.0, LINE), egui::StrokeKind::Inside);
                     crate::plush::paint(ui.painter(), eye_r.shrink(13.0), if st.byok.reveal { "eye-off" } else { "eye" }, MUTED);
-                    eye_resp.on_hover_text(if st.byok.reveal { rustudio_core::i18n::t("Hide the key") } else { rustudio_core::i18n::t("Show the key") });
-                    eye_resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+                    let eye_resp = eye_resp.on_hover_text(if st.byok.reveal { rustudio_core::i18n::t("Hide the key") } else { rustudio_core::i18n::t("Show the key") });
+                    let eye_resp = eye_resp.on_hover_cursor(egui::CursorIcon::PointingHand);
                     if eye_resp.clicked() {
                         st.byok.reveal = !st.byok.reveal;
                     }
@@ -2064,7 +2064,7 @@ fn paint_byok(ui: &mut egui::Ui, st: &mut State, body: Rect, anim: bool) {
                         ui.painter().rect_filled(r, 12.0, motion::mix(CARD_LO, CARD, hov));
                         ui.painter().rect_stroke(r, 12.0, Stroke::new(1.0, LINE), egui::StrokeKind::Inside);
                         ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, *suggestion, font, motion::mix(MUTED, TEXT, hov));
-                        resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+                        let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
                         if resp.clicked() {
                             st.byok.model = suggestion.to_string();
                         }
@@ -2127,7 +2127,7 @@ fn paint_byok(ui: &mut egui::Ui, st: &mut State, body: Rect, anim: bool) {
                                 );
                                 let (r, resp) = ui.allocate_exact_size(Vec2::new(110.0, 20.0), egui::Sense::click());
                                 ui.painter().text(r.min + Vec2::new(0.0, 9.0), egui::Align2::LEFT_CENTER, rustudio_core::i18n::t("How Ruppy works →"), crate::display::semibold(10.0), ACCENT_HI);
-                                resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+                                let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
                                 if resp.clicked() {
                                     st.info_open = true;
                                 }
@@ -2229,8 +2229,8 @@ fn paint_skills(ui: &mut egui::Ui, st: &mut State, body: Rect, anim: bool) {
                     ui.painter().rect_stroke(track, 11.0, Stroke::new(1.0, if on { motion::fade(ACCENT, 0.7) } else { LINE }), egui::StrokeKind::Inside);
                     let knob_x = track.min.x + 11.0 + (track.max.x - track.min.x - 22.0) * t;
                     ui.painter().circle_filled(pos2(knob_x, track.center().y), 8.0, if on { Color32::WHITE } else { MUTED });
-                    resp.on_hover_cursor(egui::CursorIcon::PointingHand);
-                    resp.on_hover_text(if on {
+                    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+                    let resp = resp.on_hover_text(if on {
                         rustudio_core::i18n::t("Riding with every chat — tap to turn off.")
                     } else {
                         rustudio_core::i18n::t("Tap to enable.")
@@ -2274,7 +2274,7 @@ fn paint_info_overlay(ui: &mut egui::Ui, st: &mut State, body: Rect) {
                 let hov = motion::hover(ui.ctx(), x_resp.id.with("x_h"), x_resp.hovered());
                 ui.painter().rect_filled(x_r, 9.0, motion::mix(CARD, CARD_HI, hov));
                 crate::plush::paint(ui.painter(), x_r.shrink(9.0), "x", MUTED);
-                x_resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+                let x_resp = x_resp.on_hover_cursor(egui::CursorIcon::PointingHand);
                 if x_resp.clicked() {
                     st.info_open = false;
                 }

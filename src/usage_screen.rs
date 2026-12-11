@@ -275,7 +275,7 @@ impl crate::app::Editor {
                     ui.painter().rect_filled(back.0, 11.0, motion::mix(CARD, CARD_HI, hov));
                     ui.painter().rect_stroke(back.0, 11.0, Stroke::new(1.0, LINE), egui::StrokeKind::Inside);
                     crate::plush::paint(ui.painter(), back.0.shrink(11.0), "arrow-back-up", TEXT);
-                    back_resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+                    let back_resp = back_resp.on_hover_cursor(egui::CursorIcon::PointingHand);
                     if back_resp.clicked() {
                         close = true;
                     }

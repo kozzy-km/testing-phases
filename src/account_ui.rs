@@ -1141,7 +1141,7 @@ fn shells_row(ui: &mut egui::Ui, remaining: Option<i64>) -> egui::Response {
         ui.painter().rect_filled(chip, egui::CornerRadius::same(10), pal.accent_soft);
         ui.painter().text(chip.center(), egui::Align2::CENTER_CENTER, label, font, pal.accent);
     }
-    resp.on_hover_text(t("How many Shells Ruppy has left today — and how to get more."));
+    let resp = resp.on_hover_text(t("How many Shells Ruppy has left today — and how to get more."));
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
