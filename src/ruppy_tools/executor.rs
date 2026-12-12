@@ -671,6 +671,23 @@ impl Editor {
         }
         let checkpoint = self.game.doc.undo_len();
         let is_edit = tool_def(name).is_some_and(|d| d.capability == Capability::Edit);
+        if is_edit && name != "undo_ruppy_edit" {
+            let required = matches!(name, "set_properties" | "move_instance" | "delete_instances");
+            match a.get("expected_revision") {
+                Some(value) => {
+                    let Some(expected) = value.as_u64() else {
+                        return (Execution::Done(json!({"ok":false,"error":"expected_revision must be a non-negative integer"})), None);
+                    };
+                    if expected != self.game.doc.revision {
+                        return (Execution::Done(json!({"ok":false,"error":format!("Document changed since revision {expected} (now {}); inspect again before editing. Nothing changed.",self.game.doc.revision)})), None);
+                    }
+                }
+                None if required => {
+                    return (Execution::Done(json!({"ok":false,"error":"expected_revision from live Studio context is required for this overwriting/destructive edit"})), None);
+                }
+                None => {}
+            }
+        }
         let edit_checkpoint = is_edit.then(|| self.game.doc.edit_checkpoint());
         let direct: Option<Result<(J, Option<UndoToken>), String>> = match name {
             "get_class_schema" => Some(class_schema(a).map(|v| (v, None))),
@@ -711,9 +728,10 @@ impl Editor {
             "focus_camera" => Some(("set_camera", a.clone())),
             _ => None,
         };
-        let Some((native, args)) = mapped else {
+        let Some((native, mut args)) = mapped else {
             return (Execution::Done(json!({"ok":false,"error":format!("No native executor for {name}")})), None);
         };
+        if let Some(object) = args.as_object_mut() { object.remove("expected_revision"); }
         if name == "set_properties" && a.get("properties").and_then(J::as_object).is_some_and(|p| p.contains_key("Source")) {
             return (Execution::Done(json!({"ok":false,"error":"Use write_script or patch_script for Source so its expected hash and Luau syntax are checked"})), None);
         }

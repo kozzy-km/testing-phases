@@ -5963,7 +5963,10 @@ local Signal = {}
 -- Capabilities, checked for the calling thread: src/security.rs).
 local rs_identity, sec_event, sec_names = __rs_identity, __rs_sec_event, __rs_sec_event_names
 local function gate(self, verb)
-    if sec_names[self.__name] then
+    -- Every Wait reaches Rust: Ruppy's synchronous sandbox refuses even an
+    -- otherwise unrestricted signal before it can yield. Outside that sandbox
+    -- event_check leaves ordinary Play waits untouched.
+    if verb == "wait" or sec_names[self.__name] then
         local ok, e = sec_event(self.__inst, self.__name, verb)
         if not ok then error(e, 0) end
     end

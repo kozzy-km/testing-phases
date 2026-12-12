@@ -165,6 +165,8 @@ struct ChatShared {
     remaining: Option<i64>,
     error: Option<Notice>,
     status: Option<u16>,
+    /// Per-request agent; shutting it down wakes a blocked read on Cancel.
+    http: Option<ureq::Agent>,
 }
 
 /// Today's Shells usage, as the worker accounted it.
@@ -467,12 +469,13 @@ fn lock_shared(shared: &std::sync::Arc<std::sync::Mutex<Shared>>) -> std::sync::
 /// "think" server-side); 5 minutes for both waiting for the response headers
 /// and for the gap between streamed bytes.
 const WORKER_STREAM_TIMEOUT_SECS: u64 = 300;
+const MAX_SSE_TRAFFIC_BYTES: usize = 4 * 1024 * 1024;
 
 fn worker_stream_agent() -> ureq::Agent {
     rustudio_account::http::agent(
         ureq::Agent::config_builder()
             .http_status_as_error(false)
-            .timeout_global(None)
+            .timeout_global(Some(std::time::Duration::from_secs(600)))
             .timeout_connect(Some(std::time::Duration::from_secs(10)))
             .timeout_recv_response(Some(std::time::Duration::from_secs(WORKER_STREAM_TIMEOUT_SECS)))
             .timeout_per_read(Some(std::time::Duration::from_secs(WORKER_STREAM_TIMEOUT_SECS)))
@@ -563,11 +566,17 @@ fn handle_sse_line(shared: &std::sync::Arc<std::sync::Mutex<Shared>>, id: u64, r
     let line = line.trim_end_matches(['\r']);
     let Some(data) = line.strip_prefix("data:") else { return };
     let data = data.trim();
-    if data.is_empty() || data == "[DONE]" {
+    if data.is_empty() {
+        return;
+    }
+    if data == "[DONE]" {
+        if let Some(chat) = lock_shared(shared).chat.as_mut().filter(|c| c.id == id) {
+            chat.done = true;
+        }
         return;
     }
     let mut sh = lock_shared(shared);
-    let Some(chat) = sh.chat.as_mut().filter(|c| c.id == id) else { return };
+    let Some(chat) = sh.chat.as_mut().filter(|c| c.id == id && !c.done) else { return };
     if let Some(delta) = extract_sse_delta(data) {
         let visible = chat.filter.push(&delta);
         if !visible.is_empty() {
@@ -597,7 +606,13 @@ fn spawn_chat(shared: std::sync::Arc<std::sync::Mutex<Shared>>, id: u64, token: 
     }
     std::thread::Builder::new().name("ruppy-chat".into()).spawn(move || {
         let _guard = ThreadGuard;
-        let resp = worker_stream_agent()
+        let agent = worker_stream_agent();
+        {
+            let mut sh = lock_shared(&shared);
+            let Some(chat) = sh.chat.as_mut().filter(|c| c.id == id && !c.done) else { return };
+            chat.http = Some(agent.clone());
+        }
+        let resp = agent
             .post(&format!("{WORKER_BASE}/v1/chat"))
             .header("Authorization", &format!("Bearer {token}"))
             .header("Content-Type", "application/json")
@@ -634,6 +649,7 @@ fn spawn_chat(shared: std::sync::Arc<std::sync::Mutex<Shared>>, id: u64, token: 
                 let mut reader = r.into_body().into_reader();
                 let mut buf = [0u8; 8192];
                 let mut line: Vec<u8> = Vec::with_capacity(1024);
+                let mut streamed_bytes = 0usize;
                 loop {
                     if lock_shared(&shared).chat.as_ref().is_none_or(|c| c.id != id || c.done) {
                         return;
@@ -641,6 +657,11 @@ fn spawn_chat(shared: std::sync::Arc<std::sync::Mutex<Shared>>, id: u64, token: 
                     match reader.read(&mut buf) {
                         Ok(0) => break,
                         Ok(n) => {
+                            streamed_bytes = streamed_bytes.saturating_add(n);
+                            if streamed_bytes > MAX_SSE_TRAFFIC_BYTES {
+                                chat_error(&shared, id, None, Notice::Error(rustudio_core::i18n::t("Ruppy's response exceeded the local safety limit.").into_owned()));
+                                return;
+                            }
                             for &b in &buf[..n] {
                                 if b == b'\n' {
                                     handle_sse_line(&shared, id, &line);
@@ -670,6 +691,7 @@ fn spawn_chat(shared: std::sync::Arc<std::sync::Mutex<Shared>>, id: u64, token: 
                     chat.done = true;
                 }
             }
+            Err(ureq::Error::Timeout(ureq::Timeout::Global)) => chat_error(&shared, id, None, Notice::Error(rustudio_core::i18n::t("Ruppy's streaming response exceeded 10 minutes and was stopped.").into_owned())),
             Err(e) => chat_error(&shared, id, None, Notice::Error(rustudio_core::i18n::t("Ruppy unreachable ({e})").replace("{e}", &e.to_string()).into())),
         }
     }).map(|_| ()).map_err(|e| {
@@ -766,7 +788,10 @@ impl Ruppy {
             return;
         }
         let _ = self.alloc_id(); // late SSE chunks carry the old id and are ignored
-        lock_shared(&self.shared).chat = None;
+        let http = lock_shared(&self.shared).chat.take().and_then(|chat| chat.http);
+        if let Some(agent) = http {
+            agent.shutdown();
+        }
         self.agent.cancel();
         if self.messages.last().is_some_and(|m| m.is_empty_assistant()) {
             self.messages.pop();
@@ -965,7 +990,7 @@ impl Ruppy {
         let payload = serde_json::json!({
             "messages": messages,
             "stream": true,
-            "max_tokens": 8192,
+            "max_tokens": 32768,
             "reasoning_effort": "low",
         });
         lock_shared(&self.shared).chat = Some(ChatShared { id: request_id, ..Default::default() });
@@ -980,7 +1005,7 @@ impl Ruppy {
         true
     }
 
-    pub(crate) fn try_send(&mut self, runtime_context: &str, extra_system: Option<&str>) -> bool {
+    pub(crate) fn try_send(&mut self, runtime_context: &str, document_id: u64, extra_system: Option<&str>) -> bool {
         let text = self.input.trim().to_string();
         if text.is_empty() || self.busy {
             return false;
@@ -1002,7 +1027,7 @@ impl Ruppy {
         self.busy = true;
         self.notice = None;
         self.agent_preferences = extra_system.map(str::to_string);
-        self.agent.begin(turn_id);
+        self.agent.begin(turn_id, document_id);
         self.start_agent_round(runtime_context)
     }
 }
@@ -1028,6 +1053,21 @@ mod tests {
         // Usage tail / DONE sentinel carry no text.
         assert_eq!(extract_sse_delta(r#"{"choices":[],"usage":{"total_tokens":3}}"#), None);
         assert_eq!(extract_sse_delta("not json"), None);
+    }
+
+    #[test]
+    fn sse_done_finishes_immediately_and_ignores_trailing_frames() {
+        let shared = std::sync::Arc::new(std::sync::Mutex::new(Shared {
+            chat: Some(ChatShared { id: 9, ..Default::default() }),
+            ..Default::default()
+        }));
+        handle_sse_line(&shared, 9, br#"data: {"choices":[{"delta":{"content":"Hola"},"index":0}]}"#);
+        handle_sse_line(&shared, 9, b"data: [DONE]");
+        handle_sse_line(&shared, 9, br#"data: {"choices":[{"delta":{"content":"tarde"},"index":0}]}"#);
+        let sh = lock_shared(&shared);
+        let chat = sh.chat.as_ref().unwrap();
+        assert!(chat.done);
+        assert_eq!(chat.filter.raw(), "Hola");
     }
 
     #[test]

@@ -233,6 +233,13 @@ fn execute(doc: Document, code: &str, limits: Limits, cancel: Arc<AtomicBool>) -
         let _ = rt.leave();
         return json!({"ok": false, "error": format!("Could not install sandbox method guards: {e}")});
     }
+    // new_env reads the synchronized game table, not lua.globals() directly:
+    // publish every denied/replaced global before executing the chunk. Unlike
+    // harness_env, new_env also hides rustudio's __rs_* / web_get internals.
+    if let Err(e) = rustudio_engine::globals_parity::sync(lua) {
+        let _ = rt.leave();
+        return json!({"ok": false, "error": format!("Could not seal sandbox globals: {e}")});
+    }
 
     let base_memory = lua.used_memory();
     let heap_limit = base_memory.saturating_add(limits.heap_bytes);
@@ -264,7 +271,7 @@ fn execute(doc: Document, code: &str, limits: Limits, cancel: Arc<AtomicBool>) -
     });
 
     let env = security::with_main_identity(lua, security::GAME, || -> Result<(MultiValue, Table), String> {
-        let env = rustudio_engine::globals_parity::harness_env(lua)
+        let env = rustudio_engine::globals_parity::new_env(lua, None)
             .map_err(|e| rustudio_engine::runtime::describe_error(&e))?;
         let chunk = lua.load(code).set_name("=ruppy_sandbox").set_environment(env.clone());
         let f = chunk.into_function().map_err(|e| rustudio_engine::runtime::describe_error(&e))?;
@@ -493,6 +500,19 @@ mod tests {
     }
 
     #[test]
+    fn sandbox_uses_filtered_script_environment_and_denied_task_table() {
+        let result = run(&Document::new_place(), r#"
+            assert(__rs_new_signal == nil, "host internals leaked")
+            assert(__rs_lua_methods == nil and web_get == nil, "host globals leaked")
+            assert(not pcall(function() task.wait(0) end), "stale task.wait survived sync")
+            assert(not pcall(function() require(123456) end), "numeric require survived sync")
+            return "sealed"
+        "#);
+        assert_eq!(result["ok"], true, "{result}");
+        assert_eq!(result["returned"], json!(["sealed"]));
+    }
+
+    #[test]
     fn cancellation_interrupts_a_running_chunk() {
         let _guard = test_guard();
         let running = start(&Document::new_place(), "while true do end", Limits::for_device(false)).unwrap();
@@ -529,6 +549,13 @@ mod tests {
         let waited = run(&doc, "return workspace.ChildAdded:Wait()");
         assert_eq!(waited["ok"], false);
         assert!(waited["error"].as_str().unwrap().contains("Signal:Wait"), "{waited}");
+    }
+
+    #[test]
+    fn unrestricted_signal_wait_is_stopped_before_yielding() {
+        let out = run(&Document::new_place(), "return workspace.Changed:Wait()");
+        assert_eq!(out["ok"], false, "{out}");
+        assert!(out["error"].as_str().unwrap().contains("synchronous sandbox"), "{out}");
     }
 
     #[test]
