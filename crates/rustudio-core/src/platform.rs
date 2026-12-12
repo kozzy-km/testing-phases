@@ -80,6 +80,59 @@ fn parse_statm_rss(text: &str, page: u64) -> Option<u64> {
     Some(pages.saturating_mul(page))
 }
 
+/// Physical memory reported by the host. `available_bytes` stays `None` on
+/// hosts where RForge has no meaningful measure; callers must not invent one.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SystemMemory {
+    pub total_bytes: Option<u64>,
+    pub available_bytes: Option<u64>,
+}
+
+pub fn system_memory() -> SystemMemory {
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    {
+        let text = std::fs::read_to_string("/proc/meminfo").unwrap_or_default();
+        return parse_meminfo(&text);
+    }
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::System::Memory::GlobalMemoryStatusEx;
+        // SAFETY: a zeroed, correctly sized MEMORYSTATUSEX output struct.
+        unsafe {
+            let mut status: windows_sys::Win32::System::Memory::MEMORYSTATUSEX = std::mem::zeroed();
+            status.dwLength = std::mem::size_of_val(&status) as u32;
+            if GlobalMemoryStatusEx(&mut status) != 0 {
+                return SystemMemory { total_bytes: Some(status.ullTotalPhys), available_bytes: Some(status.ullAvailPhys) };
+            }
+        }
+        SystemMemory::default()
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let mut bytes = 0u64;
+        let mut len = std::mem::size_of::<u64>();
+        let name = std::ffi::CString::new("hw.memsize").expect("literal");
+        // SAFETY: sysctlbyname writes one u64 into the sized output pointer.
+        let ok = unsafe { libc::sysctlbyname(name.as_ptr(), (&mut bytes as *mut u64).cast(), &mut len, std::ptr::null_mut(), 0) } == 0;
+        SystemMemory { total_bytes: ok.then_some(bytes), available_bytes: None }
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "android", target_os = "macos", windows)))]
+    {
+        SystemMemory::default()
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "android", test))]
+fn parse_meminfo(text: &str) -> SystemMemory {
+    fn kib(text: &str, key: &str) -> Option<u64> {
+        text.lines().find_map(|line| line.strip_prefix(key))
+            .and_then(|rest| rest.split_whitespace().next())
+            .and_then(|n| n.parse::<u64>().ok())
+            .and_then(|n| n.checked_mul(1024))
+    }
+    SystemMemory { total_bytes: kib(text, "MemTotal:"), available_bytes: kib(text, "MemAvailable:") }
+}
+
 /// What the resident size is made of, from `/proc/self/status`.
 ///
 /// The Dev Log reported 448.2 MB as "unattributed" on a phone with 71

@@ -60,6 +60,13 @@ struct Recording {
     changes: Vec<Change>,
 }
 
+/// Opaque native-edit checkpoint (see `Document::edit_checkpoint`).
+pub struct EditCheckpoint {
+    undo_len: usize,
+    redo: Vec<Command>,
+    was_clean: bool,
+}
+
 #[derive(Debug, Default)]
 pub struct History {
     pending: Vec<Change>,
@@ -381,6 +388,40 @@ impl Document {
             })
             .collect();
         self.push(label, changes, None);
+    }
+
+    /// Folds editor commands made since `checkpoint` into one named undo step.
+    /// Used by native agent transactions after every operation has succeeded;
+    /// the changes and journal marks themselves are left untouched.
+    pub fn fold_undo_since(&mut self, checkpoint: usize, label: &str) {
+        if self.undo.len() <= checkpoint {
+            return;
+        }
+        let tail = self.undo.split_off(checkpoint);
+        let sel_before = tail.first().map(|c| c.sel_before.clone()).unwrap_or_else(|| self.selection.clone());
+        let changes = tail.into_iter().flat_map(|c| c.changes).collect();
+        self.push(label, changes, None);
+        if let Some(last) = self.undo.last_mut() {
+            last.sel_before = sel_before;
+        }
+    }
+
+    /// Captures enough history to make a native multi-operation edit atomic.
+    pub fn edit_checkpoint(&self) -> EditCheckpoint {
+        EditCheckpoint { undo_len: self.undo.len(), redo: self.redo.clone(), was_clean: !self.dirty() }
+    }
+
+    /// Rolls back to `checkpoint`, restoring the redo stack that the first
+    /// tentative edit cleared and preserving whether the place was clean.
+    /// Journal revisions stay monotonic so renderer/cache invalidation is safe.
+    pub fn rollback_edit(&mut self, checkpoint: EditCheckpoint) {
+        while self.undo.len() > checkpoint.undo_len {
+            let _ = self.undo();
+        }
+        self.redo = checkpoint.redo;
+        if checkpoint.was_clean {
+            self.mark_saved_at(self.revision);
+        }
     }
 
     /// Moves `r` under `parent` without recording it (a live drag; the

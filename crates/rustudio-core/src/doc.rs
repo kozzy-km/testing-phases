@@ -203,7 +203,7 @@ pub struct Document {
 
 #[path = "doc_history.rs"]
 mod history;
-pub use history::{studio_step_name, FinishOp, HistoryEvent};
+pub use history::{studio_step_name, EditCheckpoint, FinishOp, HistoryEvent};
 
 /// Studio's default for a property missing from a place file, where it
 /// isn't the reflection database's: Lighting.Brightness reads 1 in Studio and

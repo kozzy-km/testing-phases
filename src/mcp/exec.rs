@@ -410,7 +410,7 @@ impl Editor {
     // ---------------------------------------------------------------- edits
 
     /// Property JSON → (name, value) for `class`, all checked before use.
-    fn mcp_resolve_props(class: &str, props: &serde_json::Map<String, J>) -> R<Props> {
+    pub(crate) fn mcp_resolve_props(class: &str, props: &serde_json::Map<String, J>) -> R<Props> {
         let mut out = Vec::new();
         let mut rename = None;
         let mut errors = Vec::new();
