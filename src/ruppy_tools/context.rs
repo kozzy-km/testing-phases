@@ -150,7 +150,7 @@ pub fn system_context(ed: &crate::app::Editor, user_name: Option<&str>, view_scr
     });
     if view_screen {
         place["selection"] = json!(doc.selection.iter().filter_map(|r| doc.dom.get_by_ref(*r).map(|_| crate::mcp::tree::path(doc, *r))).take(40).collect::<Vec<_>>());
-        place["open_script"] = json!(ed.scripts.active_script_tab().map(|r| crate::mcp::tree::path(doc, r)));
+        place["open_script"] = json!(ed.active_script_tab().map(|r| crate::mcp::tree::path(doc, r)));
     }
     let context = json!({
         "signed_in_user_display_name": user_name.map(|s| clip(s, 80)),

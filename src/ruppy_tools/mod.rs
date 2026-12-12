@@ -235,9 +235,10 @@ impl Agent {
 
     fn compact_used_exchanges(turn: &mut Turn) {
         for message in &mut turn.exchanges {
+            let is_assistant = message.get("role").and_then(J::as_str) == Some("assistant");
             if let Some(content) = message.get_mut("content") {
                 if let J::String(raw_output) = content {
-                    if message.get("role").and_then(J::as_str) == Some("assistant") && raw_output.len() > 2_000 {
+                    if is_assistant && raw_output.len() > 2_000 {
                         if let Ok(mut parsed) = serde_json::from_str::<J>(raw_output) {
                             compact_strings(&mut parsed);
                             *raw_output = serde_json::to_string(&parsed).unwrap_or_else(|_| "{\"omitted_after_use\":true}".into());

@@ -7,6 +7,7 @@
 //! cancellation and runaway loops. Game loops belong in `test_with_play`.
 
 use std::cell::Cell;
+use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -239,12 +240,14 @@ fn execute(doc: Document, code: &str, limits: Limits, cancel: Arc<AtomicBool>) -
         let _ = rt.leave();
         return json!({"ok": false, "error": format!("Luau heap limits are unavailable: {e}")});
     }
-    let ticks = Cell::new(0u64);
-    let peak = Cell::new(base_memory);
+    let ticks = Rc::new(Cell::new(0u64));
+    let peak = Rc::new(Cell::new(base_memory));
+    let interrupt_ticks = ticks.clone();
+    let interrupt_peak = peak.clone();
     let began = Instant::now();
-    lua.set_interrupt(|lua| {
-        let n = ticks.get().saturating_add(1);
-        ticks.set(n);
+    lua.set_interrupt(move |lua| {
+        let n = interrupt_ticks.get().saturating_add(1);
+        interrupt_ticks.set(n);
         if cancel.load(Ordering::Relaxed) {
             return Err(mlua::Error::RuntimeError("RUPPY_SANDBOX_CANCELLED".into()));
         }
@@ -255,7 +258,7 @@ fn execute(doc: Document, code: &str, limits: Limits, cancel: Arc<AtomicBool>) -
             return Err(mlua::Error::RuntimeError("RUPPY_SANDBOX_INSTRUCTION_LIMIT".into()));
         }
         if n % 64 == 0 {
-            peak.set(peak.get().max(lua.used_memory()));
+            interrupt_peak.set(interrupt_peak.get().max(lua.used_memory()));
         }
         Ok(VmState::Continue)
     });

@@ -590,7 +590,7 @@ fn spawn_chat(shared: std::sync::Arc<std::sync::Mutex<Shared>>, id: u64, token: 
     use std::io::Read;
     use std::sync::atomic::Ordering;
     ACTIVE_CHAT_THREADS.fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| (n < 2).then_some(n + 1))
-        .map_err(|_| "The previous stopped connections are still closing; wait a few seconds before retrying.".to_string())?;
+        .map_err(|_| rustudio_core::i18n::t("The previous stopped connections are still closing; wait a few seconds before retrying.").into_owned())?;
     struct ThreadGuard;
     impl Drop for ThreadGuard {
         fn drop(&mut self) { ACTIVE_CHAT_THREADS.fetch_sub(1, Ordering::AcqRel); }
@@ -674,7 +674,7 @@ fn spawn_chat(shared: std::sync::Arc<std::sync::Mutex<Shared>>, id: u64, token: 
         }
     }).map(|_| ()).map_err(|e| {
         ACTIVE_CHAT_THREADS.fetch_sub(1, Ordering::AcqRel);
-        format!("Could not start Ruppy's network worker: {e}")
+        rustudio_core::i18n::t("Could not start Ruppy's network worker: {e}").replace("{e}", &e.to_string())
     })
 }
 
@@ -899,7 +899,7 @@ impl Ruppy {
                 } else {
                     use crate::ruppy_tools::protocol::Finished;
                     use crate::ruppy_tools::RoundAction;
-                    let raw_output = chat.filter.raw_output().to_string();
+                    let raw_output = chat.filter.raw().to_string();
                     match chat.filter.finish() {
                         Finished::Text { tail } => {
                             if let Some(m) = self.messages.last_mut().filter(|m| m.role == Role::Assistant) {

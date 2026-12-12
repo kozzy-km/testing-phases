@@ -646,3 +646,53 @@ impl Document {
         self.undo.last().map(|c| c.display.as_deref().unwrap_or(&c.label))
     }
 }
+
+#[cfg(test)]
+mod edit_checkpoint_tests {
+    use super::*;
+    use rbx_dom_weak::InstanceBuilder;
+
+    fn folder(doc: &mut Document, name: &str) -> Ref {
+        let root = doc.dom.root_ref();
+        let workspace = doc.find_child(root, "Workspace").unwrap();
+        doc.insert(workspace, InstanceBuilder::new("Folder").with_name(name))
+    }
+
+    #[test]
+    fn rollback_restores_clean_state_and_the_previous_redo_stack() {
+        let mut doc = Document::new_place();
+        let a = folder(&mut doc, "A");
+        let b = folder(&mut doc, "B");
+        assert!(doc.undo().is_some()); // B waits in redo; A remains live.
+        assert!(doc.dom.get_by_ref(b).is_none());
+        doc.mark_saved_at(doc.revision);
+        let before_revision = doc.revision;
+        let redo_label = doc.can_redo().map(str::to_string);
+        let checkpoint = doc.edit_checkpoint();
+        doc.rename(a, "Tentative");
+        assert!(doc.dirty());
+        assert!(doc.can_redo().is_none(), "a new edit normally clears redo");
+        doc.rollback_edit(checkpoint);
+        assert_eq!(doc.dom.get_by_ref(a).unwrap().name, "A");
+        assert!(!doc.dirty());
+        assert_eq!(doc.can_redo().map(str::to_string), redo_label);
+        assert!(doc.revision > before_revision, "cache invalidation revisions never move backwards");
+        assert!(doc.redo().is_some());
+        assert!(doc.dom.get_by_ref(b).is_some(), "the pre-transaction redo still works");
+    }
+
+    #[test]
+    fn rollback_keeps_an_already_dirty_document_dirty_and_preserves_earlier_undo() {
+        let mut doc = Document::new_place();
+        doc.mark_saved_at(doc.revision);
+        let a = folder(&mut doc, "A");
+        assert!(doc.dirty());
+        let earlier_undo = doc.can_undo().map(str::to_string);
+        let checkpoint = doc.edit_checkpoint();
+        doc.rename(a, "Tentative");
+        doc.rollback_edit(checkpoint);
+        assert_eq!(doc.dom.get_by_ref(a).unwrap().name, "A");
+        assert!(doc.dirty());
+        assert_eq!(doc.can_undo().map(str::to_string), earlier_undo);
+    }
+}

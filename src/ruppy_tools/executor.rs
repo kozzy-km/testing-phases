@@ -31,7 +31,6 @@ pub struct UndoToken {
     pub live_broadcast: bool,
 }
 
-#[derive(Debug)]
 pub enum Execution {
     Done(J),
     Sandbox(sandbox::Running),
@@ -206,7 +205,8 @@ fn class_schema(args: &J) -> Result<J, String> {
     let mut properties = BTreeMap::new();
     for current in db.superclasses_iter(desc) {
         for (key, prop) in &current.properties {
-            if !matches!(prop.kind, PropertyKind::Canonical { .. }) || properties.contains_key(key.as_str()) {
+            let key: &str = key.as_ref();
+            if !matches!(prop.kind, PropertyKind::Canonical { .. }) || properties.contains_key(key) {
                 continue;
             }
             let default = rustudio_core::doc::class_default(class, prop.name.as_ref())

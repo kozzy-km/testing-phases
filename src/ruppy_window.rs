@@ -29,6 +29,7 @@ use egui::{Color32, FontId, Pos2, Rect, RichText, Stroke, Vec2, pos2};
 use serde::{Deserialize, Serialize};
 
 use crate::motion;
+use rustudio_core::i18n::t as tr;
 
 // ------------------------------------------------------------------ palette
 const SHEET: Color32 = Color32::from_rgb(0x17, 0x16, 0x2f);
@@ -2205,7 +2206,7 @@ fn paint_thread_header(
 
     let busy = ed.ruppy.is_busy();
     let (status, status_color) = if busy {
-        (ed.ruppy.agent.status_label().unwrap_or("Thinking…").to_string(), ACCENT_HI)
+        (tr(ed.ruppy.agent.status_label().unwrap_or("Thinking…")).into_owned(), ACCENT_HI)
     } else if ed.ruppy.signed_in() {
         (rustudio_core::i18n::t("Online").into_owned(), GREEN)
     } else if ed.ruppy.auth_inflight() {
@@ -2644,9 +2645,9 @@ fn paint_composer(
     let has_additive = compose_additive(&st.settings).is_some();
     let busy = ed.ruppy.is_busy();
     let label = if busy {
-        ed.ruppy.agent.status_label().unwrap_or("Working on Studio…")
+        tr(ed.ruppy.agent.status_label().unwrap_or("Working on Studio…")).into_owned()
     } else {
-        "Studio Agent · permissions in Settings"
+        tr("Studio Agent · permissions in Settings").into_owned()
     };
     let compact = toolbar.width() < 510.0;
     let mut send_clicked = false;
@@ -2659,14 +2660,14 @@ fn paint_composer(
                 crate::plush::paint(ui.painter(), Rect::from_min_size(ui.cursor().min + Vec2::new(0.0, 3.0), Vec2::new(14.0, 14.0)), "sparkles", ACCENT);
             }
             ui.add_space(20.0);
-            ui.label(RichText::new(if compact && busy { "Agent active" } else { label }).font(crate::display::medium(9.5)).color(if busy { ACCENT_HI } else { MUTED }));
+            ui.label(RichText::new(if compact && busy { tr("Agent active").into_owned() } else { label }).font(crate::display::medium(9.5)).color(if busy { ACCENT_HI } else { MUTED }));
             if has_additive && !busy {
                 ui.add_space(6.0);
                 paint_additive_chip(ui, st, compact);
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if busy {
-                    stop_clicked = ui.add(egui::Button::new(RichText::new("Stop").font(crate::display::semibold(10.0)).color(TEXT)).fill(CARD_HI).corner_radius(10.0)).on_hover_text("Stop this turn and any bounded Play test").clicked();
+                    stop_clicked = ui.add(egui::Button::new(RichText::new(tr("Stop")).font(crate::display::semibold(10.0)).color(TEXT)).fill(CARD_HI).corner_radius(10.0)).on_hover_text(tr("Stop this turn and any bounded Play test")).clicked();
                 } else {
                     send_clicked = paint_send_button(ui, ed);
                 }
@@ -2802,7 +2803,7 @@ fn paint_empty_chat(ui: &mut egui::Ui, st: &mut State, ed: &mut crate::app::Edit
         ui.add_space(3.0);
         ui.label(
             RichText::new(rustudio_core::i18n::t(
-                "Ask about Luau, debug an error, or plan your next mechanic.",
+                "Ask Ruppy to build, inspect, debug or test your place.",
             ))
             .font(crate::display::regular(10.5))
             .color(MUTED),
@@ -2811,8 +2812,8 @@ fn paint_empty_chat(ui: &mut egui::Ui, st: &mut State, ed: &mut crate::app::Edit
 
         let starters = [
             ("terminal", rustudio_core::i18n::t("What does this script do?").into_owned()),
-            ("sparkles", rustudio_core::i18n::t("Give me a script idea for my place").into_owned()),
-            ("list-details", rustudio_core::i18n::t("Explain the error in the Output").into_owned()),
+            ("sparkles", rustudio_core::i18n::t("Build a small obby checkpoint system in my place").into_owned()),
+            ("list-details", rustudio_core::i18n::t("Inspect my place and fix the Output errors").into_owned()),
         ];
         let card_w = (ui.available_width() - 16.0).min(460.0).max(220.0);
         for (icon, prompt) in starters {
@@ -3084,8 +3085,8 @@ fn permission_row(
                 crate::plush::paint(ui.painter(), Rect::from_min_size(ui.cursor().min, Vec2::new(16.0, 16.0)), icon, ACCENT);
                 ui.add_space(20.0);
                 ui.vertical(|ui| {
-                    ui.label(RichText::new(title).font(crate::display::semibold(11.0)).color(TEXT));
-                    ui.label(RichText::new(detail).font(crate::display::regular(9.5)).color(FAINT));
+                    ui.label(RichText::new(tr(title)).font(crate::display::semibold(11.0)).color(TEXT));
+                    ui.label(RichText::new(tr(detail)).font(crate::display::regular(9.5)).color(FAINT));
                 });
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let text = match *mode {
@@ -3094,12 +3095,12 @@ fn permission_row(
                         PermissionMode::Deny => "Deny",
                     };
                     egui::ComboBox::from_id_salt(("ruppy.permission", title))
-                        .selected_text(RichText::new(text).font(crate::display::medium(10.0)))
+                        .selected_text(RichText::new(tr(text)).font(crate::display::medium(10.0)))
                         .width(132.0)
                         .show_ui(ui, |ui| {
-                            dirty |= ui.selectable_value(mode, PermissionMode::Ask, "Ask every time").changed();
-                            dirty |= ui.selectable_value(mode, PermissionMode::Allow, "Allow").changed();
-                            dirty |= ui.selectable_value(mode, PermissionMode::Deny, "Deny").changed();
+                            dirty |= ui.selectable_value(mode, PermissionMode::Ask, tr("Ask every time")).changed();
+                            dirty |= ui.selectable_value(mode, PermissionMode::Allow, tr("Allow")).changed();
+                            dirty |= ui.selectable_value(mode, PermissionMode::Deny, tr("Deny")).changed();
                         });
                 });
             });
@@ -3137,7 +3138,7 @@ fn paint_agent_activity(ui: &mut egui::Ui, agent: &crate::ruppy_tools::Agent, wi
                         ui.painter().circle_filled(ui.cursor().min + Vec2::new(4.0, 7.0), 3.0, color);
                         ui.add_space(12.0);
                         ui.label(RichText::new(&activity.summary).font(crate::display::medium(10.0)).color(TEXT));
-                        ui.label(RichText::new(label).font(crate::display::regular(9.0)).color(color));
+                        ui.label(RichText::new(tr(label)).font(crate::display::regular(9.0)).color(color));
                         if let Some(ms) = activity.elapsed_ms {
                             ui.label(RichText::new(if ms >= 1_000 { format!("{:.1}s", ms as f64 / 1_000.0) } else { format!("{ms}ms") }).font(crate::display::regular(8.5)).color(FAINT));
                         }
@@ -3169,7 +3170,7 @@ fn paint_agent_interaction(ui: &mut egui::Ui, ed: &mut crate::app::Editor, width
                 .inner_margin(egui::Margin::symmetric(13, 11))
                 .show(ui, |ui| {
                     ui.set_max_width((width - indent - 26.0).max(230.0));
-                    ui.label(RichText::new(if approval.live_warning { "LIVE TEAM CREATE PERMISSION" } else { "PERMISSION REQUEST" }).font(crate::display::extrabold(9.0)).color(if approval.live_warning { RED } else { ACCENT_HI }));
+                    ui.label(RichText::new(tr(if approval.live_warning { "LIVE TEAM CREATE PERMISSION" } else { "PERMISSION REQUEST" })).font(crate::display::extrabold(9.0)).color(if approval.live_warning { RED } else { ACCENT_HI }));
                     ui.add_space(3.0);
                     ui.label(RichText::new(&approval.summary).font(crate::display::semibold(12.0)).color(TEXT));
                     if !approval.detail.is_empty() {
@@ -3184,16 +3185,16 @@ fn paint_agent_interaction(ui: &mut egui::Ui, ed: &mut crate::app::Editor, width
                             });
                     }
                     if approval.destructive {
-                        ui.label(RichText::new("This changes instances or deletes data. Review the paths before allowing.").font(crate::display::regular(9.5)).color(MUTED));
+                        ui.label(RichText::new(tr("This changes instances or deletes data. Review the paths before allowing.")).font(crate::display::regular(9.5)).color(MUTED));
                     }
                     ui.add_space(7.0);
                     ui.horizontal_wrapped(|ui| {
-                        if ui.add(egui::Button::new(RichText::new("Allow once").color(Color32::WHITE)).fill(ACCENT_DEEP).corner_radius(9.0)).clicked() {
+                        if ui.add(egui::Button::new(RichText::new(tr("Allow once")).color(Color32::WHITE)).fill(ACCENT_DEEP).corner_radius(9.0)).clicked() {
                             decision = Some(ApprovalDecision::Once);
                         }
-                        if ui.button("Allow for this chat").clicked() { decision = Some(ApprovalDecision::Session); }
-                        if ui.button("Always allow").on_hover_text("Saved on this device in Ruppy Settings").clicked() { decision = Some(ApprovalDecision::Always); }
-                        if ui.add(egui::Button::new(RichText::new("Deny").color(RED)).corner_radius(9.0)).clicked() { decision = Some(ApprovalDecision::Deny); }
+                        if ui.button(tr("Allow for this chat")).clicked() { decision = Some(ApprovalDecision::Session); }
+                        if ui.button(tr("Always allow")).on_hover_text(tr("Saved on this device in Ruppy Settings")).clicked() { decision = Some(ApprovalDecision::Always); }
+                        if ui.add(egui::Button::new(RichText::new(tr("Deny")).color(RED)).corner_radius(9.0)).clicked() { decision = Some(ApprovalDecision::Deny); }
                     });
                 });
         });
@@ -3212,7 +3213,7 @@ fn paint_agent_interaction(ui: &mut egui::Ui, ed: &mut crate::app::Editor, width
                 .inner_margin(egui::Margin::symmetric(13, 11))
                 .show(ui, |ui| {
                     ui.set_max_width((width - indent - 26.0).max(230.0));
-                    ui.label(RichText::new("RUPPY ASKS").font(crate::display::extrabold(9.0)).color(ACCENT_HI));
+                    ui.label(RichText::new(tr("RUPPY ASKS")).font(crate::display::extrabold(9.0)).color(ACCENT_HI));
                     ui.add_space(4.0);
                     ui.label(RichText::new(&question.question).font(crate::display::semibold(11.5)).color(TEXT));
                     ui.add_space(7.0);
@@ -3231,14 +3232,15 @@ fn paint_agent_interaction(ui: &mut egui::Ui, ed: &mut crate::app::Editor, width
                                     }
                                 });
                             }).response.interact(egui::Sense::click());
-                        response.clone().on_hover_cursor(egui::CursorIcon::PointingHand);
-                        if response.clicked() { answer = Some((Some(option.id.clone()), option.label.clone())); }
+                        let clicked = response.clicked();
+                        response.on_hover_cursor(egui::CursorIcon::PointingHand);
+                        if clicked { answer = Some((Some(option.id.clone()), option.label.clone())); }
                         ui.add_space(5.0);
                     }
                     if question.allow_custom {
-                        let edit = ui.add(egui::TextEdit::singleline(&mut ed.ruppy.agent.question_draft).hint_text("Or write a different answer…").desired_width(f32::INFINITY));
+                        let edit = ui.add(egui::TextEdit::singleline(&mut ed.ruppy.agent.question_draft).hint_text(tr("Or write a different answer…")).desired_width(f32::INFINITY));
                         let enter = edit.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                        if ui.button("Send answer").clicked() || enter {
+                        if ui.button(tr("Send answer")).clicked() || enter {
                             answer = Some((None, ed.ruppy.agent.question_draft.clone()));
                         }
                     }
