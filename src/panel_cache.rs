@@ -276,7 +276,9 @@ impl Editor {
             _ => return None,
         };
         let panel = slot.take()?;
-        Some((panel.paint.layer(), panel.paint.shapes().to_vec()))
+        // The exit fader changes alpha every frame. Source paint keeps text
+        // galleys shared and avoids cloning the retained mesh vertices.
+        Some((panel.paint.layer(), panel.paint.source_shapes().to_vec()))
     }
 
     fn panel_inactive(&self, ctx: &Context, area: Rect, tab: Tab) -> bool {
@@ -521,14 +523,51 @@ mod tests {
         let second = ctx.run_ui(Default::default(), |_| {
             ctx.replay_ui_snapshot_faded(&cache, 0.5);
         });
-        let mut replay_peak = 0;
-        for clipped in &second.shapes {
-            if let egui::epaint::Shape::Mesh(mesh) = &clipped.shape {
-                replay_peak = replay_peak.max(mesh.vertices.iter().map(|v| v.color.a()).max().unwrap_or(0));
+        let replay_alpha = second.shapes.iter().find_map(|cs| match &cs.shape {
+            egui::epaint::Shape::Rect(r) => Some(r.fill.a()),
+            _ => None,
+        });
+        assert!(
+            replay_alpha.is_some_and(|a| (127..=128).contains(&a)),
+            "source replay must fade once without cloning retained meshes"
+        );
+        second.drop_without_applying_deltas();
+    }
+
+    #[test]
+    fn faded_text_keeps_its_cached_galley_and_applies_placeholder_alpha_once() {
+        let ctx = Context::default();
+        rustudio_engine::ti::install(&ctx);
+        let mut cached = None;
+        let output = ctx.run_ui(Default::default(), |ui| {
+            let galley = ui.painter().layout_no_wrap(
+                "Explorer and Properties text".into(),
+                egui::FontId::proportional(14.0),
+                egui::Color32::PLACEHOLDER,
+            );
+            cached = Some(galley.clone());
+            let mut painter = ui.painter().clone();
+            painter.multiply_opacity(0.5);
+            painter.galley(egui::Pos2::ZERO, galley, egui::Color32::WHITE);
+        });
+        let cached = cached.expect("galley laid out");
+        let text = output.shapes.iter().find_map(|cs| match &cs.shape {
+            egui::epaint::Shape::Text(text) => Some(text),
+            _ => None,
+        }).expect("text shape emitted");
+        assert!(Arc::ptr_eq(&cached, &text.galley), "a fade must not clone cached glyph meshes");
+        assert_eq!(text.opacity_factor, 0.5);
+        assert_eq!(text.fallback_color, egui::Color32::WHITE);
+        let primitives = ctx.tessellate(output.shapes.clone(), output.pixels_per_point);
+        let mut alphas = Vec::new();
+        for p in primitives {
+            if let egui::epaint::Primitive::Mesh(mesh) = p.primitive {
+                alphas.extend(mesh.vertices.iter().map(|v| v.color.a()));
             }
         }
-        assert!((127..=128).contains(&replay_peak), "replay must not compound the first frame's alpha");
-        second.drop_without_applying_deltas();
+        assert!(!alphas.is_empty());
+        assert!(alphas.into_iter().all(|a| a == 128), "placeholder text must fade exactly once");
+        output.drop_without_applying_deltas();
     }
 
     #[test]

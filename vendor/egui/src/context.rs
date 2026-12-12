@@ -266,6 +266,11 @@ pub struct UiSnapshotStart {
 /// placement, styling, or fonts change.
 pub struct UiSnapshot {
     layer: LayerId,
+    /// Neutral source paint for faded or translated replays. Keeping galleys
+    /// and rects at this level avoids cloning every retained mesh vertex just
+    /// to change alpha or position during an animation.
+    source: Vec<ClippedShape>,
+    /// Pre-tessellated neutral paint for an exact, stationary replay.
     shapes: Vec<ClippedShape>,
     widgets: Vec<WidgetRect>,
 }
@@ -283,6 +288,12 @@ impl UiSnapshot {
     /// The group's paint, in draw order.
     pub fn shapes(&self) -> &[ClippedShape] {
         &self.shapes
+    }
+
+    /// Neutral, untessellated paint for a closing or moving surface. Galleys
+    /// remain `Arc`-shared; normal frame tessellation applies alpha and moves.
+    pub fn source_shapes(&self) -> &[ClippedShape] {
+        &self.source
     }
 }
 
@@ -1106,26 +1117,31 @@ impl Context {
     /// Capture the widgets in this group if they did not request a repaint.
     /// The group's paint and hit targets must all be on the indicated layer.
     pub fn end_ui_snapshot(&self, start: UiSnapshotStart) -> Option<UiSnapshot> {
-        let mut snapshot = self.write(|ctx| {
+        let snapshot = self.write(|ctx| {
             let vp = ctx.viewport();
             if vp.repaint.causes.len() != start.repaint_requests {
                 return None;
             }
             Some(UiSnapshot {
                 layer: start.layer,
-                shapes: vp.graphics.get(start.layer)?.all_entries().skip(start.shapes).cloned().collect(),
+                source: vp.graphics.get(start.layer)?.all_entries().skip(start.shapes).cloned().collect(),
+                shapes: Vec::new(),
                 widgets: vp.this_pass.widgets.get_layer(start.layer).skip(start.widgets).copied().collect(),
             })
         })?;
-        let shapes = std::mem::take(&mut snapshot.shapes);
-        snapshot.shapes = self.tessellate(shapes, self.pixels_per_point()).into_iter().map(|primitive| {
+        Some(self.tessellate_ui_snapshot(snapshot))
+    }
+
+    fn tessellate_ui_snapshot(&self, mut snapshot: UiSnapshot) -> UiSnapshot {
+        let source = snapshot.source.clone();
+        snapshot.shapes = self.tessellate(source, self.pixels_per_point()).into_iter().map(|primitive| {
             let shape = match primitive.primitive {
                 epaint::Primitive::Mesh(mesh) => epaint::Shape::mesh(mesh),
                 epaint::Primitive::Callback(callback) => epaint::Shape::Callback(callback),
             };
             ClippedShape { clip_rect: primitive.clip_rect, shape }
         }).collect();
-        Some(snapshot)
+        snapshot
     }
 
     /// Reuse an inactive group's paint and keep its hit targets registered.
@@ -4490,11 +4506,7 @@ fn warn_if_rect_changes_id(
 }
 
 fn multiply_snapshot_opacity(shape: &mut epaint::Shape, opacity: f32) {
-    epaint::shape_transform::adjust_colors(shape, move |color| {
-        if *color != Color32::PLACEHOLDER {
-            *color = color.gamma_multiply(opacity);
-        }
-    });
+    epaint::shape_transform::multiply_opacity(shape, opacity);
 }
 
 fn snapshot_opacity(opacity: f32) -> f32 {
@@ -4516,7 +4528,7 @@ impl Context {
         self.write(|ctx| {
             let vp = ctx.viewport();
             let list = vp.graphics.entry(snapshot.layer);
-            for clipped in &snapshot.shapes {
+            for clipped in &snapshot.source {
                 let mut shape = clipped.shape.clone();
                 multiply_snapshot_opacity(&mut shape, opacity);
                 list.add(clipped.clip_rect, shape);
@@ -4536,30 +4548,23 @@ impl Context {
         if opacity >= 0.999 {
             return self.end_ui_snapshot(start);
         }
-        let mut snapshot = self.write(|ctx| {
+        let snapshot = self.write(|ctx| {
             let vp = ctx.viewport();
             if vp.repaint.causes.len() != start.repaint_requests {
                 return None;
             }
-            let shapes = vp.graphics.get(start.layer)?.all_entries().skip(start.shapes).cloned().collect();
+            let source = vp.graphics.get(start.layer)?.all_entries().skip(start.shapes).cloned().collect();
             for clipped in vp.graphics.entry(start.layer).entries_mut_from(start.shapes) {
                 multiply_snapshot_opacity(&mut clipped.shape, opacity);
             }
             Some(UiSnapshot {
                 layer: start.layer,
-                shapes,
+                source,
+                shapes: Vec::new(),
                 widgets: vp.this_pass.widgets.get_layer(start.layer).skip(start.widgets).copied().collect(),
             })
         })?;
-        let shapes = std::mem::take(&mut snapshot.shapes);
-        snapshot.shapes = self.tessellate(shapes, self.pixels_per_point()).into_iter().map(|primitive| {
-            let shape = match primitive.primitive {
-                epaint::Primitive::Mesh(mesh) => epaint::Shape::mesh(mesh),
-                epaint::Primitive::Callback(callback) => epaint::Shape::Callback(callback),
-            };
-            ClippedShape { clip_rect: primitive.clip_rect, shape }
-        }).collect();
-        Some(snapshot)
+        Some(self.tessellate_ui_snapshot(snapshot))
     }
 
     /// Replay a captured snapshot moved by `delta` and clipped to `clip`.
@@ -4575,7 +4580,7 @@ impl Context {
             let vp = ctx.viewport();
             let list = vp.graphics.entry(snapshot.layer);
             let t = TSTransform::from_translation(delta);
-            for shape in &snapshot.shapes {
+            for shape in &snapshot.source {
                 let mut shape = shape.clone();
                 shape.transform(t);
                 shape.clip_rect = shape.clip_rect.intersect(clip);
@@ -4620,6 +4625,7 @@ mod test {
         };
         let snapshot = UiSnapshot {
             layer,
+            source: vec![shape.clone()],
             shapes: vec![shape],
             widgets: vec![widget],
         };
@@ -4639,6 +4645,43 @@ mod test {
             output.shapes.iter().all(|cs| clip.contains_rect(cs.clip_rect)),
             "the replayed clips stay inside the panel's new bounds"
         );
+    }
+
+    #[test]
+    fn faded_text_shares_its_cached_galley_and_applies_alpha_once() {
+        use super::{Color32, FontId, Pos2};
+        use std::sync::Arc;
+
+        let ctx = Context::default();
+        let mut cached = None;
+        let output = ctx.run_ui(Default::default(), |ui| {
+            let galley = ui.painter().layout_no_wrap(
+                "Explorer and Properties text".into(),
+                FontId::proportional(14.0),
+                Color32::PLACEHOLDER,
+            );
+            cached = Some(galley.clone());
+            let mut painter = ui.painter().clone();
+            painter.multiply_opacity(0.5);
+            painter.galley(Pos2::ZERO, galley, Color32::WHITE);
+        });
+        let cached = cached.expect("galley laid out");
+        let text = output.shapes.iter().find_map(|cs| match &cs.shape {
+            epaint::Shape::Text(text) => Some(text),
+            _ => None,
+        }).expect("text shape emitted");
+        assert!(Arc::ptr_eq(&cached, &text.galley), "a fade must not clone cached glyph meshes");
+        assert_eq!(text.opacity_factor, 0.5);
+        assert_eq!(text.fallback_color, Color32::WHITE, "fallback alpha is applied by opacity_factor, not twice");
+
+        let primitives = ctx.tessellate(output.shapes.clone(), output.pixels_per_point);
+        let vertices: Vec<_> = primitives.iter().filter_map(|p| match &p.primitive {
+            epaint::Primitive::Mesh(mesh) => Some(mesh.vertices.iter()),
+            _ => None,
+        }).flatten().collect();
+        assert!(!vertices.is_empty());
+        assert!(vertices.iter().all(|v| v.color.a() == 128), "placeholder text must fade exactly once");
+        output.drop_without_applying_deltas();
     }
 
     #[test]
