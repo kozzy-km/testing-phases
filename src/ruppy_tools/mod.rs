@@ -319,11 +319,26 @@ impl Agent {
     fn complete(&mut self, call_id: &str, mut result: J) {
         // Bound pathological native output before it can enter model history.
         if serde_json::to_vec(&result).map(|v| v.len() > 300 * 1024).unwrap_or(true) {
-            let ok = result.get("ok").and_then(J::as_bool).unwrap_or(false);
-            let text = serde_json::to_string_pretty(&result).unwrap_or_default();
-            let mut end = 260 * 1024;
-            while end > 0 && !text.is_char_boundary(end) { end -= 1; }
-            result = json!({"ok":ok,"truncated":true,"text":format!("{}…",&text[..end])});
+            if let Some(source) = result.get("source").and_then(J::as_str) {
+                // Never flatten a script read into pretty-printed text: that
+                // drops the path/hash/revision the model needs and can make a
+                // transport truncation look like source code. Keep metadata,
+                // omit the payload and require a smaller read_script range.
+                let omitted = source.len();
+                if let Some(map) = result.as_object_mut() {
+                    map.remove("source");
+                    map.insert("ok".into(), J::Bool(false));
+                    map.insert("truncated".into(), J::Bool(true));
+                    map.insert("source_bytes_omitted".into(), json!(omitted));
+                    map.insert("error".into(), json!("The encoded script result exceeded 300 KiB; call read_script again with a smaller start_line/end_line range"));
+                }
+            } else {
+                let ok = result.get("ok").and_then(J::as_bool).unwrap_or(false);
+                let text = serde_json::to_string_pretty(&result).unwrap_or_default();
+                let mut end = 260 * 1024;
+                while end > 0 && !text.is_char_boundary(end) { end -= 1; }
+                result = json!({"ok":ok,"truncated":true,"text":format!("{}…",&text[..end])});
+            }
         }
         if let Some(activity) = self.activity_mut(call_id) {
             activity.elapsed_ms = Some(activity.started.elapsed().as_millis());
@@ -661,6 +676,25 @@ mod tests {
         assert_eq!(result["revision"], 11);
         assert_eq!(result["source"]["omitted_after_use"], true);
         assert_eq!(exchanges[2]["content"].as_str(), Some(patch_raw.as_str()), "the new patch call must not be compacted before it executes");
+    }
+
+    #[test]
+    fn oversized_encoded_script_result_keeps_patch_metadata_and_requests_a_range() {
+        let mut agent = Agent::default();
+        agent.begin(1, 7);
+        agent.accept_tool(ToolCall { id: "read-big".into(), name: "read_script".into(), arguments: json!({"path":"ServerScriptService.Big"}) }, "{}");
+        let source = "--\n".repeat(100_000); // 300,000 raw bytes, >400,000 JSON-escaped bytes
+        agent.complete("read-big", json!({"ok":true,"path":"ServerScriptService.Big","source":source,"sha256":"abc123","revision":19}));
+        let content = agent.exchanges().last().unwrap()["content"].as_str().unwrap();
+        let open = content.find("<ruppy_tool_result>\n").unwrap() + "<ruppy_tool_result>\n".len();
+        let close = content.rfind("\n</ruppy_tool_result>").unwrap();
+        let envelope: J = serde_json::from_str(&content[open..close]).unwrap();
+        let result = &envelope["result"];
+        assert_eq!(result["ok"], false);
+        assert_eq!(result["sha256"], "abc123");
+        assert_eq!(result["revision"], 19);
+        assert!(result.get("source").is_none());
+        assert!(result["error"].as_str().unwrap().contains("smaller start_line/end_line"));
     }
 
     #[test]

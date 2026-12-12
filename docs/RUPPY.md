@@ -63,7 +63,9 @@ Luau, Play tests and focused user questions. Important editing guarantees:
   script buffer; commit those drafts through Studio when ready. Structural live
   edits require the separate Live permission above.
 
-Script source is capped at 256 KiB per operation. A scene transaction accepts up
+Script source is capped at 256 KiB per operation; `read_script` also caps the
+JSON-encoded excerpt at 256 KiB so escaping cannot overflow the tool envelope
+(use `start_line`/`end_line` for large files). A scene transaction accepts up
 to 300 nodes and 640 KiB of JSON. These are defensive ceilings, not a target for
 one model response: large systems should be built as separate modules and small
 changes should use `patch_script`.

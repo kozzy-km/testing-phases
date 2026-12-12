@@ -251,8 +251,10 @@ fn read_script(ed: &Editor, args: &J) -> Result<J, String> {
         return Err(format!("Invalid line range {start}..={end}; script has {} lines", source.lines().count()));
     }
     let excerpt = if all_lines.is_empty() { String::new() } else { all_lines[start - 1..end.min(all_lines.len())].concat() };
-    if excerpt.len() > MAX_SCRIPT_BYTES {
-        return Err("The requested excerpt is too large; request a smaller line range".into());
+    if excerpt.len() > MAX_SCRIPT_BYTES
+        || serde_json::to_vec(&excerpt).map(|v| v.len() > MAX_SCRIPT_BYTES).unwrap_or(true)
+    {
+        return Err("The requested excerpt exceeds the 256 KiB JSON-encoded read budget; request a smaller line range".into());
     }
     Ok(json!({
         "ok":true,"path":tree::path(&ed.game.doc,r),"id":tree::id(r),"class":class,

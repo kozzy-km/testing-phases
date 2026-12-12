@@ -837,6 +837,29 @@ jobs:
           print(json.dumps(summary, indent=2))
           PYEOF
 
+      - name: Annotate harness failures without requiring artifact downloads
+        if: failure()
+        run: |
+          python3 - <<'PYEOF'
+          import json
+          from pathlib import Path
+          root = Path("harness")
+          report = root / "self-test.json"
+          if report.exists():
+              try:
+                  data = json.loads(report.read_text())
+                  for step in data.get("steps", []):
+                      if not step.get("passed"):
+                          print(f"::error::Ruppy self-test {step.get('step')}: {json.dumps(step.get('detail'))[:4000]}")
+              except Exception as e:
+                  print(f"::error::Unreadable Ruppy self-test report: {e}")
+          for log in sorted(root.glob("*.log")):
+              lines = log.read_text(errors="replace").splitlines()
+              print(f"::error::--- {log} (last {min(30, len(lines))} lines) ---")
+              for line in lines[-30:]:
+                  print(f"::error::| {line[:4000]}")
+          PYEOF
+
       - name: Upload Ruppy harness evidence
         if: always()
         uses: actions/upload-artifact@v4

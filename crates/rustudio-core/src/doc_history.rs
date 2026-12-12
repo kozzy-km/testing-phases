@@ -64,6 +64,10 @@ struct Recording {
 pub struct EditCheckpoint {
     undo_len: usize,
     redo: Vec<Command>,
+    /// Redo commands for Create/Remove point at instances in limbo. A new
+    /// tentative edit clears redo and GCs those instances, so commands alone
+    /// are not a complete checkpoint. Skip this clone when redo is empty.
+    limbo: Option<rbx_dom_weak::WeakDom>,
     was_clean: bool,
 }
 
@@ -408,7 +412,12 @@ impl Document {
 
     /// Captures enough history to make a native multi-operation edit atomic.
     pub fn edit_checkpoint(&self) -> EditCheckpoint {
-        EditCheckpoint { undo_len: self.undo.len(), redo: self.redo.clone(), was_clean: !self.dirty() }
+        EditCheckpoint {
+            undo_len: self.undo.len(),
+            redo: self.redo.clone(),
+            limbo: (!self.redo.is_empty()).then(|| self.limbo.clone()),
+            was_clean: !self.dirty(),
+        }
     }
 
     /// Rolls back to `checkpoint`, restoring the redo stack that the first
@@ -419,6 +428,11 @@ impl Document {
             let _ = self.undo();
         }
         self.redo = checkpoint.redo;
+        if let Some(limbo) = checkpoint.limbo {
+            // Also drops tentative Creates that the undos above moved to limbo.
+            self.limbo = limbo;
+        }
+        self.gc_limbo();
         if checkpoint.was_clean {
             self.mark_saved_at(self.revision);
         }
@@ -669,11 +683,14 @@ mod edit_checkpoint_tests {
         let before_revision = doc.revision;
         let redo_label = doc.can_redo().map(str::to_string);
         let checkpoint = doc.edit_checkpoint();
+        let tentative = folder(&mut doc, "TentativeFolder");
         doc.rename(a, "Tentative");
         assert!(doc.dirty());
         assert!(doc.can_redo().is_none(), "a new edit normally clears redo");
         doc.rollback_edit(checkpoint);
         assert_eq!(doc.dom.get_by_ref(a).unwrap().name, "A");
+        assert!(doc.dom.get_by_ref(tentative).is_none());
+        assert!(doc.limbo.get_by_ref(tentative).is_none(), "aborted Creates must not leak into limbo");
         assert!(!doc.dirty());
         assert_eq!(doc.can_redo().map(str::to_string), redo_label);
         assert!(doc.revision > before_revision, "cache invalidation revisions never move backwards");
