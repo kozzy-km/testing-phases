@@ -1035,24 +1035,25 @@ pub(crate) fn show(ed: &mut crate::app::Editor, ctx: &egui::Context) {
         if opacity < 1.0 {
             ui.multiply_opacity(opacity);
         }
-        paint_window(ui, ed, &mut st, rect, anim, &mut close);
+        paint_window(ui, ed, &mut st, rect, anim, &mut close)
     });
     if let Some(r) = &resp {
         crate::exit_fx::handled(r.response.layer_id);
     }
     if let Some(r) = resp.filter(|_| live) {
-        let handles = r.inner;
-        paint_window_handles(ctx, &mut st, r.response.layer_id, rect, handles, opacity);
-        // Ruppy is painted after App's normal mobile-window collection pass.
-        // Publish its handles directly for next frame's Android raw-input hook,
-        // otherwise a quick finger drag is classified as a ScrollArea fling.
-        for zone in handles.touch_zones() {
-            if zone.is_positive() && !ed.game.touch.zones.direct_drag.contains(&zone) {
-                ed.game.touch.zones.direct_drag.push(zone);
+        if let Some(handles) = r.inner {
+            paint_window_handles(ctx, &mut st, r.response.layer_id, rect, handles, opacity);
+            // Ruppy is painted after App's normal mobile-window collection pass.
+            // Publish its handles directly for next frame's Android raw-input hook,
+            // otherwise a quick finger drag is classified as a ScrollArea fling.
+            for zone in handles.touch_zones() {
+                if zone.is_positive() && !ed.game.touch.zones.direct_drag.contains(&zone) {
+                    ed.game.touch.zones.direct_drag.push(zone);
+                }
             }
-        }
-        if !ed.game.touch.zones.ui.contains(&rect) {
-            ed.game.touch.zones.ui.push(rect);
+            if !ed.game.touch.zones.ui.contains(&rect) {
+                ed.game.touch.zones.ui.push(rect);
+            }
         }
     }
     if live && close {

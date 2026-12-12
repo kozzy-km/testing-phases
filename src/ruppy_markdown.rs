@@ -787,6 +787,7 @@ pub fn render(ui: &mut egui::Ui, text: &str, max_width: f32, skin: &Skin, stream
 #[cfg(test)]
 mod tests {
     use super::*;
+    use egui::Pos2;
 
     fn texts(spans: &[Span]) -> Vec<&str> {
         spans.iter().map(|s| s.text.as_str()).collect()
