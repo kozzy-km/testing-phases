@@ -1967,3 +1967,52 @@ ojo.
 El Dev Log y el reporte actual son la base: ver `docs/DEVICE_VERIFICATION.md`
 (sección "La capa perceptual"). Nada de este ladrillo se observa en device —
 córralo, orbite, y confirmá que no hay regresión.
+
+---
+
+## 7. La regresión volvió — esta vez eran las marcas que faltaban
+
+Después de la ronda del §6, el dip regresó “al cambiar de tabs (Avatar–UI) o al
+animar abrir/cerrar Explorer/Properties”. La causa ya no estaba en los
+gobernadores ni en los governors de tile/bloom: estaba en el **contrato de
+`ui_anim`**.
+
+El viewport reutiliza la textura de escena cacheada cuando el frame está
+animando chrome (`ui_anim_now`) **y** la escena no cambió (firma
+`(journal, cámara)` igual). Ese contrato existe desde el §6, pero solo lo
+cumplían los caminos que llamaban a `motion::mark_ui_anim` a mano: el chase de
+altura del ribbon, la entrada/salida de paneles (`panel_fx`), las listas
+(`list_fx`), el swap de contenido del ribbon y el `use` explícito de
+`bool_eased`… y ahí estaba el hueco:
+
+**Todas las animaciones construidas sobre `motion::{hover, press, flip,
+presence, spring_presence, spring_value}` no marcaban nada.** Cada una de esas
+funciones es un `animate_bool_with_time_and_easing` de egui que pide repaint
+mientras viaja — o sea, cada frame de un hover, un press, el pill activo de
+cualquier botón y el "pop" del tab se repaintaba… y como `ui_anim_now` era
+falso, el viewport **re-renderizaba el mundo entero en cada uno de esos
+frames**. Un switch de tab dispara a la vez el pill deslizante, el pop del
+tab, la fade del row y un puñado de hovers: decenas de frames seguidos con el
+full 3D + lighting gather + GPU upload, que es exactamente el "cayó a 11 fps
+al cambiar de pestaña".
+
+**Arreglo (esta rama):** `bool_eased` marca `mark_ui_anim` siempre que la
+evaluación quede fuera del polo de reposo (`eased != 1.0` con target on,
+`eased != 0.0` con target off — los tres easings usados son exactamente 0/1
+solo en reposo). `motion::value` (el pill del ribbon vía
+`animate_value_with_time`) hace lo propio cuando `v != target`. Cubre además,
+gratis, cualquier animación futura construida sobre esos dos primitivos.
+
+Los toggles de panel ya marcaban (app.rs `panel_requests`, el frame del click)
+y las entradas/salidas de `panel_fx` también, así que el camino de
+Explorer/Properties queda cubierto por el mismo contrato; la cobertura
+0→1 del hover/press era lo que faltaba.
+
+Nada nuevo se repinta: egui ya pedía el repaint durante el viaje; la marca
+solo le dice al viewport "no es evidencia, reusa tu caché". En Play nunca se
+reusa (is_playing inhibe el camino), y un frame con escena cambiada corta
+por la firma `ui_anim_sig`.
+
+Pendiente de device: medir el 1% low con el preset del usuario (si sigue
+cayendo, el overlay lo dirá — hay que mirar `Frame` vs `CPU` en la caída: CPU
+alto = chrome; CPU bajo y frame alto = GPU/driver o governor).
