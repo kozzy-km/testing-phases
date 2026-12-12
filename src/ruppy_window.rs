@@ -3807,6 +3807,17 @@ mod tests {
             self.step(vec![button(at, false)]);
         }
 
+        /// Finish the window spring in one step where a gesture needs the
+        /// sheet's settled position (the production `show` springs over frames).
+        fn settle_sheet(&mut self) {
+            if self.st.maximized {
+                self.st.target = max_size(self.screen);
+                self.st.pos = Some(self.screen.min.to_vec2() + Vec2::splat(8.0));
+            }
+            self.st.size = self.st.target;
+            self.step(Vec::new());
+        }
+
         fn mouse_drag(&mut self, start: Pos2, moves: &[Vec2]) {
             self.step(vec![Event::PointerMoved(start)]);
             self.step(vec![button(start, true)]);
@@ -3905,10 +3916,18 @@ mod tests {
         fx.click(at);
         assert!(fx.st.maximized);
         assert!(fx.st.restore.is_some());
-        fx.click(at);
-        fx.click(at);
+
+        fx.settle_sheet();
+        let maximized_at = fx.rect().min + Vec2::new(150.0, 38.0);
+        // egui classifies a third click within 2 * 0.3 s as a triple-click;
+        // restoring is a separate double-click gesture on the moved header.
+        fx.time += 0.7;
+        fx.click(maximized_at);
+        fx.click(maximized_at);
         assert!(!fx.st.maximized);
         close_vec(fx.st.target, before);
+        fx.settle_sheet();
+        close_vec(fx.st.pos.unwrap(), Vec2::new(180.0, 100.0));
     }
 
     #[test]
