@@ -429,9 +429,9 @@ fn stream_reveal(ui: &egui::Ui, id: Id, blocks: &[Block], streaming: bool) -> Op
     if !streaming || !crate::motion::enabled() {
         ui.ctx().data_mut(|d| {
             d.remove_temp::<StreamArrivals>(id);
-            let active = d.get_temp::<Id>(active_stream_slot());
+            let active = d.get_temp::<Option<Id>>(active_stream_slot()).flatten();
             if streaming || active == Some(id) {
-                d.remove_temp::<Id>(active_stream_slot());
+                d.remove_temp::<Option<Id>>(active_stream_slot());
                 if let Some(old) = active {
                     d.remove_temp::<StreamArrivals>(old);
                 }
@@ -440,12 +440,12 @@ fn stream_reveal(ui: &egui::Ui, id: Id, blocks: &[Block], streaming: bool) -> Op
         return None;
     }
     ui.ctx().data_mut(|d| {
-        let previous = d.get_temp::<Id>(active_stream_slot());
+        let previous = d.get_temp::<Option<Id>>(active_stream_slot()).flatten();
         if previous != Some(id) {
             if let Some(old) = previous {
                 d.remove_temp::<StreamArrivals>(old);
             }
-            d.insert_temp(active_stream_slot(), id);
+            d.insert_temp(active_stream_slot(), Some(id));
         }
     });
     let char_count = blocks.iter().map(block_chars).sum::<usize>();
@@ -1085,7 +1085,7 @@ mod tests {
             assert!(ctx.data(|d| d.get_temp::<StreamArrivals>(first)).is_none());
             assert!(stream_reveal(ui, second, &parse_blocks("two"), false).is_none());
             assert!(ctx.data(|d| d.get_temp::<StreamArrivals>(second)).is_none());
-            assert!(ctx.data(|d| d.get_temp::<Id>(active_stream_slot())).is_none());
+            assert!(ctx.data(|d| d.get_temp::<Option<Id>>(active_stream_slot()).flatten()).is_none());
         })
         .drop_without_applying_deltas();
     }
