@@ -414,7 +414,7 @@ fn format_for(span: &Span, base_size: f32, color: Color32, strong: bool, caret_a
 }
 
 fn build_galley(
-    ui: &mut egui::Ui,
+    ui: &egui::Ui,
     spans: &[Span],
     size: f32,
     max_width: f32,
@@ -512,12 +512,7 @@ fn heading_size(level: u8) -> f32 {
     }
 }
 
-/// Render `text` as Markdown inside the current ui. `max_width` is the hard
-/// cap every line wraps to — the bubble can never overflow again.
-///
-/// `streaming` marks the reply as in flight: a pulsing caret bar is appended
-/// to the last text block, so the text never "pops" in as a finished slab.
-pub fn render(ui: &mut egui::Ui, text: &str, max_width: f32, skin: &Skin, streaming: bool) {
+fn prepare_blocks(text: &str, streaming: bool) -> Vec<Block> {
     let mut blocks = parse_blocks(text);
     if streaming && !blocks.is_empty() {
         let mut caret_spans: Option<&mut Vec<Span>> = None;
@@ -528,7 +523,6 @@ pub fn render(ui: &mut egui::Ui, text: &str, max_width: f32, skin: &Skin, stream
                 | Block::Heading(_, spans)
                 | Block::Bullet { spans, .. }
                 | Block::Numbered { spans, .. } => Some(spans),
-                // A trailing code fence carries no prose; skip the caret.
                 _ => None,
             };
             if caret_spans.is_some() {
@@ -538,6 +532,103 @@ pub fn render(ui: &mut egui::Ui, text: &str, max_width: f32, skin: &Skin, stream
         if let Some(spans) = caret_spans {
             spans.push(Span { text: " ".to_string(), caret: true, ..Span::default() });
         }
+    }
+    blocks
+}
+
+fn block_gap(block: &Block, index: usize) -> f32 {
+    match block {
+        Block::Hr => 4.0,
+        Block::Bullet { .. } | Block::Numbered { .. } => 2.5,
+        Block::CodeBlock { .. } => 4.0,
+        Block::Heading(..) => if index == 0 { 0.0 } else { 8.0 },
+        _ => if index == 0 { 0.0 } else { 6.0 },
+    }
+}
+
+const CODE_HEADER_H: f32 = 22.0;
+
+fn layout_code(ui: &egui::Ui, code: &str, max_width: f32, skin: &Skin) -> std::sync::Arc<egui::text::Galley> {
+    let mut job = egui::text::LayoutJob::default();
+    job.wrap = egui::text::TextWrapping {
+        max_width: (max_width - 20.0).max(40.0),
+        break_anywhere: true,
+        max_rows: usize::MAX,
+        overflow_character: Some('…'),
+    };
+    job.break_on_newline = true;
+    job.append(
+        code,
+        0.0,
+        egui::text::TextFormat {
+            font_id: FontId::new(10.5, FontFamily::Monospace),
+            color: skin.code_fg,
+            ..Default::default()
+        },
+    );
+    ui.painter().layout_job(job)
+}
+
+/// Measure the content extent that [`render`] allocates in a top-down,
+/// left-aligned `Ui` (up to egui's per-widget pixel snapping). Bubbles use the
+/// width to shrink-wrap and align without reserving the wrap ceiling.
+pub fn measure(ui: &egui::Ui, text: &str, max_width: f32, skin: &Skin, streaming: bool) -> Vec2 {
+    fn placed(galley: &egui::text::Galley, indent: f32, total_width: f32) -> Vec2 {
+        let s = galley.size();
+        Vec2::new((s.x + indent).min(total_width).max(1.0), s.y)
+    }
+
+    let mut size = Vec2::ZERO;
+    for (index, block) in prepare_blocks(text, streaming).into_iter().enumerate() {
+        // `render` allocates one widget per block; egui inserts item_spacing
+        // after each one, and the explicit block gap is added on top of it.
+        if index > 0 {
+            size.y += ui.spacing().item_spacing.y;
+        }
+        size.y += block_gap(&block, index);
+        let block_size = match block {
+            Block::Heading(level, spans) => {
+                let built = build_galley(ui, &spans, heading_size(level), max_width, skin.text, true);
+                placed(&built.galley, 0.0, max_width)
+            }
+            Block::Paragraph(spans) => {
+                let built = build_galley(ui, &spans, 12.5, max_width, skin.text, false);
+                placed(&built.galley, 0.0, max_width)
+            }
+            Block::Quote(spans) => {
+                let built = build_galley(ui, &spans, 12.5, max_width - 12.0, skin.muted, false);
+                placed(&built.galley, 12.0, max_width)
+            }
+            Block::Bullet { depth, spans } => {
+                let indent = depth as f32 * 14.0 + 15.0;
+                let built = build_galley(ui, &spans, 12.5, max_width - indent, skin.text, false);
+                placed(&built.galley, indent, max_width)
+            }
+            Block::Numbered { depth, spans, .. } => {
+                let indent = depth as f32 * 14.0 + 19.0;
+                let built = build_galley(ui, &spans, 12.5, max_width - indent, skin.text, false);
+                placed(&built.galley, indent, max_width)
+            }
+            Block::CodeBlock { code, .. } => {
+                let h = CODE_HEADER_H + 6.0 + layout_code(ui, &code, max_width, skin).size().y + 10.0;
+                Vec2::new(max_width, h)
+            }
+            Block::Hr => Vec2::new(max_width, 12.0),
+        };
+        size.x = size.x.max(block_size.x);
+        size.y += block_size.y;
+    }
+    size
+}
+
+/// Render `text` as Markdown inside the current ui. `max_width` is the hard
+/// cap every line wraps to — the bubble can never overflow again.
+///
+/// `streaming` marks the reply as in flight: a pulsing caret bar is appended
+/// to the last text block, so the text never "pops" in as a finished slab.
+pub fn render(ui: &mut egui::Ui, text: &str, max_width: f32, skin: &Skin, streaming: bool) {
+    let blocks = prepare_blocks(text, streaming);
+    if streaming && !blocks.is_empty() {
         ui.ctx().request_repaint_after(std::time::Duration::from_millis(240));
     }
     if blocks.is_empty() {
@@ -545,25 +636,7 @@ pub fn render(ui: &mut egui::Ui, text: &str, max_width: f32, skin: &Skin, stream
     }
     let mut link_tag = 0usize;
     for (bi, block) in blocks.into_iter().enumerate() {
-        let gap = match &block {
-            Block::Hr => 4.0,
-            Block::Bullet { .. } | Block::Numbered { .. } => 2.5,
-            Block::CodeBlock { .. } => 4.0,
-            Block::Heading(..) => {
-                if bi == 0 {
-                    0.0
-                } else {
-                    8.0
-                }
-            }
-            _ => {
-                if bi == 0 {
-                    0.0
-                } else {
-                    6.0
-                }
-            }
-        };
+        let gap = block_gap(&block, bi);
         if gap > 0.0 {
             ui.add_space(gap);
         }
@@ -620,22 +693,8 @@ pub fn render(ui: &mut egui::Ui, text: &str, max_width: f32, skin: &Skin, stream
                 // Header strip: language on the left, a Copy button on the
                 // right — the code is the thing you came for, so it keeps
                 // the full width and the chrome stays out of the way.
-                let header_h = 22.0;
-                let font = FontId::new(10.5, FontFamily::Monospace);
-                let mut job = egui::text::LayoutJob::default();
-                job.wrap = egui::text::TextWrapping {
-                    max_width: (max_width - 20.0).max(40.0),
-                    break_anywhere: true,
-                    max_rows: usize::MAX,
-                    overflow_character: Some('…'),
-                };
-                job.break_on_newline = true;
-                job.append(
-                    &code,
-                    0.0,
-                    egui::text::TextFormat { font_id: font, color: skin.code_fg, ..Default::default() },
-                );
-                let galley = ui.painter().layout_job(job);
+                let header_h = CODE_HEADER_H;
+                let galley = layout_code(ui, &code, max_width, skin);
                 let content = galley.size();
                 let block_h = header_h + 6.0 + content.y + 10.0;
                 let (block, _) = ui.allocate_exact_size(Vec2::new(max_width, block_h), egui::Sense::hover());
@@ -812,5 +871,59 @@ mod tests {
         assert!(!safe_url("javascript:alert(1)"));
         assert!(!safe_url("file:///etc/passwd"));
         assert!(safe_url("https://example.com"));
+    }
+
+    #[test]
+    fn measure_matches_render_for_every_block_kind() {
+        let ctx = egui::Context::default();
+        rustudio_engine::ti::install(&ctx);
+        let text = "# Heading\n\nShort **bold** paragraph with [a link](https://example.com).\n\n> quoted text\n> on two lines\n\n- first item\n  - nested item\n\n1. numbered item\n\n```luau\nlocal value = 42\nprint(value)\n```\n\n---\n\nFinal paragraph.";
+        for width in [120.0, 260.0, 520.0] {
+            for streaming in [false, true] {
+                let raw = egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 2_000.0))),
+                    ..Default::default()
+                };
+                ctx.run_ui(raw, |ui| {
+                    let skin = Skin::ruppy();
+                    let measured = measure(ui, text, width, &skin, streaming);
+                    let origin = ui.cursor().min;
+                    let rendered = ui
+                        .scope_builder(
+                            egui::UiBuilder::new()
+                                .max_rect(Rect::from_min_size(origin, Vec2::new(width, 1_800.0)))
+                                .layout(egui::Layout::top_down(egui::Align::LEFT)),
+                            |ui| {
+                                render(ui, text, width, &skin, streaming);
+                                ui.min_rect().size()
+                            },
+                        )
+                        .inner;
+                    assert!(
+                        (measured.x - rendered.x).abs() <= 1.0
+                            // Each block's gap and widget rect is pixel-snapped
+                            // independently by egui; allow that accumulated rounding.
+                            && (measured.y - rendered.y).abs() <= 8.0,
+                        "width={width}, streaming={streaming}: measured={measured:?}, rendered={rendered:?}"
+                    );
+                    assert!(measured.x <= width + 0.5);
+                    assert!(measured.y < 1_000.0, "layout must never reserve an 8192 px slab");
+                });
+            }
+        }
+    }
+
+    #[test]
+    fn measure_short_reply_hugs_its_galley() {
+        let ctx = egui::Context::default();
+        rustudio_engine::ti::install(&ctx);
+        ctx.run_ui(Default::default(), |ui| {
+            let skin = Skin::ruppy();
+            let short = measure(ui, "OK", 500.0, &skin, false);
+            let long = measure(ui, "A considerably longer reply that needs more room.", 500.0, &skin, false);
+            assert!(short.x < 80.0, "short text must not take the wrap ceiling: {short:?}");
+            assert!(long.x > short.x);
+            assert!(short.y < 30.0);
+        });
     }
 }
