@@ -1045,7 +1045,12 @@ mod tests {
         let now = std::time::Instant::now();
         let text = "A🦀é中Z";
         let reveal = StreamReveal {
-            recent: vec![Arrival { start: 0, end: text.chars().count(), at: now - STREAM_FADE / 2 }],
+            // Distinct arrival ages keep the two format runs distinct; egui
+            // intentionally coalesces adjacent runs whose formats are equal.
+            recent: vec![
+                Arrival { start: 0, end: 3, at: now - STREAM_FADE / 2 },
+                Arrival { start: 3, end: text.chars().count(), at: now },
+            ],
             now,
         };
         let mut job = egui::text::LayoutJob::default();
