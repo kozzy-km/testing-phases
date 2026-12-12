@@ -735,11 +735,11 @@ jobs:
       LIBGL_ALWAYS_SOFTWARE: "1"
       RUSTUDIO_NO_SESSION: "1"
       RUSTUDIO_NO_AUDIO: "1"
-      XDG_CONFIG_HOME: ${{ runner.temp }}/ruppy-harness-config
-      XDG_DATA_HOME: ${{ runner.temp }}/ruppy-harness-data
-      XDG_CACHE_HOME: ${{ runner.temp }}/ruppy-harness-cache
-      RUSTUDIO_CACHE_DIR: ${{ runner.temp }}/ruppy-harness-asset-cache
-      RUSTUDIO_CONTENT_DIR: ${{ runner.temp }}/ruppy-harness-content
+      XDG_CONFIG_HOME: /tmp/ruppy-harness-config
+      XDG_DATA_HOME: /tmp/ruppy-harness-data
+      XDG_CACHE_HOME: /tmp/ruppy-harness-cache
+      RUSTUDIO_CACHE_DIR: /tmp/ruppy-harness-asset-cache
+      RUSTUDIO_CONTENT_DIR: /tmp/ruppy-harness-content
     steps:
       - uses: actions/checkout@v4
 
