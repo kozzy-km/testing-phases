@@ -47,6 +47,10 @@ const ACCENT_DEEP: Color32 = Color32::from_rgb(0x8f, 0x8b, 0xd8);
 const ON_ACCENT: Color32 = Color32::from_rgb(0x1b, 0x1a, 0x36);
 const AMBER: Color32 = Color32::from_rgb(0xf0, 0xc8, 0x78);
 const GREEN: Color32 = Color32::from_rgb(0x9b, 0xe3, 0xb1);
+const CHAT_CANVAS: Color32 = Color32::from_rgb(0x14, 0x13, 0x29);
+const USER_BUBBLE: Color32 = Color32::from_rgb(0x38, 0x34, 0x62);
+const ASSISTANT_BUBBLE: Color32 = Color32::from_rgb(0x20, 0x1e, 0x39);
+const CONVERSATION_MAX_WIDTH: f32 = 780.0;
 // Dropped a few points off a shadow Studio never sees and feathering far
 // past the sheet bounds never earns its fill cost: the old 44 px blur spread
 // a misplaced dark band over the 3D viewport. Keep it tight and subtle.
@@ -568,6 +572,11 @@ pub struct State {
     /// `(thread_epoch, message index)` → when the message first appeared, for
     /// the assistant-bubble entrance fade. Entries expire within seconds.
     msg_seen: std::collections::HashMap<(u64, usize), std::time::Instant>,
+    /// Measured Markdown size per finished message: `(wrap width bits,
+    /// content fingerprint, size)`. In-flight replies are never cached.
+    msg_sizes: std::collections::HashMap<(u64, usize), (u32, u64, Vec2)>,
+    /// The message whose Copy action was tapped most recently.
+    copied_msg: Option<((u64, usize), Instant)>,
 }
 
 impl Default for State {
@@ -603,6 +612,8 @@ impl Default for State {
             hold_opened: None,
             thread_epoch: 0,
             msg_seen: std::collections::HashMap::new(),
+            msg_sizes: std::collections::HashMap::new(),
+            copied_msg: None,
         }
     }
 }
@@ -613,6 +624,61 @@ const MIN_SIZE: Vec2 = Vec2::new(360.0, 500.0);
 fn clamp_dim(v: f32, lo: f32, hi: f32) -> f32 {
     let hi = hi.max(lo);
     v.max(lo).min(hi)
+}
+
+/// Keep both the header and the resize corner reachable. A sheet larger than
+/// the viewport pins its far corner instead of clamping to an inverted range.
+fn clamp_sheet_pos(mut pos: Vec2, size: Vec2, screen: Rect) -> Vec2 {
+    if size.x <= screen.width() {
+        pos.x = pos.x.clamp(screen.min.x, screen.max.x - size.x);
+    } else {
+        pos.x = screen.max.x - size.x;
+    }
+    if size.y <= screen.height() {
+        pos.y = pos.y.clamp(screen.min.y, screen.max.y - size.y);
+    } else {
+        pos.y = screen.min.y;
+    }
+    pos
+}
+
+/// Size follows the keyboard-independent viewport, while position prefers the
+/// visible area above the IME whenever the whole sheet fits there.
+fn sheet_position_bounds(ctx: &egui::Context, size: Vec2) -> Rect {
+    let visible = crate::ui_bounds::visible_rect(ctx);
+    if size.x <= visible.width() && size.y <= visible.height() {
+        visible
+    } else {
+        crate::ui_bounds::window_rect(ctx)
+    }
+}
+
+fn minimum_sheet_size(screen: Rect) -> Vec2 {
+    Vec2::new(
+        MIN_SIZE.x.min((screen.width() - 8.0).max(1.0)),
+        MIN_SIZE.y.min((screen.height() - 8.0).max(1.0)),
+    )
+}
+
+/// Bottom/right resize from a fixed top-left origin. Limiting against the
+/// origin (not just the screen width) stops a moved sheet from jumping back
+/// to the left when its growing corner reaches the screen edge.
+fn resized_sheet(
+    current: Vec2,
+    delta: Vec2,
+    axes: [bool; 2],
+    origin: Vec2,
+    screen: Rect,
+) -> Vec2 {
+    let min = minimum_sheet_size(screen);
+    let max = Vec2::new(
+        (screen.max.x - origin.x - 8.0).max(min.x),
+        (screen.max.y - origin.y - 8.0).max(min.y),
+    );
+    Vec2::new(
+        if axes[0] { clamp_dim(current.x + delta.x, min.x, max.x) } else { current.x },
+        if axes[1] { clamp_dim(current.y + delta.y, min.y, max.y) } else { current.y },
+    )
 }
 
 /// Fill the screen (double-tap / double-click), remembering where the
@@ -809,6 +875,7 @@ fn open_thread(st: &mut State, ruppy: &mut crate::ruppy::Ruppy, id: &str) {
     st.press_id = None;
     st.thread_epoch = st.thread_epoch.wrapping_add(1);
     st.msg_seen.clear();
+    st.msg_sizes.clear();
     sync_current(st, ruppy);
     save_chats(&st.threads);
     if let Some(t) = st.threads.iter().find(|t| t.id == id).cloned() {
@@ -834,6 +901,7 @@ fn new_thread(st: &mut State, ruppy: &mut crate::ruppy::Ruppy) {
     st.press_id = None;
     st.thread_epoch = st.thread_epoch.wrapping_add(1);
     st.msg_seen.clear();
+    st.msg_sizes.clear();
     sync_current(st, ruppy);
     save_chats(&st.threads);
     ruppy.clear_messages();
@@ -847,6 +915,7 @@ fn delete_thread(st: &mut State, ruppy: &mut crate::ruppy::Ruppy, id: &str) {
         st.active = None;
         st.thread_epoch = st.thread_epoch.wrapping_add(1);
         st.msg_seen.clear();
+        st.msg_sizes.clear();
     }
     st.threads.retain(|t| t.id != id);
     save_chats(&st.threads);
@@ -916,19 +985,8 @@ pub(crate) fn show(ed: &mut crate::app::Editor, ctx: &egui::Context) {
         Vec2::new(m.x, m.y)
     });
     // Never let the sheet leave the screen: the grab pill, the header and —
-    // above all — the bottom-right resize grip must stay reachable. A sheet
-    // bigger than the screen keeps its bottom-right corner pinned to the
-    // bottom-right of the viewport instead of trailing off it.
-    if size.x <= screen.width() {
-        pos.x = pos.x.clamp(screen.min.x, screen.max.x - size.x);
-    } else {
-        pos.x = screen.max.x - size.x;
-    }
-    if size.y <= screen.height() {
-        pos.y = pos.y.clamp(screen.min.y, screen.max.y - size.y);
-    } else {
-        pos.y = screen.min.y;
-    }
+    // above all — the bottom-right resize grip must stay reachable.
+    pos = clamp_sheet_pos(pos, size, sheet_position_bounds(ctx, size));
     st.pos = Some(pos);
     let rect = Rect::from_min_size(pos2(pos.x, pos.y), size);
 
@@ -977,10 +1035,26 @@ pub(crate) fn show(ed: &mut crate::app::Editor, ctx: &egui::Context) {
         if opacity < 1.0 {
             ui.multiply_opacity(opacity);
         }
-        paint_window(ui, ed, &mut st, rect, anim, &mut close);
+        paint_window(ui, ed, &mut st, rect, anim, &mut close)
     });
     if let Some(r) = &resp {
         crate::exit_fx::handled(r.response.layer_id);
+    }
+    if let Some(r) = resp.filter(|_| live) {
+        if let Some(handles) = r.inner {
+            paint_window_handles(ctx, &mut st, r.response.layer_id, rect, handles, opacity);
+            // Ruppy is painted after App's normal mobile-window collection pass.
+            // Publish its handles directly for next frame's Android raw-input hook,
+            // otherwise a quick finger drag is classified as a ScrollArea fling.
+            for zone in handles.touch_zones() {
+                if zone.is_positive() && !ed.game.touch.zones.direct_drag.contains(&zone) {
+                    ed.game.touch.zones.direct_drag.push(zone);
+                }
+            }
+            if !ed.game.touch.zones.ui.contains(&rect) {
+                ed.game.touch.zones.ui.push(rect);
+            }
+        }
     }
     if live && close {
         sync_current(&mut st, &ed.ruppy);
@@ -990,6 +1064,58 @@ pub(crate) fn show(ed: &mut crate::app::Editor, ctx: &egui::Context) {
     ed.ruppy_window = st;
 }
 
+#[derive(Clone, Copy)]
+struct WindowHandleLayout {
+    /// Disjoint header zones: the left/main header and the strips above and
+    /// below the right-hand action buttons. None covers a button's hit target.
+    drag_zones: [Rect; 3],
+    east: Rect,
+    south: Rect,
+    grip: Rect,
+}
+
+impl WindowHandleLayout {
+    fn new(rect: Rect, header: Rect, actions_left: f32) -> Self {
+        // Never force a minimum-width zone over the real action buttons on a
+        // narrow sheet: the top and bottom strips remain draggable then.
+        let action_boundary = clamp_dim(actions_left, rect.min.x, rect.max.x);
+        let strip = 10.0;
+        Self {
+            drag_zones: [
+                Rect::from_min_max(rect.min, pos2(action_boundary, header.max.y + 4.0)).intersect(rect),
+                Rect::from_min_max(
+                    pos2(action_boundary, rect.min.y),
+                    pos2(rect.max.x, rect.min.y + 14.0),
+                )
+                .intersect(rect),
+                Rect::from_min_max(
+                    pos2(action_boundary, header.max.y - 10.0),
+                    pos2(rect.max.x, header.max.y + 4.0),
+                )
+                .intersect(rect),
+            ],
+            // The outer gutter belongs to the sheet, not the chat body, so
+            // these strips never sit over the message scrollbar or tab hits.
+            east: Rect::from_min_max(
+                pos2(rect.max.x - strip, rect.min.y + 82.0),
+                pos2(rect.max.x, rect.max.y - 52.0),
+            )
+            .intersect(rect),
+            south: Rect::from_min_max(
+                pos2(rect.min.x + 78.0, rect.max.y - strip),
+                pos2(rect.max.x - 52.0, rect.max.y),
+            )
+            .intersect(rect),
+            grip: Rect::from_min_max(rect.max - Vec2::splat(48.0), rect.max).intersect(rect),
+        }
+    }
+
+    fn touch_zones(self) -> [Rect; 6] {
+        let [a, b, c] = self.drag_zones;
+        [a, b, c, self.east, self.south, self.grip]
+    }
+}
+
 fn paint_window(
     ui: &mut egui::Ui,
     ed: &mut crate::app::Editor,
@@ -997,7 +1123,7 @@ fn paint_window(
     rect: Rect,
     anim: bool,
     close: &mut bool,
-) {
+) -> WindowHandleLayout {
     let p = ui.painter().clone();
     let time = ui.input(|i| i.time) as f32;
 
@@ -1019,34 +1145,10 @@ fn paint_window(
     let header_h = 58.0;
     let header = Rect::from_min_size(pos2(rect.min.x, header_top), Vec2::new(rect.width(), header_h));
 
-    // ---- Header drag surface: grab the top of the sheet to move it ------
-    // The whole strip — above the header, the header itself and a breath of
-    // the divider — moves the sheet, so a fat finger always lands somewhere
-    // draggable. Buttons and chips keep their clicks (they are registered
-    // after this, and egui picks drag and click widgets per sense); drags
-    // that start on them still move the sheet. Double-click toggles between
-    // filled and the restored size.
-    let screen_rect = crate::ui_bounds::window_rect(ui.ctx());
-    let header_drag = Rect::from_min_max(pos2(rect.min.x, rect.min.y), pos2(rect.max.x, header.max.y + 8.0));
-    let drag = ui.interact(header_drag, ui.id().with("ruppy_header_drag"), egui::Sense::click_and_drag());
-    if drag.drag_started() && st.maximized {
-        toggle_maximize(st, screen_rect);
-    }
-    if drag.dragged() {
-        let mut p = st.pos.unwrap_or_else(|| Vec2::new(rect.min.x, rect.min.y));
-        p += drag.drag_delta();
-        st.pos = Some(p);
-        ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
-        motion::mark_ui_anim(ui.ctx());
-    }
-    if drag.double_clicked() {
-        toggle_maximize(st, screen_rect);
-        ui.ctx().request_repaint();
-        motion::mark_ui_anim(ui.ctx());
-    }
-    let _ = drag
-        .on_hover_cursor(egui::CursorIcon::Grab)
-        .on_hover_text(rustudio_core::i18n::t("Drag to move · double-tap to fill the screen"));
+    // Drag hit targets are registered after the body; see
+    // `paint_window_handles`. Keeping them out of the content UI prevents
+    // child widgets and ScrollAreas from winning egui's drag hit-test.
+    let mut actions_left = rect.max.x - 104.0;
 
     ui.scope_builder(egui::UiBuilder::new().max_rect(header), |ui| {
         ui.horizontal_centered(|ui| {
@@ -1068,6 +1170,7 @@ fn paint_window(
                 // Close
                 let (close_r, close_resp) =
                     ui.allocate_exact_size(Vec2::new(34.0, 34.0), egui::Sense::click());
+                actions_left = actions_left.min(close_r.min.x - 8.0);
                 let hov = motion::hover(ui.ctx(), close_resp.id.with("close_h"), close_resp.hovered());
                 ui.painter().rect_filled(close_r, 10.0, motion::mix(CARD, CARD_HI, hov));
                 ui.painter().rect_stroke(close_r, 10.0, Stroke::new(1.0, LINE), egui::StrokeKind::Inside);
@@ -1081,6 +1184,7 @@ fn paint_window(
                 // Info: how Ruppy's backend works
                 let (info_r, info_resp) =
                     ui.allocate_exact_size(Vec2::new(34.0, 34.0), egui::Sense::click());
+                actions_left = actions_left.min(info_r.min.x - 8.0);
                 let hov = motion::hover(ui.ctx(), info_resp.id.with("info_h"), info_resp.hovered());
                 let info_fill = if st.info_open { ACCENT_DEEP } else { motion::mix(CARD, CARD_HI, hov) };
                 ui.painter().rect_filled(info_r, 10.0, info_fill);
@@ -1103,6 +1207,7 @@ fn paint_window(
                     let w = (tw + 42.0).min(120.0);
                     let (pill_r, pill_resp) =
                         ui.allocate_exact_size(Vec2::new(w, 26.0), egui::Sense::click());
+                    actions_left = actions_left.min(pill_r.min.x - 8.0);
                     ui.painter().rect_filled(pill_r, 13.0, CARD_LO);
                     ui.painter().rect_stroke(pill_r, 13.0, Stroke::new(1.0, LINE), egui::StrokeKind::Inside);
                     let icon_r = Rect::from_center_size(pos2(pill_r.min.x + 15.0, pill_r.center().y), Vec2::new(17.0, 17.0));
@@ -1124,6 +1229,8 @@ fn paint_window(
             });
         });
     });
+
+    let handles = WindowHandleLayout::new(rect, header, actions_left);
 
     // Hairline under the header.
     let div_y = header.max.y + 6.0;
@@ -1149,9 +1256,7 @@ fn paint_window(
     };
     if let Some(msg) = maintenance_msg {
         paint_busy(ui, ed, st, body, &msg, time, anim);
-        paint_edge_resize(ui, st, rect);
-        paint_grip(ui, st, rect);
-        return;
+        return handles;
     }
     match st.tab {
         Tab::Chats => paint_chats(ui, ed, st, body, anim),
@@ -1165,41 +1270,167 @@ fn paint_window(
         paint_info_overlay(ui, st, body);
     }
 
-    paint_edge_resize(ui, st, rect);
-    paint_grip(ui, st, rect);
+    handles
 }
 
-/// Right and bottom hairline-active strips to resize with col/row cursors.
-/// The corner grip stays the obvious handle; the edges widen the target on
-/// phones where 40 px is small.
-fn paint_edge_resize(ui: &mut egui::Ui, st: &mut State, rect: Rect) {
-    let screen = crate::ui_bounds::window_rect(ui.ctx());
-    let strip = 12.0;
-    let v = Rect::from_min_max(
-        pos2(rect.max.x - strip, rect.min.y + 72.0),
-        pos2(rect.max.x, rect.max.y - 48.0),
+
+/// Interactive window chrome lives above the content layer. The old controls
+/// were painted inside the `Window` below full-size child `Ui`s: hover artwork
+/// could appear while the drag went to another widget. Only the explicit grab
+/// zones are interactive here, so the rest of the sheet keeps normal input.
+fn paint_window_handles(
+    ctx: &egui::Context,
+    st: &mut State,
+    parent_layer: egui::LayerId,
+    rect: Rect,
+    layout: WindowHandleLayout,
+    opacity: f32,
+) {
+    // Register the explicit handle rects on the window's own layer *after*
+    // its contents. That makes them win drag hit-testing without an `Area`
+    // background swallowing clicks, and keeps popups on their higher layer.
+    let mut ui = egui::Ui::new(
+        ctx.clone(),
+        egui::Id::new("ruppy.handles"),
+        egui::UiBuilder::new().layer_id(parent_layer).max_rect(rect),
     );
-    let h = Rect::from_min_max(
-        pos2(rect.min.x + 72.0, rect.max.y - strip),
-        pos2(rect.max.x - 48.0, rect.max.y),
-    );
-    let resp_v = ui.interact(v, ui.id().with("ruppy_resize_e"), egui::Sense::drag());
-    if resp_v.dragged() {
-        st.target.x = clamp_dim(st.target.x + resp_v.drag_delta().x, MIN_SIZE.x, screen.width() - 8.0);
-        st.maximized = false;
-        ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeColumn);
-        motion::mark_ui_anim(ui.ctx());
+    ui.set_clip_rect(rect);
+    if opacity < 1.0 {
+        ui.multiply_opacity(opacity);
     }
-    let resp_v = resp_v.on_hover_cursor(egui::CursorIcon::ResizeColumn);
-    let resp_h = ui.interact(h, ui.id().with("ruppy_resize_s"), egui::Sense::drag());
-    if resp_h.dragged() {
-        st.target.y = clamp_dim(st.target.y + resp_h.drag_delta().y, MIN_SIZE.y, screen.height() - 8.0);
-        st.maximized = false;
-        ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeRow);
-        motion::mark_ui_anim(ui.ctx());
+    let screen = crate::ui_bounds::window_rect(ctx);
+
+    let mut moved = false;
+    for (i, zone) in layout.drag_zones.into_iter().enumerate() {
+        if !zone.is_positive() {
+            continue;
+        }
+        let drag = ui.interact(
+            zone,
+            ui.id().with(("ruppy_header_drag", i)),
+            egui::Sense::click_and_drag(),
+        );
+        if drag.drag_started() && st.maximized {
+            let pointer = drag.interact_pointer_pos();
+            let grab_x = pointer
+                .map(|p| ((p.x - rect.min.x) / rect.width().max(1.0)).clamp(0.12, 0.88))
+                .unwrap_or(0.5);
+            let grab_y = pointer.map(|p| (p.y - rect.min.y).clamp(14.0, 58.0)).unwrap_or(30.0);
+            toggle_maximize(st, screen);
+            if let Some(pointer) = pointer {
+                let restored = Vec2::new(pointer.x - st.target.x * grab_x, pointer.y - grab_y);
+                st.pos = Some(clamp_sheet_pos(restored, st.target, sheet_position_bounds(ctx, st.target)));
+            }
+        }
+        if drag.dragged() {
+            let origin = st.pos.unwrap_or(rect.min.to_vec2()) + drag.drag_delta();
+            st.pos = Some(clamp_sheet_pos(origin, rect.size(), sheet_position_bounds(ctx, rect.size())));
+            moved = true;
+            motion::mark_ui_anim(ctx);
+        }
+        if drag.double_clicked() {
+            toggle_maximize(st, screen);
+            ctx.request_repaint();
+            motion::mark_ui_anim(ctx);
+        }
+        drag.on_hover_cursor(egui::CursorIcon::Grab)
+            .on_hover_text(rustudio_core::i18n::t("Drag to move · double-tap to fill the screen"));
     }
-    let resp_h = resp_h.on_hover_cursor(egui::CursorIcon::ResizeRow);
-    let _ = (resp_v, resp_h);
+    if moved {
+        ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
+        ctx.request_repaint();
+    }
+
+    let east = layout.east;
+    let south = layout.south;
+    let east_resp = ui.interact(east, ui.id().with("ruppy_resize_e"), egui::Sense::drag());
+    if east_resp.dragged() {
+        st.target = resized_sheet(
+            st.target,
+            Vec2::new(east_resp.drag_delta().x, 0.0),
+            [true, false],
+            rect.min.to_vec2(),
+            screen,
+        );
+        st.maximized = false;
+        st.restore = None;
+        ctx.set_cursor_icon(egui::CursorIcon::ResizeColumn);
+        ctx.request_repaint();
+        motion::mark_ui_anim(ctx);
+    }
+    if east_resp.hovered() || east_resp.dragged() {
+        ui.painter().line_segment(
+            [pos2(rect.max.x - 1.0, east.min.y), pos2(rect.max.x - 1.0, east.max.y)],
+            Stroke::new(1.5, motion::fade(ACCENT, 0.55)),
+        );
+    }
+    east_resp.on_hover_cursor(egui::CursorIcon::ResizeColumn);
+
+    let south_resp = ui.interact(south, ui.id().with("ruppy_resize_s"), egui::Sense::drag());
+    if south_resp.dragged() {
+        st.target = resized_sheet(
+            st.target,
+            Vec2::new(0.0, south_resp.drag_delta().y),
+            [false, true],
+            rect.min.to_vec2(),
+            screen,
+        );
+        st.maximized = false;
+        st.restore = None;
+        ctx.set_cursor_icon(egui::CursorIcon::ResizeRow);
+        ctx.request_repaint();
+        motion::mark_ui_anim(ctx);
+    }
+    if south_resp.hovered() || south_resp.dragged() {
+        ui.painter().line_segment(
+            [pos2(south.min.x, rect.max.y - 1.0), pos2(south.max.x, rect.max.y - 1.0)],
+            Stroke::new(1.5, motion::fade(ACCENT, 0.55)),
+        );
+    }
+    south_resp.on_hover_cursor(egui::CursorIcon::ResizeRow);
+
+    let grip = layout.grip;
+    let resp = ui.interact(grip, ui.id().with("ruppy_grip"), egui::Sense::click_and_drag());
+    let hovered = resp.hovered() || resp.dragged();
+    if hovered {
+        ui.painter().rect_filled(
+            grip.shrink2(Vec2::new(4.0, 3.0)),
+            12.0,
+            ACCENT.gamma_multiply(0.14),
+        );
+    }
+    let col = if hovered { ACCENT_HI } else { MUTED };
+    for k in 0..3 {
+        let inset = 12.0 + k as f32 * 8.0;
+        ui.painter().line_segment(
+            [
+                pos2(grip.max.x - inset, grip.max.y - 5.0),
+                pos2(grip.max.x - 5.0, grip.max.y - inset),
+            ],
+            Stroke::new(1.8, col),
+        );
+    }
+    if resp.dragged() {
+        st.target = resized_sheet(
+            st.target,
+            resp.drag_delta(),
+            [true, true],
+            rect.min.to_vec2(),
+            screen,
+        );
+        st.maximized = false;
+        st.restore = None;
+        ctx.set_cursor_icon(egui::CursorIcon::ResizeNwSe);
+        ctx.request_repaint();
+        motion::mark_ui_anim(ctx);
+    }
+    if resp.double_clicked() {
+        toggle_maximize(st, screen);
+        ctx.request_repaint();
+        motion::mark_ui_anim(ctx);
+    }
+    resp.on_hover_cursor(egui::CursorIcon::ResizeNwSe)
+        .on_hover_text(rustudio_core::i18n::t("Drag to resize · double-tap to fill the screen"));
 }
 
 // ------------------------------------------------------------ paint pieces
@@ -1254,49 +1485,6 @@ fn paint_tab_bar(ui: &mut egui::Ui, st: &mut State, rect: Rect, anim: bool) {
         }
     }
     let _ = anim;
-}
-
-/// The spring-resize grip, bottom-right of the sheet.
-fn paint_grip(ui: &mut egui::Ui, st: &mut State, rect: Rect) {
-    let grip_size = 46.0;
-    let grip = Rect::from_min_max(pos2(rect.max.x - grip_size, rect.max.y - grip_size), rect.max);
-    let resp = ui.interact(grip, ui.id().with("ruppy_grip"), egui::Sense::click_and_drag());
-    let hovered = resp.hovered() || resp.dragged();
-    let p = ui.painter();
-    if hovered {
-        p.rect_filled(
-            Rect::from_min_max(grip.min + Vec2::new(6.0, 6.0), grip.max - Vec2::new(2.0, 2.0)),
-            12.0,
-            ACCENT.gamma_multiply(0.10),
-        );
-    }
-    let col = if hovered { ACCENT_HI } else { FAINT };
-    for k in 0..3 {
-        let inset = 12.0 + k as f32 * 8.0;
-        p.line_segment(
-            [pos2(grip.max.x - inset, grip.max.y - 5.0), pos2(grip.max.x - 5.0, grip.max.y - inset)],
-            Stroke::new(1.6, col),
-        );
-    }
-    if resp.dragged() {
-        let d = resp.drag_delta();
-        // The sheet grows from its corner: dragging right/down grows it;
-        // the spring (in `show`) eases the displayed size to the goal.
-        let screen = crate::ui_bounds::window_rect(ui.ctx());
-        st.target += Vec2::new(d.x, d.y);
-        st.target.x = clamp_dim(st.target.x, MIN_SIZE.x, screen.width() - 8.0);
-        st.target.y = clamp_dim(st.target.y, MIN_SIZE.y, screen.height() - 8.0);
-        st.maximized = false;
-        ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeNwSe);
-        motion::mark_ui_anim(ui.ctx());
-    }
-    if resp.double_clicked() {
-        let screen = crate::ui_bounds::window_rect(ui.ctx());
-        toggle_maximize(st, screen);
-        ui.ctx().request_repaint();
-        motion::mark_ui_anim(ui.ctx());
-    }
-    resp.on_hover_text(rustudio_core::i18n::t("Drag to resize · double-tap to fill the screen"));
 }
 
 /// The shutdown screen. Maintenance means Ruppy cannot serve anyone — the
@@ -1765,258 +1953,793 @@ fn paint_chat_list(ui: &mut egui::Ui, ed: &mut crate::app::Editor, st: &mut Stat
     });
 }
 
-fn paint_thread(ui: &mut egui::Ui, ed: &mut crate::app::Editor, st: &mut State, rect: Rect, narrow: bool, anim: bool) {
-    // Bottom-up budget: footer, chips, input, notice (if any), then the rest
-    // is the conversation. Everything is anchored, nothing overlaps.
-    let footer_h = 14.0;
-    let chips_h = 24.0;
-    let input_h = 46.0;
-    let narrow_back_h = if narrow { 36.0 } else { 0.0 };
-    let notice_h = if notice_visible(ed) { 34.0 } else { 0.0 };
+fn conversation_column(rect: Rect) -> Rect {
+    let pad = if rect.width() < 440.0 { 8.0 } else { 16.0 };
+    let width = (rect.width() - pad * 2.0).min(CONVERSATION_MAX_WIDTH).max(1.0);
+    Rect::from_min_max(
+        pos2(rect.center().x - width * 0.5, rect.min.y),
+        pos2(rect.center().x + width * 0.5, rect.max.y),
+    )
+}
 
-    let footer_top = rect.max.y - footer_h;
-    let chips_top = footer_top - 2.0 - chips_h;
-    let input_top = chips_top - 2.0 - input_h;
-    let notice_top = input_top - 2.0 - notice_h;
-    let messages_rect = Rect::from_min_max(
-        pos2(rect.min.x, rect.min.y + narrow_back_h),
-        pos2(rect.max.x, notice_top - 2.0),
+/// Markdown content width; the frame and avatar gutter are budgeted separately.
+/// Short messages still hug their galley — this is only the wrap ceiling.
+fn message_text_width(column_width: f32, is_user: bool) -> f32 {
+    let gutter = if is_user { 0.0 } else { 30.0 };
+    let available = (column_width - gutter - 28.0).max(80.0);
+    let ratio = if is_user { 0.80 } else { 0.92 };
+    let cap = if is_user { 500.0 } else { 620.0 };
+    (available * ratio).min(cap)
+}
+
+fn active_thread_title(st: &State) -> String {
+    st.active
+        .as_deref()
+        .and_then(|id| st.threads.iter().find(|t| t.id == id))
+        .map(|t| t.title.clone())
+        .filter(|title| !title.trim().is_empty())
+        .unwrap_or_else(|| rustudio_core::i18n::t("New conversation").into_owned())
+}
+
+fn can_send(ed: &crate::app::Editor) -> bool {
+    !ed.ruppy.is_busy()
+        && !ed.ruppy.input.trim().is_empty()
+        && ed.ruppy.signed_in()
+        && !matches!(ed.ruppy.notice(), Some(crate::ruppy::Notice::OutOfShells))
+}
+
+fn send_draft(st: &mut State, ed: &mut crate::app::Editor) -> bool {
+    let additive = compose_additive(&st.settings);
+    if !ed.ruppy.try_send(additive.as_deref()) {
+        return false;
+    }
+    sync_current(st, &ed.ruppy);
+    save_chats(&st.threads);
+    true
+}
+
+#[derive(Clone, Copy)]
+struct ComposerMetrics {
+    text_h: f32,
+    total_h: f32,
+    line_h: f32,
+}
+
+impl ComposerMetrics {
+    fn limited_to(mut self, max_total: f32) -> Self {
+        let min_total = self.line_h.ceil() + 58.0;
+        self.total_h = self.total_h.min(max_total.max(min_total));
+        self.text_h = self.total_h - 58.0;
+        self
+    }
+}
+
+fn measure_composer(ui: &egui::Ui, column_width: f32, input: &str) -> ComposerMetrics {
+    let font = crate::display::regular(13.0);
+    let wrap_width = (column_width - 30.0).max(80.0);
+    let probe = if input.is_empty() { " " } else { input };
+    let line_h = ui.painter().fonts_mut(|f| f.row_height(&font)) + ui.spacing().extra_text_line_spacing;
+    let mut job = egui::text::LayoutJob::simple(probe.to_string(), font, TEXT, wrap_width);
+    // Match TextEdit's multiline layouter, including a trailing newline.
+    job.keep_trailing_whitespace = true;
+    for section in &mut job.sections {
+        section.format.line_height = Some(line_h);
+    }
+    let galley = ui.painter().layout_job(job);
+    let text_h = galley.size().y.clamp(line_h, line_h * 4.0).ceil();
+    // 10 top + 6 gap + 30 toolbar + 10 bottom + 2 border.
+    ComposerMetrics { text_h, total_h: text_h + 58.0, line_h }
+}
+
+#[derive(Clone, Copy)]
+struct ThreadLayout {
+    header: Rect,
+    messages: Rect,
+    notice: Option<Rect>,
+    composer: Rect,
+    footer: Rect,
+}
+
+/// Budget the anchored conversation regions from the bottom up. On a short
+/// landscape sheet the notice becomes one line and the scroll viewport yields
+/// first; the header, notice, composer and footer never overlap each other.
+fn plan_thread(rect: Rect, column: Rect, composer: ComposerMetrics, has_notice: bool) -> ThreadLayout {
+    let compact = rect.height() < 300.0;
+    let header_h = if compact { 46.0 } else { 54.0 };
+    let footer_h = if compact { 18.0 } else { 22.0 };
+    let bottom_gap = if compact { 6.0 } else { 12.0 };
+    let message_gap = if compact { 2.0 } else { 6.0 };
+    let notice_gap = if compact { 4.0 } else { 8.0 };
+    let notice_h = if has_notice {
+        if compact {
+            34.0
+        } else if column.width() < 480.0 {
+            78.0
+        } else {
+            60.0
+        }
+    } else {
+        0.0
+    };
+    let min_messages = if has_notice {
+        0.0
+    } else if compact {
+        12.0
+    } else {
+        36.0
+    };
+    let reserved = header_h
+        + 2.0
+        + min_messages
+        + message_gap
+        + if has_notice { notice_h + notice_gap } else { 0.0 }
+        + bottom_gap
+        + footer_h;
+    let composer = composer.limited_to(rect.height() - reserved);
+
+    let header = Rect::from_min_size(rect.min, Vec2::new(rect.width(), header_h));
+    let footer = Rect::from_min_size(
+        pos2(column.min.x, rect.max.y - footer_h),
+        Vec2::new(column.width(), footer_h),
     );
+    let composer_top = footer.min.y - bottom_gap - composer.total_h;
+    let composer = Rect::from_min_size(
+        pos2(column.min.x, composer_top),
+        Vec2::new(column.width(), composer.total_h),
+    );
+    let notice = (notice_h > 0.0).then(|| {
+        Rect::from_min_size(
+            pos2(column.min.x, composer.min.y - notice_gap - notice_h),
+            Vec2::new(column.width(), notice_h),
+        )
+    });
+    let messages_top = header.max.y + 2.0;
+    let messages_bottom = notice.map_or(composer.min.y, |n| n.min.y) - message_gap;
+    let messages = Rect::from_min_max(
+        pos2(column.min.x, messages_top),
+        pos2(column.max.x, messages_bottom.max(messages_top)),
+    );
+    ThreadLayout { header, messages, notice, composer, footer }
+}
+
+fn paint_thread(ui: &mut egui::Ui, ed: &mut crate::app::Editor, st: &mut State, rect: Rect, narrow: bool, anim: bool) {
+    let column = conversation_column(rect);
+    let metrics = measure_composer(ui, column.width(), &ed.ruppy.input);
+    let layout = plan_thread(rect, column, metrics, notice_visible(ed));
+
+    ui.painter().rect_filled(rect, 18.0, CHAT_CANVAS);
+    ui.painter().rect_stroke(rect, 18.0, Stroke::new(1.0, LINE), egui::StrokeKind::Inside);
 
     ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
-        // ---- Narrow layouts: a back row instead of the list pane --------
-        if narrow {
-            let back_h = 30.0;
-            let back_r = Rect::from_min_size(pos2(rect.min.x + 2.0, rect.min.y), Vec2::new(86.0, back_h));
-            let back_resp = ui.interact(back_r, ui.id().with("ruppy_back"), egui::Sense::click());
-            let hov = motion::hover(ui.ctx(), back_resp.id.with("hov"), back_resp.hovered());
-            ui.painter().rect_filled(back_r, 15.0, motion::mix(CARD_LO, CARD, hov));
-            crate::plush::paint(ui.painter(), Rect::from_center_size(pos2(back_r.min.x + 15.0, back_r.center().y), Vec2::new(14.0, 14.0)), "chevron-left", MUTED);
-            ui.painter().text(pos2(back_r.min.x + 28.0, back_r.center().y), egui::Align2::LEFT_CENTER, rustudio_core::i18n::t("Chats"), crate::display::semibold(11.5), MUTED);
-            let back_resp = back_resp.on_hover_cursor(egui::CursorIcon::PointingHand);
-            if back_resp.clicked() {
-                sync_current(st, &ed.ruppy);
-                save_chats(&st.threads);
-                st.show_thread = false;
-            }
+        paint_thread_header(ui, ed, st, layout.header, column, narrow, anim);
+
+        // ---- Conversation: one measured, centred reading column ----------
+        if layout.messages.height() >= 8.0 {
+            ui.scope_builder(
+                egui::UiBuilder::new()
+                    .max_rect(layout.messages)
+                    .layout(egui::Layout::top_down(egui::Align::LEFT)),
+                |ui| {
+                    egui::ScrollArea::vertical()
+                        .id_salt("ruppy.thread")
+                        .stick_to_bottom(true)
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| {
+                            ui.set_width(layout.messages.width());
+                            if ed.ruppy.messages.is_empty() {
+                                paint_empty_chat(ui, st, ed, layout.messages.height());
+                                return;
+                            }
+                            paint_messages(ui, ed, st, layout.messages.width(), anim);
+                        });
+                },
+            );
         }
 
-        // ---- The conversation -------------------------------------------
-        ui.scope_builder(egui::UiBuilder::new().max_rect(messages_rect), |ui| {
-            egui::ScrollArea::vertical()
-                .id_salt("ruppy.thread")
-                .stick_to_bottom(true)
-                .auto_shrink([false, false])
-                .show(ui, |ui| {
-                    ui.set_width(messages_rect.width() - 4.0);
-                    ui.add_space(6.0);
-                    let empty = ed.ruppy.messages.is_empty();
-                    if empty {
-                        paint_empty_chat(ui, st, ed);
-                    }
-                    let bubble_max = (messages_rect.width() * 0.78).max(140.0);
-                    let now = std::time::Instant::now();
-                    if st.msg_seen.len() > 256 {
-                        let epoch = st.thread_epoch;
-                        st.msg_seen.retain(|&(e, _), _| e == epoch);
-                    }
-                    let busy = ed.ruppy.is_busy();
-                    let msg_count = ed.ruppy.messages.len();
-                    for (index, m) in ed.ruppy.messages.iter().enumerate() {
-                        let is_user = m.role == crate::ruppy::Role::User;
-                        let is_last = index + 1 == msg_count;
-                        let caption = if is_user { rustudio_core::i18n::t("You").into_owned() } else { "Ruppy".to_string() };
-                        if m.is_empty_assistant() {
-                            // Streaming placeholder: three pulsating dots.
-                            ui.add_space(4.0);
-                            let (cap_r, _) = ui.allocate_exact_size(Vec2::new(120.0, 14.0), egui::Sense::hover());
-                            ui.painter().text(cap_r.min + Vec2::new(28.0, 0.0), egui::Align2::LEFT_TOP, caption, crate::display::semibold(9.0), FAINT);
-                            let (dots_base, _) = ui.allocate_exact_size(Vec2::new(74.0, 30.0), egui::Sense::hover());
-                            let dots_r = dots_base.translate(Vec2::new(24.0, 0.0));
-                            ui.painter().rect_filled(dots_r, 15.0, CARD);
-                            ui.painter().rect_stroke(dots_r, 15.0, Stroke::new(1.0, LINE), egui::StrokeKind::Inside);
-                            let t = ui.input(|i| i.time) as f32 * 2.6;
-                            for i in 0..3 {
-                                let phase = t - i as f32 * 0.55;
-                                let a = 0.28 + 0.72 * (phase.sin() * 0.5 + 0.5);
-                                ui.painter().circle_filled(
-                                    pos2(dots_r.min.x + 18.0 + i as f32 * 13.0, dots_r.center().y),
-                                    3.6,
-                                    ACCENT_HI.gamma_multiply(a),
-                                );
-                            }
-                            if anim {
-                                ui.ctx().request_repaint();
-                                motion::mark_ui_anim(ui.ctx());
-                            }
-                            continue;
-                        }
-                        // Entrance: assistant bubbles rise and fade in, once,
-                        // instead of blinking into existence chunk by chunk.
-                        let (rise, fade_t) = if is_user {
-                            (0.0, 1.0)
-                        } else {
-                            let key = (st.thread_epoch, index);
-                            let first = *st.msg_seen.entry(key).or_insert(now);
-                            let age = now.duration_since(first).as_secs_f32();
-                            let t = motion::progress(age, 0.30);
-                            if motion::settling(age, 0.30) {
-                                ui.ctx().request_repaint();
-                                motion::mark_ui_anim(ui.ctx());
-                            }
-                            ((1.0 - t) * 12.0, t.max(0.02))
-                        };
-                        let streaming = !is_user && is_last && busy;
-                        // Caption row + bubble ride the same entrance.
-                        let msg_rect = |ui: &egui::Ui, rise: f32| {
-                            let min = ui.cursor().min + Vec2::new(0.0, rise);
-                            Rect::from_min_size(min, Vec2::new(ui.available_width(), 8192.0))
-                        };
-                        if is_user {
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                ui.label(RichText::new(caption).font(crate::display::semibold(9.0)).color(FAINT));
-                            });
-                        } else {
-                            ui.scope_builder(egui::UiBuilder::new().max_rect(msg_rect(ui, rise)), |ui| {
-                                ui.multiply_opacity(fade_t);
-                                ui.horizontal(|ui| {
-                                    let bub_tex = embedded(ui.ctx(), "bubble", BUBBLE);
-                                    let (r, _) = ui.allocate_exact_size(Vec2::new(17.0, 15.0), egui::Sense::hover());
-                                    fit_art(ui.painter(), &bub_tex, r, Color32::WHITE);
-                                    ui.label(RichText::new(caption).font(crate::display::semibold(9.0)).color(FAINT));
-                                });
-                            });
-                        }
-                        // Bubble.
-                        let frame = egui::Frame::default()
-                            .fill(if is_user { CARD_HI } else { CARD_LO })
-                            .stroke(Stroke::new(1.0, if is_user { LINE_HI } else { LINE }))
-                            .corner_radius(egui::CornerRadius::same(16))
-                            .inner_margin(egui::Margin::symmetric(12, 10));
-                        let bubble = |ui: &mut egui::Ui| {
-                            ui.set_max_width(bubble_max);
-                            let skin = crate::ruppy_markdown::Skin {
-                                text: TEXT,
-                                muted: MUTED,
-                                accent: ACCENT,
-                                accent_hi: ACCENT_HI,
-                                line: LINE,
-                                code_fg: Color32::from_rgb(0xe4, 0xe2, 0xff),
-                                code_bg: Color32::from_rgb(0x12, 0x10, 0x26),
-                            };
-                            crate::ruppy_markdown::render(ui, &m.content, bubble_max, &skin, streaming);
-                        };
-                        if is_user {
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
-                                frame.show(ui, bubble);
-                            });
-                        } else {
-                            ui.horizontal(|ui| {
-                                ui.add_space(24.0);
-                                ui.scope_builder(egui::UiBuilder::new().max_rect(msg_rect(ui, rise)), |ui| {
-                                    ui.multiply_opacity(fade_t);
-                                    frame.show(ui, bubble);
-                                });
-                            });
-                        }
-                        ui.add_space(10.0);
-                    }
-                });
-        });
-
-        // ---- Inline notice (never the shutdown design) ------------------
-        if notice_h > 0.0 {
-            let notice_rect = Rect::from_min_size(pos2(rect.min.x, notice_top), Vec2::new(rect.width(), notice_h));
+        if let Some(notice_rect) = layout.notice {
             paint_inline_notice(ui, ed, st, notice_rect);
         }
+        paint_composer(ui, ed, st, layout.composer, metrics.limited_to(layout.composer.height()));
+        paint_composer_footer(ui, layout.footer);
+    });
+}
 
-        // ---- Input: field, send ----------------------------------------
-        let input_rect = Rect::from_min_size(pos2(rect.min.x, input_top), Vec2::new(rect.width(), input_h));
-        ui.scope_builder(egui::UiBuilder::new().max_rect(input_rect), |ui| {
-            ui.horizontal_centered(|ui| {
-                ui.add_space(2.0);
-                let field_w = (ui.available_width() - 54.0).max(100.0);
-                let te = ui.add_sized(
-                    Vec2::new(field_w, 42.0),
-                    egui::TextEdit::singleline(&mut ed.ruppy.input)
-                        .hint_text(rustudio_core::i18n::t("Message Ruppy…"))
-                        .margin(egui::vec2(14.0, 7.0))
-                        .font(crate::display::regular(13.0))
-                        .frame(
-                            egui::Frame::default()
-                                .fill(CARD_LO)
-                                .stroke(Stroke::new(1.2, LINE))
-                                .corner_radius(21.0)
-                                .inner_margin(egui::Margin::symmetric(14, 7)),
-                        ),
-                );
-                let can_send = !ed.ruppy.is_busy()
-                    && !ed.ruppy.input.trim().is_empty()
-                    && ed.ruppy.signed_in()
-                    && !matches!(ed.ruppy.notice(), Some(crate::ruppy::Notice::OutOfShells));
-                let (send_r, send_resp) = ui.allocate_exact_size(Vec2::new(46.0, 42.0), egui::Sense::click());
-                let hov = motion::hover(ui.ctx(), send_resp.id.with("send_h"), send_resp.hovered() && can_send);
-                let fill = if can_send {
-                    motion::mix(ACCENT_DEEP, ACCENT, hov)
-                } else {
-                    CARD_HI.gamma_multiply(0.6)
-                };
-                ui.painter().circle_filled(send_r.center(), 20.0, fill);
-                let send_tex = embedded(ui.ctx(), "send", ART_SEND);
-                let icon_tint = if can_send { Color32::WHITE } else { FAINT };
-                fit_art(ui.painter(), &send_tex, Rect::from_center_size(send_r.center(), Vec2::new(21.0, 21.0)), icon_tint);
-                let send_resp = if can_send {
-                    send_resp.on_hover_cursor(egui::CursorIcon::PointingHand)
-                } else {
-                    send_resp
-                };
-                let enter = te.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                if (send_resp.clicked() || enter) && can_send {
-                    let additive = compose_additive(&st.settings);
-                    if ed.ruppy.try_send(additive.as_deref()) {
-                        sync_current(st, &ed.ruppy);
-                        save_chats(&st.threads);
-                    }
-                    te.request_focus();
-                }
-            });
+fn paint_thread_header(
+    ui: &mut egui::Ui,
+    ed: &mut crate::app::Editor,
+    st: &mut State,
+    rect: Rect,
+    column: Rect,
+    narrow: bool,
+    anim: bool,
+) {
+    let p = ui.painter().clone();
+    let center_y = rect.center().y;
+    let mut text_left = column.min.x;
+
+    if narrow {
+        let back_r = Rect::from_center_size(
+            pos2(column.min.x + 36.0, center_y),
+            Vec2::new(72.0, 32.0),
+        );
+        let back = ui.interact(back_r, ui.id().with("ruppy_back"), egui::Sense::click());
+        let hov = motion::hover(ui.ctx(), back.id.with("hov"), back.hovered());
+        p.rect_filled(back_r, 11.0, motion::mix(CARD_LO, CARD_HI, hov));
+        p.rect_stroke(back_r, 11.0, Stroke::new(1.0, LINE), egui::StrokeKind::Inside);
+        crate::plush::paint(
+            &p,
+            Rect::from_center_size(pos2(back_r.min.x + 15.0, center_y), Vec2::new(13.0, 13.0)),
+            "chevron-left",
+            MUTED,
+        );
+        p.text(
+            pos2(back_r.min.x + 26.0, center_y),
+            egui::Align2::LEFT_CENTER,
+            rustudio_core::i18n::t("Chats"),
+            crate::display::semibold(10.5),
+            MUTED,
+        );
+        if back.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+            sync_current(st, &ed.ruppy);
+            save_chats(&st.threads);
+            st.show_thread = false;
+        }
+        text_left = back_r.max.x + 10.0;
+    } else {
+        let avatar = Rect::from_center_size(
+            pos2(column.min.x + 18.0, center_y),
+            Vec2::new(34.0, 30.0),
+        );
+        p.circle_filled(avatar.center(), 18.0, ACCENT.gamma_multiply(0.10));
+        let tex = embedded(ui.ctx(), "bubble", BUBBLE);
+        fit_art(&p, &tex, avatar, Color32::WHITE);
+        text_left = avatar.max.x + 8.0;
+    }
+
+    let busy = ed.ruppy.is_busy();
+    let (status, status_color) = if busy {
+        (rustudio_core::i18n::t("Thinking…").into_owned(), ACCENT_HI)
+    } else if ed.ruppy.signed_in() {
+        (rustudio_core::i18n::t("Online").into_owned(), GREEN)
+    } else if ed.ruppy.auth_inflight() {
+        (rustudio_core::i18n::t("Connecting…").into_owned(), ACCENT)
+    } else {
+        (rustudio_core::i18n::t("Sign in to start").into_owned(), FAINT)
+    };
+    let show_status_text = column.width() >= 390.0;
+    let status_font = crate::display::medium(9.5);
+    let status_w = if show_status_text {
+        p.layout_no_wrap(status.clone(), status_font.clone(), status_color).size().x + 16.0
+    } else {
+        8.0
+    };
+    let dot = pos2(column.max.x - status_w + 4.0, center_y);
+    let pulse = if busy && anim {
+        0.55 + 0.45 * (ui.input(|i| i.time) as f32 * 4.0).sin().abs()
+    } else {
+        1.0
+    };
+    p.circle_filled(dot, 3.0, motion::fade(status_color, pulse));
+    if show_status_text {
+        p.text(
+            pos2(dot.x + 9.0, center_y),
+            egui::Align2::LEFT_CENTER,
+            status,
+            status_font,
+            status_color,
+        );
+    }
+
+    let title_right = (dot.x - 14.0).max(text_left + 40.0);
+    p.text(
+        pos2(text_left, center_y - 8.0),
+        egui::Align2::LEFT_CENTER,
+        "Ruppy",
+        crate::display::semibold(12.0),
+        TEXT,
+    );
+    let title = elide(
+        ui,
+        &active_thread_title(st),
+        crate::display::regular(9.5),
+        (title_right - text_left).max(30.0),
+    );
+    p.text(
+        pos2(text_left, center_y + 9.0),
+        egui::Align2::LEFT_CENTER,
+        title,
+        crate::display::regular(9.5),
+        FAINT,
+    );
+    p.line_segment(
+        [pos2(rect.min.x + 14.0, rect.max.y), pos2(rect.max.x - 14.0, rect.max.y)],
+        Stroke::new(1.0, LINE),
+    );
+}
+
+fn paint_messages(ui: &mut egui::Ui, ed: &mut crate::app::Editor, st: &mut State, width: f32, anim: bool) {
+    ui.add_space(12.0);
+    if st.msg_seen.len() > 256 {
+        let epoch = st.thread_epoch;
+        st.msg_seen.retain(|&(e, _), _| e == epoch);
+        st.msg_sizes.retain(|&(e, _), _| e == epoch);
+    }
+    let now = Instant::now();
+    let busy = ed.ruppy.is_busy();
+    let msg_count = ed.ruppy.messages.len();
+    let mut previous_role = None;
+
+    for (index, m) in ed.ruppy.messages.iter().enumerate() {
+        let is_user = m.role == crate::ruppy::Role::User;
+        if index > 0 {
+            ui.add_space(if previous_role == Some(m.role) { 8.0 } else { 16.0 });
+        }
+        previous_role = Some(m.role);
+
+        let (rise, fade_t) = if is_user || !anim {
+            (0.0, 1.0)
+        } else {
+            let first = *st.msg_seen.entry((st.thread_epoch, index)).or_insert(now);
+            let age = now.duration_since(first).as_secs_f32();
+            let t = motion::progress(age, 0.26);
+            if motion::settling(age, 0.26) {
+                ui.ctx().request_repaint();
+                motion::mark_ui_anim(ui.ctx());
+            }
+            ((1.0 - t) * 8.0, t.max(0.02))
+        };
+        if rise > 0.0 {
+            ui.add_space(rise);
+        }
+
+        let key = (st.thread_epoch, index);
+        let streaming = !is_user && index + 1 == msg_count && busy;
+        let text_width = message_text_width(width, is_user);
+        let align = if is_user { egui::Align::RIGHT } else { egui::Align::LEFT };
+        ui.scope_builder(egui::UiBuilder::new().layout(egui::Layout::top_down(align)), |ui| {
+            ui.set_width(width);
+            if fade_t < 1.0 {
+                ui.multiply_opacity(fade_t);
+            }
+            if is_user {
+                paint_user_message(ui, ed, st, key, &m.content, text_width);
+            } else {
+                paint_assistant_message(ui, st, key, &m.content, text_width, streaming, anim);
+            }
         });
+    }
+    ui.add_space(14.0);
+}
 
-        // ---- Chips: what Ruppy can see + the additive whisper -----------
-        let chips_rect = Rect::from_min_size(pos2(rect.min.x, chips_top), Vec2::new(rect.width(), chips_h));
-        ui.scope_builder(egui::UiBuilder::new().max_rect(chips_rect), |ui| {
-            ui.horizontal_centered(|ui| {
-                ui.add_space(4.0);
-                let see_screen = rustudio_core::i18n::t("See screen").into_owned();
-                paint_perm_chip(ui, st, "eye", &see_screen, st.settings.view_screen, |s| s.view_screen = !s.view_screen);
+fn paint_user_message(
+    ui: &mut egui::Ui,
+    ed: &crate::app::Editor,
+    st: &mut State,
+    key: (u64, usize),
+    content: &str,
+    text_width: f32,
+) {
+    let caption = rustudio_core::i18n::t("You").into_owned();
+    let initial = ed
+        .ruppy
+        .user_name()
+        .and_then(|name| name.chars().find(|c| c.is_alphanumeric()))
+        .or_else(|| caption.chars().next())
+        .and_then(|c| c.to_uppercase().next())
+        .unwrap_or('Y');
+
+    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        let (avatar, _) = ui.allocate_exact_size(Vec2::new(20.0, 20.0), egui::Sense::hover());
+        ui.painter().circle_filled(avatar.center(), 10.0, ACCENT_DEEP.gamma_multiply(0.34));
+        ui.painter().circle_stroke(avatar.center(), 10.0, Stroke::new(1.0, ACCENT.gamma_multiply(0.38)));
+        ui.painter().text(
+            avatar.center(),
+            egui::Align2::CENTER_CENTER,
+            initial.to_string(),
+            crate::display::semibold(9.0),
+            ACCENT_HI,
+        );
+        ui.add_space(6.0);
+        ui.label(RichText::new(caption).font(crate::display::semibold(10.0)).color(MUTED));
+    });
+    ui.add_space(4.0);
+    let content_size = measure_message(ui, st, key, content, text_width, false);
+    paint_message_bubble(ui, content, text_width, true, false, content_size);
+    ui.add_space(2.0);
+    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        paint_message_copy(ui, st, key, content);
+    });
+}
+
+fn paint_assistant_message(
+    ui: &mut egui::Ui,
+    st: &mut State,
+    key: (u64, usize),
+    content: &str,
+    text_width: f32,
+    streaming: bool,
+    anim: bool,
+) {
+    ui.horizontal(|ui| {
+        let tex = embedded(ui.ctx(), "bubble", BUBBLE);
+        let (avatar, _) = ui.allocate_exact_size(Vec2::new(24.0, 21.0), egui::Sense::hover());
+        fit_art(ui.painter(), &tex, avatar, Color32::WHITE);
+        ui.label(RichText::new("Ruppy").font(crate::display::semibold(10.5)).color(ACCENT_HI));
+        let (badge, _) = ui.allocate_exact_size(Vec2::new(22.0, 15.0), egui::Sense::hover());
+        ui.painter().rect_filled(badge, 5.0, ACCENT.gamma_multiply(0.12));
+        ui.painter().text(
+            badge.center(),
+            egui::Align2::CENTER_CENTER,
+            "AI",
+            crate::display::extrabold(7.5),
+            ACCENT,
+        );
+    });
+    ui.add_space(4.0);
+    if content.is_empty() {
+        ui.horizontal_top(|ui| {
+            ui.add_space(30.0);
+            paint_typing_indicator(ui, anim);
+        });
+        return;
+    }
+    let content_size = measure_message(ui, st, key, content, text_width, streaming);
+    ui.horizontal_top(|ui| {
+        ui.add_space(30.0);
+        paint_message_bubble(ui, content, text_width, false, streaming, content_size);
+    });
+    ui.add_space(2.0);
+    ui.horizontal_top(|ui| {
+        ui.add_space(30.0);
+        paint_message_copy(ui, st, key, content);
+    });
+}
+
+fn message_bubble_frame(is_user: bool) -> egui::Frame {
+    let radius = if is_user {
+        egui::CornerRadius { nw: 16, ne: 5, sw: 16, se: 16 }
+    } else {
+        egui::CornerRadius { nw: 5, ne: 16, sw: 16, se: 16 }
+    };
+    egui::Frame::default()
+        .fill(if is_user { USER_BUBBLE } else { ASSISTANT_BUBBLE })
+        .stroke(Stroke::new(
+            1.0,
+            if is_user { ACCENT.gamma_multiply(0.42) } else { LINE },
+        ))
+        .corner_radius(radius)
+        .inner_margin(egui::Margin::symmetric(13, 10))
+}
+
+fn chat_markdown_skin() -> crate::ruppy_markdown::Skin {
+    crate::ruppy_markdown::Skin {
+        text: TEXT,
+        muted: MUTED,
+        accent: ACCENT,
+        accent_hi: ACCENT_HI,
+        line: LINE,
+        code_fg: Color32::from_rgb(0xe4, 0xe2, 0xff),
+        code_bg: Color32::from_rgb(0x12, 0x10, 0x26),
+    }
+}
+
+fn measure_message(
+    ui: &egui::Ui,
+    st: &mut State,
+    key: (u64, usize),
+    content: &str,
+    text_width: f32,
+    streaming: bool,
+) -> Vec2 {
+    // The pulsing caret changes a streaming galley, and its Markdown can be
+    // structurally incomplete until the final token. Measure it fresh and
+    // only memoize once the reply has finished.
+    if streaming {
+        return crate::ruppy_markdown::measure(ui, content, text_width, &chat_markdown_skin(), true);
+    }
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    content.hash(&mut hasher);
+    let fingerprint = hasher.finish();
+    let wrap_bits = text_width.to_bits();
+    if let Some((bits, hash, size)) = st.msg_sizes.get(&key) {
+        if *bits == wrap_bits && *hash == fingerprint {
+            return *size;
+        }
+    }
+    let size = crate::ruppy_markdown::measure(ui, content, text_width, &chat_markdown_skin(), false);
+    st.msg_sizes.insert(key, (wrap_bits, fingerprint, size));
+    size
+}
+
+/// A bubble is always a top-down, left-aligned layout, even when its parent
+/// right-aligns the user's turn. Only its width is reserved up front so short
+/// replies hug their galley; `Frame` derives the rounded content height.
+fn paint_message_bubble(
+    ui: &mut egui::Ui,
+    content: &str,
+    text_width: f32,
+    is_user: bool,
+    streaming: bool,
+    content_size: Vec2,
+) -> egui::Response {
+    // 13 px horizontal padding + 1 px stroke on each side.
+    let desired_size = Vec2::new(content_size.x + 28.0, 0.0);
+    ui.allocate_ui_with_layout(
+        desired_size,
+        egui::Layout::top_down(egui::Align::LEFT),
+        |ui| {
+            message_bubble_frame(is_user)
+                .show(ui, |ui| {
+                    ui.set_max_width(text_width);
+                    crate::ruppy_markdown::render(
+                        ui,
+                        content,
+                        text_width,
+                        &chat_markdown_skin(),
+                        streaming,
+                    );
+                })
+                .response
+        },
+    )
+    .inner
+}
+
+fn paint_typing_indicator(ui: &mut egui::Ui, anim: bool) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(70.0, 34.0), egui::Sense::hover());
+    ui.painter().rect_filled(rect, egui::CornerRadius { nw: 5, ne: 15, sw: 15, se: 15 }, ASSISTANT_BUBBLE);
+    ui.painter().rect_stroke(
+        rect,
+        egui::CornerRadius { nw: 5, ne: 15, sw: 15, se: 15 },
+        Stroke::new(1.0, LINE),
+        egui::StrokeKind::Inside,
+    );
+    let t = ui.input(|i| i.time) as f32 * 2.8;
+    for i in 0..3 {
+        let wave = if anim { (t - i as f32 * 0.55).sin() * 0.5 + 0.5 } else { 0.65 };
+        let center = pos2(rect.center().x - 12.0 + i as f32 * 12.0, rect.center().y - wave * 2.0);
+        ui.painter().circle_filled(center, 3.2, motion::fade(ACCENT_HI, 0.38 + 0.62 * wave));
+    }
+}
+
+fn paint_message_copy(ui: &mut egui::Ui, st: &mut State, key: (u64, usize), content: &str) {
+    let copied = st
+        .copied_msg
+        .filter(|(k, at)| *k == key && at.elapsed().as_secs_f32() < 1.6)
+        .is_some();
+    let label = if copied {
+        rustudio_core::i18n::t("Copied").into_owned()
+    } else {
+        rustudio_core::i18n::t("Copy").into_owned()
+    };
+    let font = crate::display::medium(9.0);
+    let width = ui.painter().layout_no_wrap(label.clone(), font.clone(), FAINT).size().x + 24.0;
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, 20.0), egui::Sense::click());
+    let tint = if copied {
+        GREEN
+    } else if resp.hovered() {
+        ACCENT_HI
+    } else {
+        FAINT
+    };
+    if resp.hovered() {
+        ui.painter().rect_filled(rect, 7.0, ACCENT.gamma_multiply(0.09));
+    }
+    crate::plush::paint(
+        ui.painter(),
+        Rect::from_center_size(pos2(rect.min.x + 7.0, rect.center().y), Vec2::new(11.0, 11.0)),
+        if copied { "check" } else { "copy" },
+        tint,
+    );
+    ui.painter().text(
+        pos2(rect.min.x + 16.0, rect.center().y),
+        egui::Align2::LEFT_CENTER,
+        label,
+        font,
+        tint,
+    );
+    if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+        ui.ctx().copy_text(content.to_string());
+        st.copied_msg = Some((key, Instant::now()));
+        ui.ctx().request_repaint();
+    }
+    if copied {
+        ui.ctx().request_repaint_after(Duration::from_millis(200));
+        motion::mark_ui_anim(ui.ctx());
+    }
+}
+
+fn paint_composer(
+    ui: &mut egui::Ui,
+    ed: &mut crate::app::Editor,
+    st: &mut State,
+    rect: Rect,
+    metrics: ComposerMetrics,
+) {
+    let input_id = ui.id().with("ruppy_composer_input");
+    let focused = ui.memory(|m| m.has_focus(input_id));
+    ui.painter().rect_filled(rect, 17.0, CARD_LO);
+    ui.painter().rect_stroke(
+        rect,
+        17.0,
+        Stroke::new(if focused { 1.3 } else { 1.0 }, if focused { ACCENT.gamma_multiply(0.68) } else { LINE_HI }),
+        egui::StrokeKind::Inside,
+    );
+
+    let text_rect = Rect::from_min_size(
+        rect.min + Vec2::new(14.0, 10.0),
+        Vec2::new((rect.width() - 28.0).max(40.0), metrics.text_h),
+    );
+    let output = ui
+        .scope_builder(
+            egui::UiBuilder::new()
+                .max_rect(text_rect)
+                .layout(egui::Layout::top_down(egui::Align::LEFT)),
+            |ui| {
+                egui::ScrollArea::vertical()
+                    .id_salt("ruppy.composer.scroll")
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        let hint = if rect.width() < 430.0 || !ed.ruppy.signed_in() {
+                            rustudio_core::i18n::t("Message Ruppy…").into_owned()
+                        } else {
+                            rustudio_core::i18n::t("Ask Ruppy about scripts, errors, or ideas…").into_owned()
+                        };
+                        egui::TextEdit::multiline(&mut ed.ruppy.input)
+                            .id(input_id)
+                            .hint_text(hint)
+                            .font(crate::display::regular(13.0))
+                            .text_color(TEXT)
+                            .desired_rows(1)
+                            .desired_width(f32::INFINITY)
+                            // Plain Enter remains available to the chat for Send;
+                            // Shift+Enter is the explicit multiline newline.
+                            .return_key(egui::KeyboardShortcut::new(egui::Modifiers::SHIFT, egui::Key::Enter))
+                            .frame(egui::Frame::NONE)
+                            .show(ui)
+                    })
+                    .inner
+            },
+        )
+        .inner;
+
+    if output.response.has_focus() != focused {
+        ui.painter().rect_stroke(
+            rect,
+            17.0,
+            Stroke::new(
+                if output.response.has_focus() { 1.3 } else { 1.0 },
+                if output.response.has_focus() { ACCENT.gamma_multiply(0.68) } else { LINE_HI },
+            ),
+            egui::StrokeKind::Inside,
+        );
+    }
+
+    let toolbar = Rect::from_min_size(
+        pos2(rect.min.x + 10.0, rect.max.y - 40.0),
+        Vec2::new((rect.width() - 20.0).max(40.0), 30.0),
+    );
+    ui.painter().line_segment(
+        [pos2(rect.min.x + 14.0, toolbar.min.y - 5.0), pos2(rect.max.x - 14.0, toolbar.min.y - 5.0)],
+        Stroke::new(1.0, motion::fade(LINE_HI, 0.55)),
+    );
+
+    let see_screen = rustudio_core::i18n::t("See screen").into_owned();
+    let output_log = rustudio_core::i18n::t("Output log").into_owned();
+    let has_additive = compose_additive(&st.settings).is_some();
+    let spacing = ui.spacing().item_spacing.x;
+    let gaps = if has_additive { 3.0 * spacing + 12.0 } else { 2.0 * spacing + 6.0 };
+    let normal_w = perm_chip_width(ui, &see_screen, false)
+        + perm_chip_width(ui, &output_log, false)
+        + if has_additive { additive_chip_width(ui, false) } else { 0.0 }
+        + gaps
+        + 34.0;
+    let compact = normal_w > toolbar.width();
+
+    let mut send_clicked = false;
+    ui.scope_builder(egui::UiBuilder::new().max_rect(toolbar), |ui| {
+        ui.horizontal_centered(|ui| {
+            paint_perm_chip(ui, st, "eye", &see_screen, st.settings.view_screen, compact, |s| {
+                s.view_screen = !s.view_screen
+            });
+            ui.add_space(6.0);
+            paint_perm_chip(ui, st, "terminal", &output_log, st.settings.read_output, compact, |s| {
+                s.read_output = !s.read_output
+            });
+            if has_additive {
                 ui.add_space(6.0);
-                let output_log = rustudio_core::i18n::t("Output log").into_owned();
-                paint_perm_chip(ui, st, "list", &output_log, st.settings.read_output, |s| s.read_output = !s.read_output);
-                if compose_additive(&st.settings).is_some() {
-                    ui.add_space(8.0);
-                    let font = crate::display::regular(9.5);
-                    let t = rustudio_core::i18n::t("+ your add-on instructions");
-                    let tw = ui.painter().layout_no_wrap(t.as_ref().to_string(), font.clone(), FAINT).size().x;
-                    let (r, resp) = ui.allocate_exact_size(Vec2::new(tw + 24.0, 18.0), egui::Sense::hover());
-                    crate::plush::paint(ui.painter(), Rect::from_center_size(pos2(r.min.x + 8.0, r.center().y), Vec2::new(11.0, 11.0)), "check", FAINT);
-                    ui.painter().text(pos2(r.min.x + 16.0, r.center().y), egui::Align2::LEFT_CENTER, t.as_ref(), font, FAINT);
-                    resp.on_hover_text(rustudio_core::i18n::t("Custom instructions and enabled skills ride along as an add-on to Ruppy's rules — they never replace them."));
-                }
-            });
-        });
-
-        // ---- Footer whisper ----------------------------------------------
-        let footer_rect = Rect::from_min_size(pos2(rect.min.x, footer_top), Vec2::new(rect.width(), footer_h));
-        ui.scope_builder(egui::UiBuilder::new().max_rect(footer_rect), |ui| {
-            ui.vertical_centered(|ui| {
-                ui.label(
-                    RichText::new(rustudio_core::i18n::t("Ruppy can make mistakes — double-check his output."))
-                        .font(crate::display::regular(9.0))
-                        .color(FAINT),
-                );
+                paint_additive_chip(ui, st, compact);
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                send_clicked = paint_send_button(ui, ed);
             });
         });
     });
+
+    let enter = output.response.has_focus()
+        && ui.input(|i| {
+            i.key_pressed(egui::Key::Enter) && !i.modifiers.shift && !i.modifiers.alt
+        });
+    if (send_clicked || enter) && can_send(ed) {
+        send_draft(st, ed);
+        output.response.request_focus();
+    }
+}
+
+fn paint_send_button(ui: &mut egui::Ui, ed: &crate::app::Editor) -> bool {
+    let can_send = can_send(ed);
+    let busy = ed.ruppy.is_busy();
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(34.0, 30.0), egui::Sense::click());
+    let hov = motion::hover(ui.ctx(), resp.id.with("send_h"), resp.hovered() && can_send);
+    let fill = if can_send {
+        motion::mix(ACCENT_DEEP, ACCENT, hov)
+    } else {
+        CARD_HI.gamma_multiply(0.72)
+    };
+    ui.painter().circle_filled(rect.center(), 15.0, fill);
+    if busy {
+        for i in 0..3 {
+            let a = 0.40 + 0.20 * i as f32;
+            ui.painter().circle_filled(
+                pos2(rect.center().x - 5.0 + i as f32 * 5.0, rect.center().y),
+                1.6,
+                ACCENT_HI.gamma_multiply(a),
+            );
+        }
+    } else {
+        let tex = embedded(ui.ctx(), "send", ART_SEND);
+        fit_art(
+            ui.painter(),
+            &tex,
+            Rect::from_center_size(rect.center(), Vec2::new(18.0, 18.0)),
+            if can_send { Color32::WHITE } else { FAINT },
+        );
+    }
+    let tip = if busy {
+        rustudio_core::i18n::t("Ruppy is replying…")
+    } else {
+        rustudio_core::i18n::t("Send message")
+    };
+    let resp = resp.on_hover_text(tip);
+    if can_send {
+        resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
+    } else {
+        false
+    }
+}
+
+fn paint_composer_footer(ui: &mut egui::Ui, rect: Rect) {
+    let disclaimer = rustudio_core::i18n::t("Ruppy can make mistakes — double-check his output.").into_owned();
+    let show_keys = rect.width() >= 620.0 && !ui.input(|i| i.has_touch_screen());
+    let font = crate::display::regular(8.8);
+    if show_keys {
+        ui.painter().text(
+            pos2(rect.min.x + 2.0, rect.center().y),
+            egui::Align2::LEFT_CENTER,
+            rustudio_core::i18n::t("Enter to send · Shift+Enter for a new line"),
+            font.clone(),
+            FAINT,
+        );
+        ui.painter().text(
+            pos2(rect.max.x - 2.0, rect.center().y),
+            egui::Align2::RIGHT_CENTER,
+            disclaimer,
+            font,
+            FAINT,
+        );
+    } else {
+        // Leave the resize grip's corner clear on compact sheets.
+        let max = (rect.width() - 34.0).max(80.0);
+        let text = elide(ui, &disclaimer, font.clone(), max);
+        ui.painter().text(
+            pos2(rect.min.x + max * 0.5, rect.center().y),
+            egui::Align2::CENTER_CENTER,
+            text,
+            font,
+            FAINT,
+        );
+    }
 }
 
 fn notice_visible(ed: &crate::app::Editor) -> bool {
@@ -2026,89 +2749,222 @@ fn notice_visible(ed: &crate::app::Editor) -> bool {
     )
 }
 
-/// The tap-to-toggle chip that shows which permissions ride with a chat.
-fn paint_perm_chip(ui: &mut egui::Ui, st: &mut State, icon: &str, label: &str, on: bool, flip: impl FnOnce(&mut RuppySettings)) {
-    let font = crate::display::semibold(9.5);
-    let tw = ui.painter().layout_no_wrap(label.to_string(), font.clone(), TEXT).size().x;
-    let w = tw + 40.0;
-    let (r, resp) = ui.allocate_exact_size(Vec2::new(w, 19.0), egui::Sense::click());
+fn perm_chip_width(ui: &egui::Ui, label: &str, compact: bool) -> f32 {
+    if compact {
+        34.0
+    } else {
+        let font = crate::display::semibold(10.0);
+        ui.painter().layout_no_wrap(label.to_string(), font, TEXT).size().x + 48.0
+    }
+}
+
+/// Tool toggles stay in the composer, with an explicit state dot and a compact
+/// icon-only form when translated labels would crowd out Send.
+fn paint_perm_chip(
+    ui: &mut egui::Ui,
+    st: &mut State,
+    icon: &str,
+    label: &str,
+    on: bool,
+    compact: bool,
+    flip: impl FnOnce(&mut RuppySettings),
+) {
+    let width = perm_chip_width(ui, label, compact);
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, 28.0), egui::Sense::click());
     let hov = motion::hover(ui.ctx(), resp.id.with("perm_h"), resp.hovered());
     let fill = if on {
-        motion::mix(ACCENT.gamma_multiply(0.14 + 0.10 * hov), ACCENT.gamma_multiply(0.20 + 0.10 * hov), 0.5)
+        motion::mix(ACCENT.gamma_multiply(0.15), ACCENT.gamma_multiply(0.25), hov)
     } else {
-        CARD_LO
+        motion::mix(CARD_LO, CARD_HI, hov * 0.65)
     };
-    ui.painter().rect_filled(r, 9.5, fill);
-    ui.painter().rect_stroke(r, 9.5, Stroke::new(1.0, if on { motion::fade(ACCENT, 0.55) } else { LINE }), egui::StrokeKind::Inside);
-    crate::plush::paint(ui.painter(), Rect::from_center_size(pos2(r.min.x + 11.0, r.center().y), Vec2::new(11.0, 11.0)), icon, if on { ACCENT_HI } else { FAINT });
-    ui.painter().text(
-        pos2(r.min.x + 19.0, r.center().y),
-        egui::Align2::LEFT_CENTER,
-        label,
-        font,
-        if on { ACCENT_HI } else { FAINT },
+    ui.painter().rect_filled(rect, 9.0, fill);
+    ui.painter().rect_stroke(
+        rect,
+        9.0,
+        Stroke::new(1.0, if on { ACCENT.gamma_multiply(0.50) } else { LINE }),
+        egui::StrokeKind::Inside,
     );
-    let resp = resp.on_hover_text(if on {
+    let icon_x = if compact { rect.center().x } else { rect.min.x + 14.0 };
+    crate::plush::paint(
+        ui.painter(),
+        Rect::from_center_size(pos2(icon_x, rect.center().y), Vec2::new(13.0, 13.0)),
+        icon,
+        if on { ACCENT_HI } else { MUTED },
+    );
+    if !compact {
+        ui.painter().text(
+            pos2(rect.min.x + 25.0, rect.center().y),
+            egui::Align2::LEFT_CENTER,
+            label,
+            crate::display::semibold(10.0),
+            if on { TEXT } else { MUTED },
+        );
+    }
+    let dot = pos2(rect.max.x - if compact { 5.0 } else { 10.0 }, rect.min.y + if compact { 5.0 } else { 14.0 });
+    if on {
+        ui.painter().circle_filled(dot, if compact { 2.4 } else { 3.0 }, ACCENT_HI);
+    } else if !compact {
+        ui.painter().circle_stroke(dot, 3.0, Stroke::new(1.1, FAINT));
+    }
+    let state = if on {
         rustudio_core::i18n::t("Ruppy may use this — tap to turn it off.")
     } else {
         rustudio_core::i18n::t("Ruppy may not use this — tap to allow.")
-    });
-    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
-    if resp.clicked() {
+    };
+    let tip = if compact {
+        format!("{label} · {state}")
+    } else {
+        state.into_owned()
+    };
+    if resp
+        .on_hover_text(tip)
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .clicked()
+    {
         flip(&mut st.settings);
         save_settings(&st.settings);
     }
 }
 
-/// The empty-conversation state: Ruppy, one line, three tappable starters.
-fn paint_empty_chat(ui: &mut egui::Ui, st: &mut State, ed: &mut crate::app::Editor) {
-    ui.add_space(16.0);
+fn additive_chip_width(ui: &egui::Ui, compact: bool) -> f32 {
+    if compact {
+        32.0
+    } else {
+        let label = rustudio_core::i18n::t("+ your add-on instructions");
+        let font = crate::display::medium(9.0);
+        (ui.painter().layout_no_wrap(label.into_owned(), font, FAINT).size().x + 28.0).min(152.0)
+    }
+}
+
+fn paint_additive_chip(ui: &mut egui::Ui, st: &mut State, compact: bool) {
+    let label = rustudio_core::i18n::t("+ your add-on instructions").into_owned();
+    let font = crate::display::medium(9.0);
+    let width = additive_chip_width(ui, compact);
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, 28.0), egui::Sense::click());
+    if resp.hovered() {
+        ui.painter().rect_filled(rect, 9.0, ACCENT.gamma_multiply(0.08));
+    }
+    let icon_x = if compact { rect.center().x } else { rect.min.x + 11.0 };
+    crate::plush::paint(
+        ui.painter(),
+        Rect::from_center_size(pos2(icon_x, rect.center().y), Vec2::new(12.0, 12.0)),
+        "sparkles",
+        if resp.hovered() { ACCENT_HI } else { FAINT },
+    );
+    if !compact {
+        let text = elide(ui, &label, font.clone(), width - 30.0);
+        ui.painter().text(
+            pos2(rect.min.x + 21.0, rect.center().y),
+            egui::Align2::LEFT_CENTER,
+            text,
+            font,
+            if resp.hovered() { ACCENT_HI } else { FAINT },
+        );
+    }
+    if resp
+        .on_hover_text(rustudio_core::i18n::t(
+            "Custom instructions and enabled skills ride along as an add-on to Ruppy's rules — they never replace them.",
+        ))
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .clicked()
+    {
+        st.tab = Tab::Settings;
+        st.info_open = false;
+    }
+}
+
+/// Empty conversation: a compact hero and three full-width, tappable starters.
+fn paint_empty_chat(ui: &mut egui::Ui, st: &mut State, ed: &mut crate::app::Editor, viewport_h: f32) {
+    ui.add_space(((viewport_h - 330.0) * 0.43).max(14.0));
     let tex = embedded(ui.ctx(), "wonder", ART_WONDER);
     ui.vertical_centered(|ui| {
-        let (r, _) = ui.allocate_exact_size(Vec2::new(96.0, 96.0), egui::Sense::hover());
-        fit_art(ui.painter(), &tex, r, Color32::WHITE);
+        let (rect, _) = ui.allocate_exact_size(Vec2::new(84.0, 76.0), egui::Sense::hover());
+        fit_art(ui.painter(), &tex, rect, Color32::WHITE);
         ui.add_space(4.0);
         ui.label(
             RichText::new(rustudio_core::i18n::t("How can I help with your game today?"))
-                .font(crate::display::semibold(14.0))
+                .font(crate::display::semibold(16.0))
                 .color(TEXT),
         );
-        ui.add_space(10.0);
-        for prompt in [
-            rustudio_core::i18n::t("What does this script do?").into_owned(),
-            rustudio_core::i18n::t("Give me a script idea for my place").into_owned(),
-            rustudio_core::i18n::t("Explain the error in the Output").into_owned(),
-        ] {
-            let font = crate::display::regular(11.0);
-            let tw = ui.painter().layout_no_wrap(prompt.clone(), font.clone(), MUTED).size().x;
-            let (r, resp) = ui.allocate_exact_size(Vec2::new(tw + 28.0, 26.0), egui::Sense::click());
+        ui.add_space(3.0);
+        ui.label(
+            RichText::new(rustudio_core::i18n::t(
+                "Ask about Luau, debug an error, or plan your next mechanic.",
+            ))
+            .font(crate::display::regular(10.5))
+            .color(MUTED),
+        );
+        ui.add_space(16.0);
+
+        let starters = [
+            ("terminal", rustudio_core::i18n::t("What does this script do?").into_owned()),
+            ("sparkles", rustudio_core::i18n::t("Give me a script idea for my place").into_owned()),
+            ("list-details", rustudio_core::i18n::t("Explain the error in the Output").into_owned()),
+        ];
+        let card_w = (ui.available_width() - 16.0).min(460.0).max(220.0);
+        for (icon, prompt) in starters {
+            let (rect, resp) = ui.allocate_exact_size(Vec2::new(card_w, 40.0), egui::Sense::click());
             let hov = motion::hover(ui.ctx(), resp.id.with("starter_h"), resp.hovered());
-            ui.painter().rect_filled(r, 13.0, motion::mix(CARD_LO, CARD_HI, hov));
-            ui.painter().rect_stroke(r, 13.0, Stroke::new(1.0, LINE), egui::StrokeKind::Inside);
-            ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, prompt.as_str(), font, motion::mix(MUTED, TEXT, hov));
-            let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
-            if resp.clicked() {
+            ui.painter().rect_filled(rect, 12.0, motion::mix(CARD_LO, CARD_HI, hov));
+            ui.painter().rect_stroke(
+                rect,
+                12.0,
+                Stroke::new(1.0, if resp.hovered() { LINE_HI } else { LINE }),
+                egui::StrokeKind::Inside,
+            );
+            let icon_bg = Rect::from_center_size(
+                pos2(rect.min.x + 22.0, rect.center().y),
+                Vec2::new(26.0, 26.0),
+            );
+            ui.painter().rect_filled(icon_bg, 8.0, ACCENT.gamma_multiply(0.11 + 0.06 * hov));
+            crate::plush::paint(ui.painter(), icon_bg.shrink(6.5), icon, ACCENT_HI);
+            let text = elide(
+                ui,
+                &prompt,
+                crate::display::medium(10.5),
+                (rect.width() - 78.0).max(80.0),
+            );
+            ui.painter().text(
+                pos2(rect.min.x + 42.0, rect.center().y),
+                egui::Align2::LEFT_CENTER,
+                text,
+                crate::display::medium(10.5),
+                motion::mix(MUTED, TEXT, hov),
+            );
+            crate::plush::paint(
+                ui.painter(),
+                Rect::from_center_size(pos2(rect.max.x - 18.0, rect.center().y), Vec2::new(12.0, 12.0)),
+                "chevron-right",
+                if resp.hovered() { ACCENT_HI } else { FAINT },
+            );
+            if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                 ed.ruppy.input = prompt;
-                let additive = compose_additive(&st.settings);
-                if ed.ruppy.try_send(additive.as_deref()) {
-                    sync_current(st, &ed.ruppy);
-                    save_chats(&st.threads);
-                }
+                send_draft(st, ed);
             }
-            ui.add_space(4.0);
+            ui.add_space(7.0);
         }
     });
 }
 
-/// A mid-chat notice: small, inline, informational — deliberately NOT the
-/// shutdown design. Returns the reserved height.
+/// Mid-chat failures stay inline and compact; maintenance still owns the whole
+/// body via `paint_busy`. Text and action have separate measured rects so long
+/// translations cannot collide with the button.
 fn paint_inline_notice(ui: &mut egui::Ui, ed: &mut crate::app::Editor, st: &mut State, rect: Rect) {
     let Some(notice) = ed.ruppy.notice() else { return };
-    let (art, headline, detail, action, is_shells): (Option<&'static [u8]>, String, String, Option<&'static str>, bool) = match notice {
+    let (art, headline, detail, action, is_shells): (
+        Option<&'static [u8]>,
+        String,
+        String,
+        Option<&'static str>,
+        bool,
+    ) = match notice {
         crate::ruppy::Notice::OutOfShells => (
             Some(ART_COIN),
             rustudio_core::i18n::t("You're out of Shells for today").into_owned(),
-            rustudio_core::i18n::t("They refill at midnight UTC — or add your own key and chat without spending them.").into_owned(),
+            rustudio_core::i18n::t(
+                "They refill at midnight UTC — or add your own key and chat without spending them.",
+            )
+            .into_owned(),
             Some("mykey"),
             true,
         ),
@@ -2119,55 +2975,111 @@ fn paint_inline_notice(ui: &mut egui::Ui, ed: &mut crate::app::Editor, st: &mut 
             Some("dismiss"),
             false,
         ),
-        crate::ruppy::Notice::Info(i) => (
-            None,
-            String::new(),
-            i.clone(),
-            Some("dismiss"),
-            false,
-        ),
-        crate::ruppy::Notice::Maintenance(_) => (None, String::new(), String::new(), None, false), // owned by the busy screen
+        crate::ruppy::Notice::Info(i) => (None, String::new(), i.clone(), Some("dismiss"), false),
+        crate::ruppy::Notice::Maintenance(_) => (None, String::new(), String::new(), None, false),
     };
     let Some(action) = action else { return };
-    ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
-        let row = ui.horizontal_centered(|ui| {
-            if let Some(bytes) = art {
-                let tex = embedded(ui.ctx(), if is_shells { "coin" } else { "alert" }, bytes);
-                let (r, _) = ui.allocate_exact_size(Vec2::new(24.0, 24.0), egui::Sense::hover());
-                fit_art(ui.painter(), &tex, r, Color32::WHITE);
-            }
-            ui.vertical(|ui| {
-                if !headline.is_empty() {
-                    ui.label(RichText::new(headline).font(crate::display::semibold(10.5)).color(if is_shells { AMBER } else { ACCENT_HI }));
-                }
-                ui.label(RichText::new(detail).font(crate::display::regular(9.5)).color(MUTED).line_height(Some(12.5)));
-            });
-            match action {
-                "mykey" => {
-                    let (r, resp) = ui.allocate_exact_size(Vec2::new(92.0, 22.0), egui::Sense::click());
-                    ui.painter().rect_filled(r, 11.0, ACCENT.gamma_multiply(0.20));
-                    ui.painter().rect_stroke(r, 11.0, Stroke::new(1.0, motion::fade(ACCENT, 0.6)), egui::StrokeKind::Inside);
-                    ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, rustudio_core::i18n::t("Use my key →"), crate::display::semibold(9.5), ACCENT_HI);
-                    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
-                    if resp.clicked() {
-                        st.tab = Tab::MyKey;
-                    }
-                }
-                "dismiss" => {
-                    let (r, resp) = ui.allocate_exact_size(Vec2::new(64.0, 22.0), egui::Sense::click());
-                    ui.painter().rect_filled(r, 11.0, CARD_HI);
-                    ui.painter().rect_stroke(r, 11.0, Stroke::new(1.0, LINE), egui::StrokeKind::Inside);
-                    ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, rustudio_core::i18n::t("Dismiss"), crate::display::semibold(9.5), MUTED);
-                    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
-                    if resp.clicked() {
-                        ed.ruppy.set_notice(None);
-                    }
-                }
-                _ => {}
-            }
-        });
-        let _ = row;
-    });
+    let tint = if is_shells { AMBER } else { ACCENT_HI };
+    ui.painter().rect_filled(rect, 13.0, tint.gamma_multiply(0.07));
+    ui.painter().rect_stroke(rect, 13.0, Stroke::new(1.0, tint.gamma_multiply(0.24)), egui::StrokeKind::Inside);
+
+    let action_font = crate::display::semibold(9.5);
+    let action_label = if action == "mykey" {
+        rustudio_core::i18n::t("Use my key →").into_owned()
+    } else {
+        rustudio_core::i18n::t("Dismiss").into_owned()
+    };
+    let action_cap = (rect.width() * 0.40).clamp(66.0, 168.0);
+    let action_w = (ui.painter().layout_no_wrap(action_label.clone(), action_font.clone(), TEXT).size().x + 22.0)
+        .clamp(66.0, action_cap);
+    let action_label = elide(ui, &action_label, action_font.clone(), action_w - 16.0);
+    let compact = rect.height() < 48.0;
+    let text_left = rect.min.x + if art.is_some() { if compact { 36.0 } else { 44.0 } } else { 12.0 };
+    let text_rect = Rect::from_min_max(
+        pos2(text_left, rect.min.y + if compact { 2.0 } else { 8.0 }),
+        pos2((rect.max.x - action_w - 18.0).max(text_left + 50.0), rect.max.y - if compact { 2.0 } else { 8.0 }),
+    );
+    if let Some(bytes) = art {
+        let tex = embedded(ui.ctx(), if is_shells { "coin" } else { "alert" }, bytes);
+        let icon = Rect::from_center_size(
+            pos2(rect.min.x + 23.0, rect.center().y),
+            Vec2::splat(if compact { 19.0 } else { 25.0 }),
+        );
+        fit_art(ui.painter(), &tex, icon, Color32::WHITE);
+    }
+    if compact {
+        let summary = if headline.is_empty() {
+            detail.clone()
+        } else if detail.is_empty() {
+            headline.clone()
+        } else {
+            format!("{headline} · {detail}")
+        };
+        let font = crate::display::medium(9.5);
+        let summary = elide(ui, &summary, font.clone(), text_rect.width().max(20.0));
+        ui.painter().text(
+            pos2(text_rect.min.x, rect.center().y),
+            egui::Align2::LEFT_CENTER,
+            summary,
+            font,
+            if headline.is_empty() { MUTED } else { tint },
+        );
+    } else {
+        let headline_font = crate::display::semibold(10.5);
+        let detail_font = crate::display::regular(9.5);
+        let mut detail_top = text_rect.min.y;
+        if !headline.is_empty() {
+            let headline = elide(ui, &headline, headline_font.clone(), text_rect.width().max(20.0));
+            ui.painter().text(text_rect.min, egui::Align2::LEFT_TOP, headline, headline_font, tint);
+            detail_top += 16.0;
+        }
+        let detail_line_h = 12.5;
+        let rows = (((text_rect.max.y - detail_top).max(detail_line_h) / detail_line_h).floor() as usize).max(1);
+        let mut job = egui::text::LayoutJob::simple(
+            detail,
+            detail_font,
+            MUTED,
+            text_rect.width().max(20.0),
+        );
+        job.wrap.max_rows = rows;
+        job.wrap.overflow_character = Some('…');
+        for section in &mut job.sections {
+            section.format.line_height = Some(detail_line_h);
+        }
+        let galley = ui.painter().layout_job(job);
+        ui.painter().galley(pos2(text_rect.min.x, detail_top), galley, MUTED);
+    }
+
+    let button = Rect::from_center_size(
+        pos2(rect.max.x - action_w * 0.5 - 9.0, rect.center().y),
+        Vec2::new(action_w, 26.0),
+    );
+    let resp = ui.interact(button, ui.id().with(("ruppy_notice", action)), egui::Sense::click());
+    ui.painter().rect_filled(
+        button,
+        9.0,
+        if action == "mykey" { ACCENT.gamma_multiply(0.18) } else { CARD_HI },
+    );
+    ui.painter().rect_stroke(
+        button,
+        9.0,
+        Stroke::new(1.0, if action == "mykey" { ACCENT.gamma_multiply(0.5) } else { LINE }),
+        egui::StrokeKind::Inside,
+    );
+    ui.painter().text(
+        button.center(),
+        egui::Align2::CENTER_CENTER,
+        action_label,
+        action_font,
+        if action == "mykey" { ACCENT_HI } else { MUTED },
+    );
+    if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+        if action == "mykey" {
+            st.tab = Tab::MyKey;
+        } else {
+            ed.ruppy.set_notice(None);
+        }
+    }
 }
 
 // ---------------------------------------------------------------- helpers
@@ -2257,7 +3169,7 @@ fn paint_settings(ui: &mut egui::Ui, st: &mut State, body: Rect, anim: bool) {
                     dirty = true;
                 }
                 ui.add_space(6.0);
-                if toggle_row(ui, "list", &rustudio_core::i18n::t("Read the Output log"), &rustudio_core::i18n::t("Build errors and warnings Ruppy can actually use"), &mut st.settings.read_output, true, false) {
+                if toggle_row(ui, "list-details", &rustudio_core::i18n::t("Read the Output log"), &rustudio_core::i18n::t("Build errors and warnings Ruppy can actually use"), &mut st.settings.read_output, true, false) {
                     dirty = true;
                 }
                 ui.add_space(6.0);
@@ -2790,4 +3702,378 @@ fn paint_info_overlay(ui: &mut egui::Ui, st: &mut State, body: Rect) {
         });
     });
     motion::mark_ui_anim(ui.ctx());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui::{Event, Modifiers, PointerButton, RawInput, TouchDeviceId, TouchId, TouchPhase};
+
+    fn button(pos: Pos2, pressed: bool) -> Event {
+        Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE }
+    }
+
+    fn touch(phase: TouchPhase, pos: Pos2) -> Event {
+        Event::Touch { device_id: TouchDeviceId(0), id: TouchId(1), phase, pos, force: None }
+    }
+
+    struct HandleFixture {
+        ctx: egui::Context,
+        screen: Rect,
+        st: State,
+        time: f64,
+        action_clicks: usize,
+        body_clicks: usize,
+    }
+
+    impl HandleFixture {
+        fn new() -> Self {
+            let ctx = egui::Context::default();
+            rustudio_engine::ti::install(&ctx);
+            let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1_000.0, 800.0));
+            let rect = Rect::from_min_size(Pos2::new(180.0, 100.0), Vec2::new(560.0, 520.0));
+            let mut st = State::default();
+            st.size_init = true;
+            st.size = rect.size();
+            st.target = rect.size();
+            st.pos = Some(rect.min.to_vec2());
+            let mut fixture = Self { ctx, screen, st, time: 0.0, action_clicks: 0, body_clicks: 0 };
+            fixture.step(Vec::new());
+            fixture.step(Vec::new());
+            fixture
+        }
+
+        fn rect(&self) -> Rect {
+            Rect::from_min_size(self.st.pos.unwrap().to_pos2(), self.st.size)
+        }
+
+        fn geometry(rect: Rect) -> (Rect, Rect, WindowHandleLayout) {
+            let header = Rect::from_min_size(rect.min + Vec2::new(0.0, 16.0), Vec2::new(rect.width(), 58.0));
+            let action = Rect::from_center_size(pos2(rect.max.x - 50.0, rect.min.y + 45.0), Vec2::new(34.0, 34.0));
+            let body = Rect::from_center_size(rect.center() + Vec2::new(0.0, 50.0), Vec2::new(120.0, 40.0));
+            let handles = WindowHandleLayout::new(rect, header, action.min.x - 8.0);
+            (action, body, handles)
+        }
+
+        fn raw(&mut self, events: Vec<Event>) -> RawInput {
+            self.time += 1.0 / 60.0;
+            RawInput { screen_rect: Some(self.screen), time: Some(self.time), events, ..Default::default() }
+        }
+
+        fn run(&mut self, raw: RawInput) {
+            let mut st = std::mem::take(&mut self.st);
+            let mut action_clicks = self.action_clicks;
+            let mut body_clicks = self.body_clicks;
+            self.ctx.run_ui(raw, |root| {
+                let ctx = root.ctx().clone();
+                let rect = Rect::from_min_size(st.pos.unwrap().to_pos2(), st.size);
+                let (action, body, handles) = Self::geometry(rect);
+                let response = egui::Window::new("Ruppy handle fixture")
+                    .id(egui::Id::new("ruppy.window.test"))
+                    .order(egui::Order::Foreground)
+                    .fixed_rect(rect)
+                    .movable(false)
+                    .resizable(false)
+                    .collapsible(false)
+                    .title_bar(false)
+                    .frame(egui::Frame::NONE)
+                    .show(&ctx, |ui| {
+                        // Simulate full-size child surfaces registered before the
+                        // handles: they must not win the drag hit-test.
+                        ui.interact(handles.drag_zones[0], ui.id().with("child_header_drag"), egui::Sense::drag());
+                        ui.interact(handles.grip, ui.id().with("child_grip_drag"), egui::Sense::drag());
+                        if ui.interact(action, ui.id().with("action"), egui::Sense::click()).clicked() {
+                            action_clicks += 1;
+                        }
+                        if ui.interact(body, ui.id().with("body"), egui::Sense::click()).clicked() {
+                            body_clicks += 1;
+                        }
+                    })
+                    .expect("fixture window is open");
+                paint_window_handles(&ctx, &mut st, response.response.layer_id, rect, handles, 1.0);
+            }).drop_without_applying_deltas();
+            self.st = st;
+            self.action_clicks = action_clicks;
+            self.body_clicks = body_clicks;
+        }
+
+        fn step(&mut self, events: Vec<Event>) {
+            let raw = self.raw(events);
+            self.run(raw);
+        }
+
+        fn click(&mut self, at: Pos2) {
+            self.step(vec![Event::PointerMoved(at), button(at, true)]);
+            self.step(vec![button(at, false)]);
+        }
+
+        /// Finish the window spring in one step where a gesture needs the
+        /// sheet's settled position (the production `show` springs over frames).
+        fn settle_sheet(&mut self) {
+            if self.st.maximized {
+                self.st.target = max_size(self.screen);
+                self.st.pos = Some(self.screen.min.to_vec2() + Vec2::splat(8.0));
+            }
+            self.st.size = self.st.target;
+            self.step(Vec::new());
+        }
+
+        fn mouse_drag(&mut self, start: Pos2, moves: &[Vec2]) {
+            self.step(vec![Event::PointerMoved(start)]);
+            self.step(vec![button(start, true)]);
+            let mut at = start;
+            for delta in moves {
+                at += *delta;
+                self.step(vec![Event::PointerMoved(at)]);
+            }
+            self.step(vec![button(at, false)]);
+        }
+    }
+
+    fn close_vec(a: Vec2, b: Vec2) {
+        assert!((a.x - b.x).abs() < 0.1 && (a.y - b.y).abs() < 0.1, "{a:?} != {b:?}");
+    }
+
+    #[test]
+    fn header_drag_wins_over_child_widgets_and_stays_in_bounds() {
+        let mut fx = HandleFixture::new();
+        let start = fx.rect().min + Vec2::new(150.0, 38.0);
+        fx.mouse_drag(start, &[Vec2::new(18.0, 8.0), Vec2::new(64.0, 34.0)]);
+        close_vec(fx.st.pos.unwrap(), Vec2::new(262.0, 142.0));
+        assert_eq!((fx.action_clicks, fx.body_clicks), (0, 0));
+
+        let start = fx.rect().min + Vec2::new(150.0, 38.0);
+        fx.mouse_drag(start, &[Vec2::new(2_000.0, 2_000.0)]);
+        close_vec(fx.st.pos.unwrap(), fx.screen.max.to_vec2() - fx.st.size);
+    }
+
+    #[test]
+    fn grip_and_edges_resize_from_a_fixed_origin() {
+        let mut fx = HandleFixture::new();
+        let origin = fx.rect().min.to_vec2();
+        let (_, _, handles) = HandleFixture::geometry(fx.rect());
+        fx.mouse_drag(handles.grip.center(), &[Vec2::new(20.0, 12.0), Vec2::new(55.0, 31.0)]);
+        close_vec(fx.st.target, Vec2::new(635.0, 563.0));
+        close_vec(fx.st.pos.unwrap(), origin);
+
+        let (_, _, handles) = HandleFixture::geometry(fx.rect());
+        fx.mouse_drag(handles.grip.center(), &[Vec2::new(5_000.0, 5_000.0)]);
+        close_vec(fx.st.target, fx.screen.max.to_vec2() - origin - Vec2::splat(8.0));
+
+        let current = fx.st.target;
+        let resized = resized_sheet(current, Vec2::new(-5_000.0, -5_000.0), [true, true], origin, fx.screen);
+        close_vec(resized, minimum_sheet_size(fx.screen));
+    }
+
+    #[test]
+    fn handles_do_not_swallow_action_or_body_clicks() {
+        let mut fx = HandleFixture::new();
+        let (action, body, _) = HandleFixture::geometry(fx.rect());
+        fx.click(action.center());
+        fx.click(body.center());
+        assert_eq!(fx.action_clicks, 1, "header actions remain clickable beside drag zones");
+        assert_eq!(fx.body_clicks, 1, "there is no full-sheet foreground hit target");
+        close_vec(fx.st.pos.unwrap(), Vec2::new(180.0, 100.0));
+    }
+
+    #[test]
+    fn android_direct_drag_turns_an_immediate_finger_move_into_window_drag() {
+        let mut fx = HandleFixture::new();
+        let rect = fx.rect();
+        let (_, _, handles) = HandleFixture::geometry(rect);
+        let mut adapter = rustudio_engine::touch_input::Touch::default();
+        adapter.zones.frame = 1;
+        adapter.zones.viewport = fx.screen;
+        adapter.zones.ui = vec![rect];
+        adapter.zones.direct_drag = handles.touch_zones().into_iter().filter(|r| r.is_positive()).collect();
+
+        let start = rect.min + Vec2::new(150.0, 38.0);
+        let mut raw = fx.raw(vec![touch(TouchPhase::Start, start)]);
+        adapter.filter(&fx.ctx, &mut raw, 1);
+        assert!(raw.events.iter().any(|e| matches!(e, Event::PointerButton { pressed: true, .. })));
+        fx.run(raw);
+
+        for delta in [Vec2::new(22.0, 10.0), Vec2::new(48.0, 24.0)] {
+            let at = start + delta;
+            let mut raw = fx.raw(vec![touch(TouchPhase::Move, at)]);
+            adapter.filter(&fx.ctx, &mut raw, 1);
+            assert!(!raw.events.iter().any(|e| matches!(e, Event::MouseWheel { .. })), "a handle must not become a scroll/fling");
+            fx.run(raw);
+        }
+        let end = start + Vec2::new(48.0, 24.0);
+        let mut raw = fx.raw(vec![touch(TouchPhase::End, end)]);
+        adapter.filter(&fx.ctx, &mut raw, 1);
+        fx.run(raw);
+        close_vec(fx.st.pos.unwrap(), Vec2::new(228.0, 124.0));
+    }
+
+    #[test]
+    fn double_click_maximizes_and_restores_the_sheet() {
+        let mut fx = HandleFixture::new();
+        let at = fx.rect().min + Vec2::new(150.0, 38.0);
+        let before = fx.st.target;
+        fx.click(at);
+        fx.click(at);
+        assert!(fx.st.maximized);
+        assert!(fx.st.restore.is_some());
+
+        fx.settle_sheet();
+        let maximized_at = fx.rect().min + Vec2::new(150.0, 38.0);
+        // egui classifies a third click within 2 * 0.3 s as a triple-click;
+        // restoring is a separate double-click gesture on the moved header.
+        fx.time += 0.7;
+        fx.click(maximized_at);
+        fx.click(maximized_at);
+        assert!(!fx.st.maximized);
+        close_vec(fx.st.target, before);
+        fx.settle_sheet();
+        close_vec(fx.st.pos.unwrap(), Vec2::new(180.0, 100.0));
+    }
+
+    #[test]
+    fn ime_repositions_only_a_sheet_that_fits_above_it() {
+        let ctx = egui::Context::default();
+        let raw = RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 400.0))),
+            safe_area_insets: Some(egui::SafeAreaInsets(egui::epaint::MarginF32 {
+                left: 0.0,
+                right: 0.0,
+                top: 0.0,
+                bottom: 160.0,
+            })),
+            ..Default::default()
+        };
+        ctx.run_ui(raw, |ui| {
+            let ctx = ui.ctx();
+            let fitting = Vec2::new(320.0, 180.0);
+            let visible = sheet_position_bounds(ctx, fitting);
+            assert_eq!(visible.height(), 240.0);
+            close_vec(clamp_sheet_pos(Vec2::new(100.0, 900.0), fitting, visible), Vec2::new(100.0, 60.0));
+
+            let tall = Vec2::new(560.0, 320.0);
+            let stable = sheet_position_bounds(ctx, tall);
+            assert_eq!(stable, crate::ui_bounds::window_rect(ctx));
+            close_vec(clamp_sheet_pos(Vec2::new(100.0, 900.0), tall, stable), Vec2::new(100.0, 80.0));
+        }).drop_without_applying_deltas();
+    }
+
+    #[test]
+    fn narrow_layout_never_covers_header_actions() {
+        let rect = Rect::from_min_size(Pos2::new(4.0, 8.0), Vec2::new(320.0, 500.0));
+        let header = Rect::from_min_size(rect.min + Vec2::new(0.0, 16.0), Vec2::new(rect.width(), 58.0));
+        let close = Rect::from_center_size(pos2(rect.max.x - 30.0, header.center().y), Vec2::new(34.0, 34.0));
+        let handles = WindowHandleLayout::new(rect, header, close.min.x - 8.0);
+        for zone in handles.drag_zones {
+            assert!(!zone.intersects(close), "drag zone overlaps close: {zone:?} / {close:?}");
+        }
+        assert!(handles.grip.width() <= 48.0 && handles.grip.height() <= 48.0);
+        assert!(rect.contains_rect(handles.grip));
+    }
+
+    #[test]
+    fn clamp_keeps_moved_and_oversized_sheets_reachable() {
+        let screen = Rect::from_min_size(Pos2::new(10.0, 20.0), Vec2::new(800.0, 600.0));
+        close_vec(clamp_sheet_pos(Vec2::new(-500.0, -500.0), Vec2::new(500.0, 400.0), screen), screen.min.to_vec2());
+        close_vec(clamp_sheet_pos(Vec2::new(2_000.0, 2_000.0), Vec2::new(500.0, 400.0), screen), screen.max.to_vec2() - Vec2::new(500.0, 400.0));
+        let oversized = clamp_sheet_pos(Vec2::new(100.0, 100.0), Vec2::new(900.0, 700.0), screen);
+        close_vec(oversized, Vec2::new(-90.0, 20.0));
+    }
+
+    #[test]
+    fn short_chat_bubbles_are_compact_and_user_bubbles_hug_the_right_edge() {
+        let ctx = egui::Context::default();
+        rustudio_engine::ti::install(&ctx);
+        let raw = RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(900.0, 800.0))), ..Default::default() };
+        ctx.run_ui(raw, |ui| {
+            let column = Rect::from_min_size(Pos2::new(40.0, 20.0), Vec2::new(700.0, 700.0));
+            let user_text_width = message_text_width(column.width(), true);
+            let user = ui
+                .scope_builder(
+                    egui::UiBuilder::new().max_rect(column).layout(egui::Layout::top_down(egui::Align::RIGHT)),
+                    |ui| {
+                        ui.set_width(column.width());
+                        let measured = crate::ruppy_markdown::measure(ui, "OK", user_text_width, &chat_markdown_skin(), false);
+                        paint_message_bubble(ui, "OK", user_text_width, true, false, measured).rect
+                    },
+                )
+                .inner;
+            assert!(user.height() < 70.0, "one-line user bubble height: {:?}", user.size());
+            assert!(user.width() < 120.0, "short user bubble must shrink to fit: {:?}", user.size());
+            assert!((user.max.x - column.max.x).abs() <= 1.0, "user bubble must align right: {user:?}");
+
+            let assistant_width = message_text_width(column.width(), false);
+            let measured = crate::ruppy_markdown::measure(ui, "Done.", assistant_width, &chat_markdown_skin(), false);
+            let assistant = paint_message_bubble(ui, "Done.", assistant_width, false, false, measured).rect;
+            assert!(assistant.height() < 70.0, "one-line assistant bubble height: {:?}", assistant.size());
+            assert!(assistant.width() < 120.0, "short assistant bubble must shrink to fit: {:?}", assistant.size());
+        }).drop_without_applying_deltas();
+    }
+
+    #[test]
+    fn message_measurement_cache_skips_streaming_and_tracks_content() {
+        let ctx = egui::Context::default();
+        rustudio_engine::ti::install(&ctx);
+        ctx.run_ui(Default::default(), |ui| {
+            let mut st = State::default();
+            let key = (7, 0);
+            let partial = measure_message(ui, &mut st, key, "Done", 400.0, true);
+            assert!(partial.x > 0.0);
+            assert!(st.msg_sizes.is_empty(), "an in-flight reply must not be cached");
+
+            let finished = measure_message(ui, &mut st, key, "Done.", 400.0, false);
+            assert_eq!(st.msg_sizes.len(), 1);
+            assert_eq!(measure_message(ui, &mut st, key, "Done.", 400.0, false), finished);
+
+            let replacement = "A different, much longer completed answer at the same message index.";
+            let replaced = measure_message(ui, &mut st, key, replacement, 400.0, false);
+            assert!(replaced.x > finished.x, "content replacement must invalidate the cached width");
+            let narrow = measure_message(ui, &mut st, key, replacement, 140.0, false);
+            assert!(narrow.x <= 140.0 && narrow.y > replaced.y, "wrap-width changes must invalidate the cache");
+        }).drop_without_applying_deltas();
+    }
+
+    #[test]
+    fn composer_measurement_grows_up_to_four_rows_then_scrolls() {
+        let ctx = egui::Context::default();
+        rustudio_engine::ti::install(&ctx);
+        ctx.run_ui(Default::default(), |ui| {
+            let one = measure_composer(ui, 600.0, "Hello");
+            let trailing_newline = measure_composer(ui, 600.0, "one\n");
+            let three = measure_composer(ui, 600.0, "one\ntwo\nthree");
+            let eight = measure_composer(ui, 600.0, "1\n2\n3\n4\n5\n6\n7\n8");
+            assert!(trailing_newline.text_h > one.text_h, "a trailing newline reserves the next row");
+            assert!(three.text_h > one.text_h * 2.0);
+            assert!(eight.text_h > three.text_h);
+            let line_h = ui.painter().fonts_mut(|f| f.row_height(&crate::display::regular(13.0))) + ui.spacing().extra_text_line_spacing;
+            assert!(eight.text_h <= (line_h * 4.0).ceil() + 0.1);
+        }).drop_without_applying_deltas();
+    }
+
+    #[test]
+    fn short_landscape_thread_regions_never_overlap() {
+        let ctx = egui::Context::default();
+        rustudio_engine::ti::install(&ctx);
+        ctx.run_ui(Default::default(), |ui| {
+            for height in [200.0, 240.0, 320.0, 600.0] {
+                for has_notice in [false, true] {
+                    let rect = Rect::from_min_size(Pos2::new(10.0, 10.0), Vec2::new(620.0, height));
+                    let column = conversation_column(rect);
+                    let metrics = measure_composer(ui, column.width(), "one\ntwo\nthree\nfour\nfive\nsix");
+                    let plan = plan_thread(rect, column, metrics, has_notice);
+                    for region in [plan.header, plan.messages, plan.composer, plan.footer] {
+                        assert!(rect.contains_rect(region), "height={height}, notice={has_notice}: {region:?} outside {rect:?}");
+                    }
+                    assert!(plan.header.max.y <= plan.messages.min.y);
+                    if let Some(notice) = plan.notice {
+                        assert!(rect.contains_rect(notice));
+                        assert!(plan.messages.max.y <= notice.min.y, "messages overlap notice at height {height}");
+                        assert!(notice.max.y <= plan.composer.min.y, "notice overlaps composer at height {height}");
+                    } else {
+                        assert!(plan.messages.max.y <= plan.composer.min.y);
+                    }
+                    assert!(plan.composer.max.y <= plan.footer.min.y, "composer overlaps footer at height {height}");
+                }
+            }
+        }).drop_without_applying_deltas();
+    }
 }

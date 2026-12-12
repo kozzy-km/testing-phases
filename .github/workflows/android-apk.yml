@@ -595,6 +595,30 @@ jobs:
               exit 1
             fi
           done
+      # Ruppy's foreground handles, Android direct-drag zones and measured chat
+      # bubbles. Keep these host-side: a filtered lib test needs no emulator.
+      - name: Ruppy window and chat layout unit tests
+        timeout-minutes: 20
+        env:
+          CARGO_PROFILE_TEST_DEBUG: 0
+          CARGO_INCREMENTAL: 0
+        run: |
+          set -o pipefail
+          if ! cargo test --locked --lib ruppy_window::tests:: 2>&1 | tee /tmp/ruppy-window.log; then
+            python3 tools/ci/annotate-errors.py /tmp/ruppy-window.log
+            exit 1
+          fi
+          if ! cargo test --locked --lib ruppy_markdown::tests:: 2>&1 | tee /tmp/ruppy-markdown.log; then
+            python3 tools/ci/annotate-errors.py /tmp/ruppy-markdown.log
+            exit 1
+          fi
+          # `cargo test FILTER` succeeds with zero matches after a rename.
+          for log in /tmp/ruppy-window.log /tmp/ruppy-markdown.log; do
+            if ! grep -q "test result: ok. [1-9][0-9]* passed" "$log"; then
+              echo "::error::$log ran no tests: the Ruppy filter is stale"
+              exit 1
+            fi
+          done
       # The top-row cluster's width plan is pure arithmetic, so the "nothing
       # overlaps at any scale" rule is tested rather than eyeballed on a device.
       - name: Top cluster and theme choice unit tests
