@@ -23,6 +23,7 @@
 //!    the next start (or when a 401 tells us it expired).
 
 use egui::{Color32, Painter, Pos2, Rect, Vec2};
+use std::path::{Path, PathBuf};
 
 /// The chat-bubble Ruppy (1016×847 after the 7% pad crop).
 const BUBBLE: &[u8] = include_bytes!("../assets/ruppy/ruppy_bubble.png");
@@ -94,6 +95,55 @@ pub(crate) enum Notice {
     Info(String),
 }
 
+/// Last *observed* chat availability. Encoded as exactly one byte on disk:
+/// `1` = online, `2` = maintenance; no file / any other value = unknown.
+/// Auth and quota alone never set `Online`: only an HTTP 200 from `/v1/chat`
+/// proves that route accepted work. No token, message or server text is saved.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+enum ServiceState {
+    Unknown = 0,
+    Online = 1,
+    Maintenance = 2,
+}
+
+impl ServiceState {
+    fn decode(bytes: &[u8]) -> Self {
+        match bytes {
+            [1] => Self::Online,
+            [2] => Self::Maintenance,
+            _ => Self::Unknown,
+        }
+    }
+
+    fn encode(self) -> [u8; 1] {
+        [self as u8]
+    }
+
+    fn restored_notice(self) -> Option<Notice> {
+        // Empty selects the current locale's full maintenance explanation in
+        // `paint_busy`; server-provided text is deliberately not persisted.
+        (self == Self::Maintenance).then(|| Notice::Maintenance(String::new()))
+    }
+}
+
+fn default_service_state_path() -> PathBuf {
+    rustudio_core::paths::config().join("rustudio").join("ruppy-service.state")
+}
+
+fn load_service_state(path: &Path) -> ServiceState {
+    std::fs::read(path).ok().as_deref().map_or(ServiceState::Unknown, ServiceState::decode)
+}
+
+fn save_service_state(path: &Path, state: ServiceState) -> std::io::Result<()> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let tmp = path.with_extension("state.tmp");
+    std::fs::write(&tmp, state.encode())?;
+    std::fs::rename(&tmp, path)
+}
+
 /// Result of one network action, reported back from its worker thread.
 #[derive(Default)]
 struct Shared {
@@ -107,6 +157,8 @@ struct Shared {
 #[derive(Default)]
 struct ChatShared {
     chunks: Vec<String>,
+    /// `/v1/chat` returned HTTP 200 (even if the first SSE byte is pending).
+    accepted: bool,
     done: bool,
     remaining: Option<i64>,
     error: Option<Notice>,
@@ -145,12 +197,14 @@ pub struct Ruppy {
     auth_started: bool,
     quota: Option<Quota>,
     notice: Option<Notice>,
+    service_state: ServiceState,
+    service_state_path: PathBuf,
     quota_refresh_inflight: bool,
     quota_refreshed_at: Option<std::time::Instant>,
 }
 
-impl Default for Ruppy {
-    fn default() -> Self {
+impl Ruppy {
+    fn with_service_state(service_state: ServiceState, service_state_path: PathBuf) -> Self {
         Self {
             open: false,
             shared: std::sync::Arc::new(std::sync::Mutex::new(Shared::default())),
@@ -161,10 +215,29 @@ impl Default for Ruppy {
             busy: false,
             auth_started: false,
             quota: None,
-            notice: None,
+            notice: service_state.restored_notice(),
+            service_state,
+            service_state_path,
             quota_refresh_inflight: false,
             quota_refreshed_at: None,
         }
+    }
+
+    fn record_service_state(&mut self, state: ServiceState) {
+        if self.service_state == state {
+            return;
+        }
+        self.service_state = state;
+        // One byte, and only on an actual transition. A read-only or full
+        // filesystem still gets the correct in-memory notice for this run.
+        let _ = save_service_state(&self.service_state_path, state);
+    }
+}
+
+impl Default for Ruppy {
+    fn default() -> Self {
+        let path = default_service_state_path();
+        Self::with_service_state(load_service_state(&path), path)
     }
 }
 
@@ -308,7 +381,7 @@ fn spawn_quota(shared: std::sync::Arc<std::sync::Mutex<Shared>>, token: String) 
                 Ok((401, _)) => {
                     Err(Notice::Error(rustudio_core::i18n::t("Your Ruppy session expired. Press Retry.").into_owned()))
                 }
-                Ok((_, _)) => Err(Notice::Error(rustudio_core::i18n::t("Ruppy is not available right now.").into_owned())),
+                Ok((status, body)) => Err(http_notice(status, &body)),
                 Err(e) => Err(Notice::Error(rustudio_core::i18n::t("Ruppy unreachable ({e}).").replace("{e}", &e.to_string()))),
             }
         }))
@@ -474,6 +547,7 @@ fn spawn_chat(shared: std::sync::Arc<std::sync::Mutex<Shared>>, token: String, p
                 {
                     let mut sh = lock_shared(&shared);
                     if let Some(chat) = sh.chat.as_mut() {
+                        chat.accepted = true;
                         chat.remaining = remaining;
                     }
                 }
@@ -613,23 +687,23 @@ impl Ruppy {
 
     /// Drains everything the worker threads reported since the last frame.
     pub(crate) fn drain(&mut self) {
+        let mut observed_service = None;
         let mut sh = lock_shared(&self.shared);
         if let Some(res) = sh.quota.take() {
             match res {
                 Ok(q) => {
                     self.quota = Some(q);
-                    // A quota read does NOT lift the shutdown screen: the chat
-                    // may still be 503ing. Maintenance clears only through
-                    // Retry (auth) or a chat that goes through.
+                    // Quota is not a chat health check and never lifts a 503.
                     if !matches!(self.notice, Some(Notice::Maintenance(_))) {
                         self.notice = None;
                     }
                 }
                 Err(n) => {
-                    // A refresh never displaces an existing notice (in
-                    // particular the maintenance shutdown screen): only fill
-                    // an empty slot.
-                    if self.quota.is_none() && self.notice.is_none() {
+                    if matches!(n, Notice::Maintenance(_)) {
+                        observed_service = Some(ServiceState::Maintenance);
+                        self.notice = Some(n);
+                    } else if self.quota.is_none() && self.notice.is_none() {
+                        // Ordinary refresh errors never displace a notice.
                         self.notice = Some(n);
                     }
                 }
@@ -642,11 +716,24 @@ impl Ruppy {
                     self.token = Some(token);
                     self.user_name = Some(name);
                     self.quota = Some(quota);
+                    // Keep the existing Retry/auth UX for now, but do NOT
+                    // persist Online here: only `/v1/chat` can establish that.
                     self.notice = None;
                 }
-                Err(n) => self.notice = Some(n),
+                Err(n) => {
+                    if matches!(n, Notice::Maintenance(_)) {
+                        observed_service = Some(ServiceState::Maintenance);
+                    }
+                    self.notice = Some(n);
+                }
             }
             self.auth_started = false;
+        }
+        if sh.chat.as_ref().is_some_and(|c| c.accepted) {
+            observed_service = Some(ServiceState::Online);
+            if matches!(self.notice, Some(Notice::Maintenance(_))) {
+                self.notice = None;
+            }
         }
         if let Some(chat) = sh.chat.as_mut() {
             if !chat.chunks.is_empty() {
@@ -671,6 +758,9 @@ impl Ruppy {
                     if matches!(chat.status, Some(401)) {
                         self.token = None; // the token expired: re-auth on next open
                     }
+                    if matches!(err, Notice::Maintenance(_)) {
+                        observed_service = Some(ServiceState::Maintenance);
+                    }
                     if self.messages.last().is_some_and(|m| m.is_empty_assistant()) {
                         self.messages.pop();
                     }
@@ -680,6 +770,10 @@ impl Ruppy {
                 }
             }
             self.busy = false;
+        }
+        drop(sh);
+        if let Some(state) = observed_service {
+            self.record_service_state(state);
         }
     }
 
@@ -755,6 +849,83 @@ mod tests {
         assert_eq!(plain.len(), 2, "no cage is added when there is nothing to add");
         let blank = api_messages(&msgs, Some("   "));
         assert_eq!(blank.len(), 2, "whitespace-only cage is not sent");
+    }
+
+    fn temp_state_path(tag: &str) -> PathBuf {
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        std::env::temp_dir().join(format!("rforge-ruppy-{tag}-{}-{nonce}.state", std::process::id()))
+    }
+
+    #[test]
+    fn service_state_is_one_byte_and_rejects_corrupt_values() {
+        let path = temp_state_path("codec");
+        assert_eq!(ServiceState::Online.encode().len(), 1);
+        assert_eq!(ServiceState::Maintenance.encode().len(), 1);
+        save_service_state(&path, ServiceState::Maintenance).unwrap();
+        assert_eq!(std::fs::metadata(&path).unwrap().len(), 1);
+        assert_eq!(std::fs::read(&path).unwrap(), vec![2]);
+        assert_eq!(load_service_state(&path), ServiceState::Maintenance);
+        save_service_state(&path, ServiceState::Online).unwrap();
+        assert_eq!(std::fs::metadata(&path).unwrap().len(), 1);
+        assert_eq!(load_service_state(&path), ServiceState::Online);
+        std::fs::write(&path, [2, 0]).unwrap();
+        assert_eq!(load_service_state(&path), ServiceState::Unknown);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn chat_503_persists_and_reopens_on_maintenance_without_auth_traffic() {
+        let path = temp_state_path("restore");
+        let mut r = Ruppy::with_service_state(ServiceState::Unknown, path.clone());
+        r.busy = true;
+        r.messages.push(Msg::new(Role::Assistant, String::new()));
+        lock_shared(&r.shared).chat = Some(ChatShared {
+            done: true,
+            status: Some(503),
+            error: Some(http_notice(503, "")),
+            ..Default::default()
+        });
+        r.drain();
+        assert!(!r.is_busy());
+        assert!(r.messages.is_empty());
+        assert!(matches!(r.notice(), Some(Notice::Maintenance(_))));
+        assert_eq!(load_service_state(&path), ServiceState::Maintenance);
+
+        let mut reopened = Ruppy::with_service_state(load_service_state(&path), path.clone());
+        assert!(matches!(reopened.notice(), Some(Notice::Maintenance(_))));
+        reopened.ensure_auth_started();
+        assert!(!reopened.auth_inflight(), "restored maintenance must wait for explicit Retry");
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn only_chat_acceptance_persists_online_and_quota_503_is_maintenance() {
+        let path = temp_state_path("transitions");
+        save_service_state(&path, ServiceState::Maintenance).unwrap();
+        let mut r = Ruppy::with_service_state(ServiceState::Maintenance, path.clone());
+        lock_shared(&r.shared).auth = Some(Ok((
+            "token".into(),
+            "player".into(),
+            Quota { used: 0, limit: 10 },
+        )));
+        r.drain();
+        assert!(r.notice().is_none(), "legacy Retry/auth UX remains unchanged for now");
+        assert_eq!(load_service_state(&path), ServiceState::Maintenance, "auth is not chat health");
+
+        lock_shared(&r.shared).chat = Some(ChatShared { accepted: true, ..Default::default() });
+        r.drain();
+        assert_eq!(load_service_state(&path), ServiceState::Online);
+        assert_eq!(std::fs::metadata(&path).unwrap().len(), 1);
+
+        r.quota = Some(Quota { used: 1, limit: 10 });
+        lock_shared(&r.shared).quota = Some(Err(http_notice(503, "")));
+        r.drain();
+        assert!(matches!(r.notice(), Some(Notice::Maintenance(_))));
+        assert_eq!(load_service_state(&path), ServiceState::Maintenance);
+        let _ = std::fs::remove_file(path);
     }
 
     #[test]

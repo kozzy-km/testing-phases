@@ -158,25 +158,58 @@ fn backdrop(p: &egui::Painter, rect: egui::Rect, elapsed: f32, anim: bool) {
     );
 }
 
+const STAT_GAP: f32 = 8.0;
+const STAT_INNER_PAD: f32 = 10.0;
+
+/// Equal columns must be computed from the row's original width, not from the
+/// shrinking `available_width()` after each sibling has allocated.
+fn stat_column_width(row_width: f32) -> f32 {
+    ((row_width - 2.0 * STAT_GAP) / 3.0).max(1.0)
+}
+
+/// Largest size (up to `preferred`) that keeps a single-line value inside the
+/// chip. `Painter::fonts_mut` is the mutable font measurement entry point on
+/// the egui version pinned by the workspace.
+fn fitted_stat_font(ui: &egui::Ui, text: &str, width: f32, preferred: f32, bold: bool) -> egui::FontId {
+    let available = (width - 2.0 * STAT_INNER_PAD).max(1.0);
+    let measure = |size: f32| {
+        let font = if bold { crate::display::extrabold(size) } else { crate::display::semibold(size) };
+        let width = ui.painter().fonts_mut(|fonts| {
+            fonts
+                .layout_no_wrap(text.to_string(), font.clone(), Color32::WHITE)
+                .size()
+                .x
+        });
+        (font, width)
+    };
+    let (font, measured) = measure(preferred);
+    if measured <= available {
+        return font;
+    }
+    let floor = if bold { 8.0 } else { 6.5 };
+    measure((preferred * available / measured.max(1.0)).clamp(floor, preferred)).0
+}
+
 /// One "fact" chip in the stats row: overline caption + value.
-fn stat_chip(ui: &mut egui::Ui, label: &str, value: &str, tint: Color32) {
-    let desired = Vec2::new(ui.available_width() / 3.0 - 8.0, 56.0);
-    let (r, _) = ui.allocate_exact_size(desired, egui::Sense::hover());
+fn stat_chip(ui: &mut egui::Ui, width: f32, label: &str, value: &str, tint: Color32) {
+    let (r, _) = ui.allocate_exact_size(Vec2::new(width, 56.0), egui::Sense::hover());
     ui.painter().rect_filled(r, 14.0, CARD);
     ui.painter().rect_stroke(r, 14.0, Stroke::new(1.0, LINE), egui::StrokeKind::Inside);
-    let p = ui.painter();
+    // A translated caption may be longer than English on a phone. Clip only
+    // this chip's text, never the frame, and fit the value without wrapping.
+    let p = ui.painter().with_clip_rect(r.shrink(2.0));
     p.text(
         pos2(r.center().x, r.min.y + 15.0),
         egui::Align2::CENTER_CENTER,
         label,
-        crate::display::semibold(9.0),
+        fitted_stat_font(ui, label, width, 9.0, false),
         FAINT,
     );
     p.text(
         pos2(r.center().x, r.min.y + 37.0),
         egui::Align2::CENTER_CENTER,
         value,
-        crate::display::extrabold(17.0),
+        fitted_stat_font(ui, value, width, 17.0, true),
         tint,
     );
 }
@@ -347,11 +380,11 @@ impl crate::app::Editor {
                                     );
                                     ui.add_space(14.0);
                                     ui.horizontal(|ui| {
-                                        stat_chip(ui, &rustudio_core::i18n::t("USED TODAY"), &q.used().to_string(), ACCENT_HI);
-                                        ui.add_space(8.0);
-                                        stat_chip(ui, &rustudio_core::i18n::t("REMAINING"), &q.remaining().to_string(), TEXT);
-                                        ui.add_space(8.0);
-                                        stat_chip(ui, &rustudio_core::i18n::t("REFILL"), "UTC 00:00", MUTED);
+                                        ui.spacing_mut().item_spacing.x = STAT_GAP;
+                                        let chip_w = stat_column_width(ui.available_width());
+                                        stat_chip(ui, chip_w, &rustudio_core::i18n::t("USED TODAY"), &q.used().to_string(), ACCENT_HI);
+                                        stat_chip(ui, chip_w, &rustudio_core::i18n::t("REMAINING"), &q.remaining().to_string(), TEXT);
+                                        stat_chip(ui, chip_w, &rustudio_core::i18n::t("REFILL"), "UTC 00:00", MUTED);
                                     });
                                     ui.add_space(6.0);
                                     ui.label(RichText::new(rustudio_core::i18n::t("They refill at midnight UTC")).font(crate::display::regular(10.0)).color(FAINT));
@@ -445,5 +478,38 @@ impl UsageScreen {
             ruppy.refresh_quota(false);
             self.refreshed_at = Some(Instant::now());
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stat_columns_share_the_original_row_width() {
+        for row in [220.0, 300.0, 412.0, 640.0] {
+            let chip = stat_column_width(row);
+            assert!((3.0 * chip + 2.0 * STAT_GAP - row).abs() < 0.001);
+        }
+    }
+
+    #[test]
+    fn refill_value_fits_real_phone_column_widths() {
+        let ctx = egui::Context::default();
+        rustudio_engine::ti::install(&ctx);
+        ctx.run_ui(Default::default(), |ui| {
+            for row in [220.0, 260.0, 300.0, 360.0, 520.0] {
+                let width = stat_column_width(row);
+                let font = fitted_stat_font(ui, "UTC 00:00", width, 17.0, true);
+                let text_w = ui.painter().fonts_mut(|fonts| {
+                    fonts.layout_no_wrap("UTC 00:00".to_string(), font, Color32::WHITE).size().x
+                });
+                assert!(
+                    text_w <= width - 2.0 * STAT_INNER_PAD + 0.5,
+                    "row={row}, chip={width}, text={text_w}"
+                );
+            }
+        })
+        .drop_without_applying_deltas();
     }
 }

@@ -186,6 +186,12 @@ impl PaintList {
     pub fn all_entries(&self) -> impl ExactSizeIterator<Item = &ClippedShape> {
         self.0.iter()
     }
+
+    // rustudio: fade just-captured panel paint while retaining a neutral
+    // snapshot for subsequent entrance frames (src/panel_cache.rs).
+    pub(crate) fn entries_mut_from(&mut self, start: usize) -> impl Iterator<Item = &mut ClippedShape> {
+        self.0.iter_mut().skip(start)
+    }
 }
 
 /// This is where painted [`Shape`]s end up during a frame.

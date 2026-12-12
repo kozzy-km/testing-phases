@@ -4489,18 +4489,88 @@ fn warn_if_rect_changes_id(
     }
 }
 
-// rustudio: replay a captured snapshot moved by `delta`, clipped to `clip`.
-// For chrome that moves without changing its content (the ribbon height chase,
-// a horizontal separator drag): the captured paint is still correct, it is
-// just no longer where the panel is. Clones every shape translated by `delta`
-// and every widget rectangle likewise, so a moving panel costs the same as
-// [`Context::replay_ui_snapshot`] instead of a full re-tessellation. Shapes
-// are clipped to `clip` (the panel's new max rect) so content that falls
-// outside the resized panel cannot bleed into whatever is painted beside it.
+fn multiply_snapshot_opacity(shape: &mut epaint::Shape, opacity: f32) {
+    epaint::shape_transform::adjust_colors(shape, |color| {
+        if *color != Color32::PLACEHOLDER {
+            *color = color.gamma_multiply(opacity);
+        }
+    });
+}
+
+fn snapshot_opacity(opacity: f32) -> f32 {
+    if opacity.is_finite() { opacity.clamp(0.0, 1.0) } else { 1.0 }
+}
+
+// rustudio: snapshot replay/capture helpers for docked panel entrances. The
+// retained meshes stay at full opacity; each frame fades only the clones it
+// paints (src/panel_cache.rs), so an entrance never rebuilds or re-tessellates
+// Explorer / Properties / Output merely to advance its opacity ramp.
 impl Context {
-    /// Replay [`UiSnapshot`] shapes and hit-test data translated by `delta`,
-    /// clipped to `clip`. See the note above.
+    /// Replay a neutral snapshot at `opacity`, preserving all widget hit targets.
+    pub fn replay_ui_snapshot_faded(&self, snapshot: &UiSnapshot, opacity: f32) {
+        let opacity = snapshot_opacity(opacity);
+        if opacity >= 0.999 {
+            self.replay_ui_snapshot(snapshot);
+            return;
+        }
+        self.write(|ctx| {
+            let vp = ctx.viewport();
+            let list = vp.graphics.entry(snapshot.layer);
+            for clipped in &snapshot.shapes {
+                let mut shape = clipped.shape.clone();
+                multiply_snapshot_opacity(&mut shape, opacity);
+                list.add(clipped.clip_rect, shape);
+            }
+            for &w in &snapshot.widgets {
+                vp.this_pass.widgets.insert(w.layer_id, w, crate::InteractOptions::default());
+                if w.sense.interactive() || w.sense.is_focusable() {
+                    vp.this_pass.used_ids.insert(w.id, w.rect);
+                }
+            }
+        });
+    }
+
+    /// Capture neutral paint for reuse, but fade the shapes emitted this frame.
+    pub fn end_ui_snapshot_faded(&self, start: UiSnapshotStart, opacity: f32) -> Option<UiSnapshot> {
+        let opacity = snapshot_opacity(opacity);
+        if opacity >= 0.999 {
+            return self.end_ui_snapshot(start);
+        }
+        let mut snapshot = self.write(|ctx| {
+            let vp = ctx.viewport();
+            if vp.repaint.causes.len() != start.repaint_requests {
+                return None;
+            }
+            let shapes = vp.graphics.get(start.layer)?.all_entries().skip(start.shapes).cloned().collect();
+            for clipped in vp.graphics.entry(start.layer).entries_mut_from(start.shapes) {
+                multiply_snapshot_opacity(&mut clipped.shape, opacity);
+            }
+            Some(UiSnapshot {
+                layer: start.layer,
+                shapes,
+                widgets: vp.this_pass.widgets.get_layer(start.layer).skip(start.widgets).copied().collect(),
+            })
+        })?;
+        let shapes = std::mem::take(&mut snapshot.shapes);
+        snapshot.shapes = self.tessellate(shapes, self.pixels_per_point()).into_iter().map(|primitive| {
+            let shape = match primitive.primitive {
+                epaint::Primitive::Mesh(mesh) => epaint::Shape::mesh(mesh),
+                epaint::Primitive::Callback(callback) => epaint::Shape::Callback(callback),
+            };
+            ClippedShape { clip_rect: primitive.clip_rect, shape }
+        }).collect();
+        Some(snapshot)
+    }
+
+    /// Replay a captured snapshot moved by `delta` and clipped to `clip`.
     pub fn replay_ui_snapshot_offset(&self, snapshot: &UiSnapshot, delta: Vec2, clip: Rect) {
+        self.replay_ui_snapshot_offset_faded(snapshot, delta, clip, 1.0);
+    }
+
+    /// Moved replay plus an entrance opacity multiplier. Widget rectangles
+    /// travel with the shapes, so hit targets remain aligned with the paint.
+    pub fn replay_ui_snapshot_offset_faded(&self, snapshot: &UiSnapshot, delta: Vec2, clip: Rect, opacity: f32) {
+        let opacity = snapshot_opacity(opacity);
         self.write(|ctx| {
             let vp = ctx.viewport();
             let list = vp.graphics.entry(snapshot.layer);
@@ -4509,6 +4579,9 @@ impl Context {
                 let mut shape = shape.clone();
                 shape.transform(t);
                 shape.clip_rect = shape.clip_rect.intersect(clip);
+                if opacity < 0.999 {
+                    multiply_snapshot_opacity(&mut shape.shape, opacity);
+                }
                 list.add(shape.clip_rect, shape.shape);
             }
             for &w in &snapshot.widgets {

@@ -4704,8 +4704,13 @@ impl TabViewer for Viewer<'_> {
             crate::panel_fx::enter(ui, tab.key())
         };
         let base_opacity = ui.opacity();
-        if ramp < 1.0 {
-            ui.set_opacity(base_opacity * crate::panel_fx::opacity(ramp));
+        let paint_opacity = base_opacity * crate::panel_fx::opacity(ramp);
+        let cached_docked_panel = self.window.is_none()
+            && matches!(tab, Tab::Explorer | Tab::Properties | Tab::Output);
+        // Retained dock panels apply this alpha when they replay their neutral
+        // snapshot (src/panel_cache.rs); other tabs paint it directly.
+        if ramp < 1.0 && !cached_docked_panel {
+            ui.set_opacity(paint_opacity);
         }
         match tab {
             Tab::Viewport => {
@@ -4728,11 +4733,11 @@ impl TabViewer for Viewer<'_> {
                 }
                 self.ed.viewport_ui(ui);
             }
-            Tab::Explorer if self.window.is_none() => self.ed.docked_panel(ui, *tab, Editor::explorer_ui),
+            Tab::Explorer if self.window.is_none() => self.ed.docked_panel(ui, *tab, Editor::explorer_ui, paint_opacity),
             Tab::Explorer => self.ed.explorer_ui(ui),
-            Tab::Properties if self.window.is_none() => self.ed.docked_panel(ui, *tab, Editor::properties_ui),
+            Tab::Properties if self.window.is_none() => self.ed.docked_panel(ui, *tab, Editor::properties_ui, paint_opacity),
             Tab::Properties => self.ed.properties_ui(ui),
-            Tab::Output if self.window.is_none() => self.ed.docked_panel(ui, *tab, Editor::output_ui),
+            Tab::Output if self.window.is_none() => self.ed.docked_panel(ui, *tab, Editor::output_ui, paint_opacity),
             Tab::Output => self.ed.output_ui(ui),
             Tab::AvatarSettings => self.ed.avatar_settings_ui(ui),
             Tab::TerrainEditor => self.ed.terrain_editor_ui(ui),

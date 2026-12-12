@@ -89,8 +89,8 @@ fn state_lock() -> std::sync::MutexGuard<'static, State> {
 /// The entrance progress for a panel, registering it as present this frame.
 ///
 /// `key` is the panel's stable [`crate::app::Tab::key`]. The caller multiplies
-/// its `Ui` opacity by [`opacity`] with the result; `src/panel_cache.rs` uses
-/// [`entering`] to avoid replaying a full-opacity snapshot over the ramp.
+/// its `Ui` opacity by [`opacity`] with the result; retained dock snapshots
+/// receive the same ramp when replayed (`src/panel_cache.rs`).
 pub fn enter(ui: &Ui, key: &'static str) -> f32 {
     let place = Place { rect: ui.max_rect(), layer: ui.layer_id() };
     if !crate::motion::enabled() {
@@ -123,8 +123,8 @@ pub fn opacity(t: f32) -> f32 {
     FLOOR + (1.0 - FLOOR) * t.clamp(0.0, 1.0)
 }
 
-/// True while a panel is mid-entrance. The paint cache must not replay a
-/// full-opacity snapshot over a panel that is still fading in.
+/// True while a panel is mid-entrance (used by the animation regressions).
+#[cfg(test)]
 pub fn entering(key: &'static str) -> bool {
     state_lock()
         .entered

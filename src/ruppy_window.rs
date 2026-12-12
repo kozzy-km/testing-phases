@@ -2344,7 +2344,7 @@ fn paint_user_message(
     });
     ui.add_space(4.0);
     let content_size = measure_message(ui, st, key, content, text_width, false);
-    paint_message_bubble(ui, content, text_width, true, false, content_size);
+    paint_message_bubble(ui, key, content, text_width, true, false, content_size);
     ui.add_space(2.0);
     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
         paint_message_copy(ui, st, key, content);
@@ -2386,7 +2386,7 @@ fn paint_assistant_message(
     let content_size = measure_message(ui, st, key, content, text_width, streaming);
     ui.horizontal_top(|ui| {
         ui.add_space(30.0);
-        paint_message_bubble(ui, content, text_width, false, streaming, content_size);
+        paint_message_bubble(ui, key, content, text_width, false, streaming, content_size);
     });
     ui.add_space(2.0);
     ui.horizontal_top(|ui| {
@@ -2431,11 +2431,11 @@ fn measure_message(
     text_width: f32,
     streaming: bool,
 ) -> Vec2 {
-    // The pulsing caret changes a streaming galley, and its Markdown can be
-    // structurally incomplete until the final token. Measure it fresh and
-    // only memoize once the reply has finished.
+    // Streaming Markdown can be structurally incomplete until the final
+    // token. Measure it fresh and only memoize once the reply has finished;
+    // opacity-only arrival fades do not change the galley's extent.
     if streaming {
-        return crate::ruppy_markdown::measure(ui, content, text_width, &chat_markdown_skin(), true);
+        return crate::ruppy_markdown::measure(ui, content, text_width, &chat_markdown_skin());
     }
     use std::hash::{Hash, Hasher};
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
@@ -2447,7 +2447,7 @@ fn measure_message(
             return *size;
         }
     }
-    let size = crate::ruppy_markdown::measure(ui, content, text_width, &chat_markdown_skin(), false);
+    let size = crate::ruppy_markdown::measure(ui, content, text_width, &chat_markdown_skin());
     st.msg_sizes.insert(key, (wrap_bits, fingerprint, size));
     size
 }
@@ -2457,6 +2457,7 @@ fn measure_message(
 /// replies hug their galley; `Frame` derives the rounded content height.
 fn paint_message_bubble(
     ui: &mut egui::Ui,
+    key: (u64, usize),
     content: &str,
     text_width: f32,
     is_user: bool,
@@ -2477,6 +2478,7 @@ fn paint_message_bubble(
                         content,
                         text_width,
                         &chat_markdown_skin(),
+                        egui::Id::new(("ruppy_md_stream", key)),
                         streaming,
                     );
                 })
@@ -2498,8 +2500,13 @@ fn paint_typing_indicator(ui: &mut egui::Ui, anim: bool) {
     let t = ui.input(|i| i.time) as f32 * 2.8;
     for i in 0..3 {
         let wave = if anim { (t - i as f32 * 0.55).sin() * 0.5 + 0.5 } else { 0.65 };
-        let center = pos2(rect.center().x - 12.0 + i as f32 * 12.0, rect.center().y - wave * 2.0);
-        ui.painter().circle_filled(center, 3.2, motion::fade(ACCENT_HI, 0.38 + 0.62 * wave));
+        // Fixed geometry + opacity only: no vertical bob and no block pop.
+        let center = pos2(rect.center().x - 12.0 + i as f32 * 12.0, rect.center().y);
+        ui.painter().circle_filled(center, 3.2, motion::fade(ACCENT_HI, 0.28 + 0.72 * wave));
+    }
+    if anim {
+        ui.ctx().request_repaint_after(Duration::from_millis(16));
+        motion::mark_ui_anim(ui.ctx());
     }
 }
 
@@ -3255,19 +3262,26 @@ fn paint_settings(ui: &mut egui::Ui, st: &mut State, body: Rect, anim: bool) {
                 // ----------------------------------- what Ruppy always keeps
                 section_label(ui, &rustudio_core::i18n::t("ALWAYS ON (READ-ONLY)"));
                 ui.add_space(2.0);
-                egui::CollapsingHeader::new(RichText::new(rustudio_core::i18n::t("The rules Ruppy keeps")).font(crate::display::semibold(11.5)).color(MUTED))
-                    .id_salt("ruppy_base_rules")
+                egui::Frame::default()
+                    .fill(CARD_LO)
+                    .stroke(Stroke::new(1.0, LINE))
+                    .corner_radius(12.0)
+                    .inner_margin(egui::Margin::symmetric(12, 11))
                     .show(ui, |ui| {
-                        egui::Frame::default()
-                            .fill(CARD_LO)
-                            .stroke(Stroke::new(1.0, LINE))
-                            .corner_radius(12.0)
-                            .inner_margin(egui::Margin::symmetric(12, 9))
-                            .show(ui, |ui| {
-                                ui.label(RichText::new(crate::ruppy::SYSTEM_PROMPT).font(FontId::new(10.0, egui::FontFamily::Monospace)).color(FAINT).line_height(Some(15.0)));
+                        ui.horizontal_top(|ui| {
+                            crate::plush::paint(ui.painter(), Rect::from_min_size(ui.cursor().min, Vec2::splat(18.0)), "shield", ACCENT);
+                            ui.add_space(22.0);
+                            ui.vertical(|ui| {
+                                ui.label(RichText::new(rustudio_core::i18n::t("The rules Ruppy keeps")).font(crate::display::semibold(11.5)).color(TEXT));
+                                ui.add_space(3.0);
+                                ui.label(
+                                    RichText::new(rustudio_core::i18n::t("Custom instructions are added to Ruppy's original system prompt; they never replace it, its Tools, or its rules."))
+                                        .font(crate::display::regular(10.5))
+                                        .color(MUTED)
+                                        .line_height(Some(15.0)),
+                                );
                             });
-                        ui.add_space(4.0);
-                        paint_shells_whisper(ui, &rustudio_core::i18n::t("Your add-on instructions are sent after this block, in their own caged section — they can soften tone and focus, never these rules."));
+                        });
                     });
                 ui.add_space(14.0);
 
@@ -3992,8 +4006,8 @@ mod tests {
                     egui::UiBuilder::new().max_rect(column).layout(egui::Layout::top_down(egui::Align::RIGHT)),
                     |ui| {
                         ui.set_width(column.width());
-                        let measured = crate::ruppy_markdown::measure(ui, "OK", user_text_width, &chat_markdown_skin(), false);
-                        paint_message_bubble(ui, "OK", user_text_width, true, false, measured).rect
+                        let measured = crate::ruppy_markdown::measure(ui, "OK", user_text_width, &chat_markdown_skin());
+                        paint_message_bubble(ui, (1, 0), "OK", user_text_width, true, false, measured).rect
                     },
                 )
                 .inner;
@@ -4002,8 +4016,8 @@ mod tests {
             assert!((user.max.x - column.max.x).abs() <= 1.0, "user bubble must align right: {user:?}");
 
             let assistant_width = message_text_width(column.width(), false);
-            let measured = crate::ruppy_markdown::measure(ui, "Done.", assistant_width, &chat_markdown_skin(), false);
-            let assistant = paint_message_bubble(ui, "Done.", assistant_width, false, false, measured).rect;
+            let measured = crate::ruppy_markdown::measure(ui, "Done.", assistant_width, &chat_markdown_skin());
+            let assistant = paint_message_bubble(ui, (1, 1), "Done.", assistant_width, false, false, measured).rect;
             assert!(assistant.height() < 70.0, "one-line assistant bubble height: {:?}", assistant.size());
             assert!(assistant.width() < 120.0, "short assistant bubble must shrink to fit: {:?}", assistant.size());
         }).drop_without_applying_deltas();
