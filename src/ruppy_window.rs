@@ -3791,7 +3791,7 @@ mod tests {
                     })
                     .expect("fixture window is open");
                 paint_window_handles(&ctx, &mut st, response.response.layer_id, rect, handles, 1.0);
-            });
+            }).drop_without_applying_deltas();
             self.st = st;
             self.action_clicks = action_clicks;
             self.body_clicks = body_clicks;
@@ -3935,7 +3935,7 @@ mod tests {
             let stable = sheet_position_bounds(ctx, tall);
             assert_eq!(stable, crate::ui_bounds::window_rect(ctx));
             close_vec(clamp_sheet_pos(Vec2::new(100.0, 900.0), tall, stable), Vec2::new(100.0, 80.0));
-        });
+        }).drop_without_applying_deltas();
     }
 
     #[test]
@@ -3987,7 +3987,7 @@ mod tests {
             let assistant = paint_message_bubble(ui, "Done.", assistant_width, false, false, measured).rect;
             assert!(assistant.height() < 70.0, "one-line assistant bubble height: {:?}", assistant.size());
             assert!(assistant.width() < 120.0, "short assistant bubble must shrink to fit: {:?}", assistant.size());
-        });
+        }).drop_without_applying_deltas();
     }
 
     #[test]
@@ -4010,7 +4010,7 @@ mod tests {
             assert!(replaced.x > finished.x, "content replacement must invalidate the cached width");
             let narrow = measure_message(ui, &mut st, key, replacement, 140.0, false);
             assert!(narrow.x <= 140.0 && narrow.y > replaced.y, "wrap-width changes must invalidate the cache");
-        });
+        }).drop_without_applying_deltas();
     }
 
     #[test]
@@ -4027,7 +4027,7 @@ mod tests {
             assert!(eight.text_h > three.text_h);
             let line_h = ui.painter().fonts_mut(|f| f.row_height(&crate::display::regular(13.0))) + ui.spacing().extra_text_line_spacing;
             assert!(eight.text_h <= (line_h * 4.0).ceil() + 0.1);
-        });
+        }).drop_without_applying_deltas();
     }
 
     #[test]
@@ -4055,6 +4055,6 @@ mod tests {
                     assert!(plan.composer.max.y <= plan.footer.min.y, "composer overlaps footer at height {height}");
                 }
             }
-        });
+        }).drop_without_applying_deltas();
     }
 }

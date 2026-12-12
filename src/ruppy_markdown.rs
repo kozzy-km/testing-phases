@@ -909,7 +909,7 @@ mod tests {
                     );
                     assert!(measured.x <= width + 0.5);
                     assert!(measured.y < 1_000.0, "layout must never reserve an 8192 px slab");
-                });
+                }).drop_without_applying_deltas();
             }
         }
     }
@@ -925,6 +925,6 @@ mod tests {
             assert!(short.x < 80.0, "short text must not take the wrap ceiling: {short:?}");
             assert!(long.x > short.x);
             assert!(short.y < 30.0);
-        });
+        }).drop_without_applying_deltas();
     }
 }
