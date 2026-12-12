@@ -718,7 +718,11 @@ impl Ruppy {
                     self.quota = Some(quota);
                     // Keep the existing Retry/auth UX for now, but do NOT
                     // persist Online here: only `/v1/chat` can establish that.
-                    self.notice = None;
+                    // Nor may a concurrent auth 200 erase a quota 503 drained
+                    // earlier in this very frame.
+                    if observed_service != Some(ServiceState::Maintenance) {
+                        self.notice = None;
+                    }
                 }
                 Err(n) => {
                     if matches!(n, Notice::Maintenance(_)) {
@@ -729,7 +733,12 @@ impl Ruppy {
             }
             self.auth_started = false;
         }
-        if sh.chat.as_ref().is_some_and(|c| c.accepted) {
+        if sh.chat.as_ref().is_some_and(|c| c.accepted)
+            && observed_service != Some(ServiceState::Maintenance)
+        {
+            // `accepted` stays true for the life of the stream. A fresh 503
+            // from auth/quota on a later frame therefore takes precedence over
+            // this earlier acceptance instead of being cleared every frame.
             observed_service = Some(ServiceState::Online);
             if matches!(self.notice, Some(Notice::Maintenance(_))) {
                 self.notice = None;
