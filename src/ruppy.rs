@@ -662,7 +662,11 @@ impl Ruppy {
     /// Re-attempt sign-in after a failure (the busy screen's Retry).
     /// Start the silent sign-in if none is in flight; called on panel open.
     pub(crate) fn ensure_auth_started(&mut self) {
-        if self.token.is_none() && !self.auth_started && self.notice.is_none() {
+        if self.token.is_none()
+            && !self.auth_started
+            && self.notice.is_none()
+            && self.service_state != ServiceState::Maintenance
+        {
             self.auth_started = true;
             spawn_auth(self.shared.clone());
         }
@@ -904,6 +908,7 @@ mod tests {
         assert_eq!(load_service_state(&path), ServiceState::Maintenance);
 
         let mut reopened = Ruppy::with_service_state(load_service_state(&path), path.clone());
+        reopened.open = true;
         assert!(matches!(reopened.notice(), Some(Notice::Maintenance(_))));
         reopened.ensure_auth_started();
         assert!(!reopened.auth_inflight(), "restored maintenance must wait for explicit Retry");

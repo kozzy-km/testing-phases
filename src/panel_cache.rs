@@ -508,23 +508,26 @@ mod tests {
         assert_eq!(first_alpha, Some(64), "the visible first frame is faded");
         first.drop_without_applying_deltas();
         let cache = cache.expect("inactive entrance frame should be captured");
+        let mut retained_peak = 0;
         for clipped in cache.shapes() {
             if let egui::epaint::Shape::Mesh(mesh) = &clipped.shape {
-                assert!(mesh.vertices.iter().all(|v| v.color.a() == 255), "retained mesh must stay neutral");
+                // Rounded-rect feathering legitimately has alpha=0 rim
+                // vertices; the opaque interior is what exposes double fade.
+                retained_peak = retained_peak.max(mesh.vertices.iter().map(|v| v.color.a()).max().unwrap_or(0));
             }
         }
+        assert_eq!(retained_peak, 255, "retained mesh interior must stay neutral");
 
         let second = ctx.run_ui(Default::default(), |_| {
             ctx.replay_ui_snapshot_faded(&cache, 0.5);
         });
-        let mut replay_alphas = Vec::new();
+        let mut replay_peak = 0;
         for clipped in &second.shapes {
             if let egui::epaint::Shape::Mesh(mesh) = &clipped.shape {
-                replay_alphas.extend(mesh.vertices.iter().map(|v| v.color.a()));
+                replay_peak = replay_peak.max(mesh.vertices.iter().map(|v| v.color.a()).max().unwrap_or(0));
             }
         }
-        assert!(!replay_alphas.is_empty());
-        assert!(replay_alphas.into_iter().all(|a| (127..=128).contains(&a)), "replay must not compound the first frame's alpha");
+        assert!((127..=128).contains(&replay_peak), "replay must not compound the first frame's alpha");
         second.drop_without_applying_deltas();
     }
 
