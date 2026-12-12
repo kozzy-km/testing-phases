@@ -4490,7 +4490,7 @@ fn warn_if_rect_changes_id(
 }
 
 fn multiply_snapshot_opacity(shape: &mut epaint::Shape, opacity: f32) {
-    epaint::shape_transform::adjust_colors(shape, |color| {
+    epaint::shape_transform::adjust_colors(shape, move |color| {
         if *color != Color32::PLACEHOLDER {
             *color = color.gamma_multiply(opacity);
         }
