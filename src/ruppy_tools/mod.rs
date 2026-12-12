@@ -242,10 +242,11 @@ impl Agent {
         const RESULT_OPEN: &str = "<ruppy_tool_result>\n";
         const RESULT_CLOSE: &str = "\n</ruppy_tool_result>";
         for message in &mut turn.exchanges {
-            let role = message.get("role").and_then(J::as_str);
-            if !matches!(role, Some("assistant" | "user")) {
-                continue;
-            }
+            let is_assistant = match message.get("role").and_then(J::as_str) {
+                Some("assistant") => true,
+                Some("user") => false,
+                _ => continue,
+            };
             let Some(J::String(content)) = message.get_mut("content") else { continue };
             if content.len() <= 2_000 {
                 continue;
@@ -255,7 +256,7 @@ impl Agent {
             // envelope/instructions. Never turn `content` itself into an object:
             // the chat API requires a string, and the next round still needs the
             // result's path, sha256 and revision for a checked patch.
-            let range = if role == Some("assistant") {
+            let range = if is_assistant {
                 Some(0..content.len())
             } else {
                 let start = content.find(RESULT_OPEN).map(|i| i + RESULT_OPEN.len());

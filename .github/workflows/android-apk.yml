@@ -721,6 +721,131 @@ jobs:
             exit 1
           fi
 
+  ruppy-harness:
+    name: Ruppy desktop harness
+    # Opt-in: normal APK pushes keep their existing cost. Put [harness] in a
+    # commit message (or dispatch the workflow) to build the desktop binary,
+    # capture Ruppy, run its real-Editor regression and measure its UI cost.
+    if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[harness]')
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      CARGO_PROFILE_DEV_DEBUG: 0
+      CARGO_INCREMENTAL: 0
+      LIBGL_ALWAYS_SOFTWARE: "1"
+      RUSTUDIO_NO_SESSION: "1"
+      RUSTUDIO_NO_AUDIO: "1"
+      XDG_CONFIG_HOME: ${{ runner.temp }}/ruppy-harness-config
+      XDG_DATA_HOME: ${{ runner.temp }}/ruppy-harness-data
+      XDG_CACHE_HOME: ${{ runner.temp }}/ruppy-harness-cache
+      RUSTUDIO_CACHE_DIR: ${{ runner.temp }}/ruppy-harness-asset-cache
+      RUSTUDIO_CONTENT_DIR: ${{ runner.temp }}/ruppy-harness-content
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: android-unit-checks
+
+      - name: Install desktop audio/input and headless Vulkan harness
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config libasound2-dev libudev-dev \
+            gamescope mesa-vulkan-drivers vulkan-tools
+
+      - name: Build desktop harness binary
+        run: cargo build --locked --bin rustudio
+
+      - name: Capture Ruppy chat, approval, question and Settings
+        run: |
+          set -euo pipefail
+          mkdir -p harness/shots
+          timeout 240s env RUSTUDIO_UI_SHOTS=ruppy \
+            target/debug/rustudio --ui-shots harness/shots --window 1265x900 \
+            2>&1 | tee harness/ui-shots.log
+
+      - name: Run real-Editor Ruppy transaction, sandbox and Play regression
+        run: |
+          set -euo pipefail
+          timeout 240s env RUSTUDIO_RUPPY_REGRESSION=1 \
+            target/debug/rustudio --self-test harness/self-test.json \
+            2>&1 | tee harness/self-test.log
+
+      - name: Benchmark editor baseline and open Ruppy panel
+        run: |
+          set -euo pipefail
+          timeout 240s target/debug/rustudio --demo \
+            --bench harness/bench-baseline.json --seconds 5 \
+            2>&1 | tee harness/bench-baseline.log
+          timeout 240s env RUSTUDIO_BENCH_RUPPY=1 target/debug/rustudio --demo \
+            --bench harness/bench-open.json --seconds 5 \
+            2>&1 | tee harness/bench-open.log
+
+      - name: Validate screenshots, self-test and benchmark reports
+        run: |
+          python3 - <<'PYEOF'
+          import json, struct
+          from pathlib import Path
+
+          root = Path("harness")
+          shots = root / "shots"
+          names = ["ruppy-chat", "ruppy-approval", "ruppy-question", "ruppy-settings"]
+          rects = json.loads((shots / "rects.json").read_text())
+          dimensions = {}
+          for name in names:
+              data = (shots / f"{name}.png").read_bytes()
+              assert data[:8] == b"\x89PNG\r\n\x1a\n", f"{name}: not a PNG"
+              w, h = struct.unpack(">II", data[16:24])
+              assert w >= 1000 and h >= 700, f"{name}: unexpected window {w}x{h}"
+              panel = rects[name].get("ruppy.window")
+              assert panel and panel[2] - panel[0] >= 400 and panel[3] - panel[1] >= 400, f"{name}: missing/clipped panel {panel}"
+              assert panel[0] >= 0 and panel[1] >= 0 and panel[2] <= w and panel[3] <= h, f"{name}: panel outside window {panel}"
+              dimensions[name] = {"window": [w, h], "panel": panel}
+
+          report = json.loads((root / "self-test.json").read_text())
+          assert report.get("passed") is True, json.dumps(report, indent=2)
+          assert len(report.get("steps", [])) == 12
+
+          def bench(name):
+              b = json.loads((root / name).read_text())
+              assert b.get("frames", 0) > 0 and b.get("avg_fps", 0) > 0, f"{name}: no measured frames"
+              sections = {s["name"]: s["ms_per_frame"] for s in b.get("sections", [])}
+              assert "ruppy_panel" in sections, f"{name}: ruppy_panel scope missing"
+              return {
+                  "frames": b["frames"], "avg_fps": round(b["avg_fps"], 2),
+                  "low1_fps": round(b["low1_fps"], 2),
+                  "avg_work_ms": round(b["avg_work_ms"], 4),
+                  "avg_cpu_ms": round(b.get("avg_cpu_ms", 0.0), 4),
+                  "ruppy_panel_ms_per_frame": round(sections["ruppy_panel"], 4),
+              }
+
+          baseline = bench("bench-baseline.json")
+          opened = bench("bench-open.json")
+          summary = {
+              "screenshots": dimensions,
+              "self_test": {"passed": True, "steps": len(report["steps"]), "elapsed_ms": report["elapsed_ms"]},
+              "bench": {"baseline": baseline, "ruppy_open": opened,
+                        "delta_avg_work_ms": round(opened["avg_work_ms"] - baseline["avg_work_ms"], 4),
+                        "delta_ruppy_panel_ms_per_frame": round(opened["ruppy_panel_ms_per_frame"] - baseline["ruppy_panel_ms_per_frame"], 4)},
+          }
+          (root / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
+          print(json.dumps(summary, indent=2))
+          PYEOF
+
+      - name: Upload Ruppy harness evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ruppy-desktop-harness
+          path: harness/
+          if-no-files-found: warn
+          retention-days: 7
+
   build-arch:
     name: Build Native Lib (${{ matrix.arch }})
     runs-on: ubuntu-latest

@@ -43,6 +43,7 @@ mod terrain_ed;
 mod sound;
 mod gc;
 mod studio_settings;
+mod ruppy;
 
 struct Step {
     step: &'static str,
@@ -110,6 +111,7 @@ pub struct SelfTest {
     fid: fidelity::FidTest,
     fid_started: bool,
     cloud: cloud::CloudTest,
+    ruppy: ruppy::RuppyRegression,
 }
 
 /// Ctrl as egui-winit reports it on Linux: both `ctrl` and `command` set.
@@ -220,6 +222,7 @@ impl SelfTest {
             fid: fidelity::FidTest::default(),
             fid_started: false,
             cloud: cloud::CloudTest::default(),
+            ruppy: Default::default(),
         }
     }
 
@@ -261,6 +264,16 @@ impl SelfTest {
     /// Advances the script one frame; returns true when finished.
     pub fn tick(&mut self, ed: &mut Editor, _ctx: &egui::Context) -> bool {
         self.frame += 1;
+        if std::env::var_os("RUSTUDIO_RUPPY_REGRESSION").is_some() {
+            return match self.ruppy.tick(ed, _ctx) {
+                Some(result) => {
+                    std::fs::write(&self.out, serde_json::to_string_pretty(&result).unwrap()).unwrap();
+                    println!("self-test ruppy: {}", if result["passed"] == true { "OK" } else { "FAILED" });
+                    true
+                }
+                None => false,
+            };
+        }
         if std::env::var_os("RUSTUDIO_DRAG_PARITY_REGRESSION").is_some() {
             if self.frame < 3 { return false; }
             let (cases, bad) = ed.regression_drag_parity();

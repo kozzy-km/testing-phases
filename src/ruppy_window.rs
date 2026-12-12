@@ -178,7 +178,14 @@ fn write_atomic(path: &PathBuf, contents: &str) -> std::io::Result<()> {
     std::fs::rename(&tmp, path)
 }
 
+fn preview_persistence_disabled() -> bool {
+    std::env::var("RUSTUDIO_UI_SHOTS").is_ok_and(|v| v == "ruppy")
+        || std::env::var_os("RUSTUDIO_BENCH_RUPPY").is_some()
+        || std::env::var_os("RUSTUDIO_RUPPY_REGRESSION").is_some()
+}
+
 fn save_chats(threads: &[ThreadRec]) {
+    if preview_persistence_disabled() { return; }
     let capped: Vec<ThreadRec> = threads
         .iter()
         .take(MAX_THREADS)
@@ -242,6 +249,7 @@ fn load_settings() -> RuppySettings {
 }
 
 pub(crate) fn save_settings(settings: &RuppySettings) {
+    if preview_persistence_disabled() { return; }
     if let Ok(text) = serde_json::to_string(&SettingsFile { version: 1, settings: settings.clone() }) {
         let _ = write_atomic(&store_path("ruppy-settings.json"), &text);
     }
@@ -576,6 +584,14 @@ pub struct State {
     msg_sizes: std::collections::HashMap<(u64, usize), (u32, u64, Vec2)>,
     /// The message whose Copy action was tapped most recently.
     copied_msg: Option<((u64, usize), Instant)>,
+}
+
+impl State {
+    /// Fresh, deterministic sheet state for `--ui-shots=ruppy`; does not read
+    /// or overwrite the person's saved threads/settings.
+    pub(crate) fn begin_ui_preview(&mut self, tab: Tab) {
+        *self = Self { tab, data_loaded: true, show_thread: true, ..Self::default() };
+    }
 }
 
 impl Default for State {
@@ -931,6 +947,7 @@ impl crate::app::Editor {
     /// The redesigned Ruppy window. Replaces the old 384 px chat card.
     /// Kept mounted through the close fade so the exit animation can play.
     pub fn ruppy_panel(&mut self, ctx: &egui::Context) {
+        let _scope = rustudio_core::bench::scope("ruppy_panel");
         let (phase, _) = crate::window_fx::phase(ctx, "ruppy.window", self.ruppy.open);
         if phase == crate::window_fx::Phase::Absent {
             // Keep advancing local work and bounded Play cleanup even while
@@ -1130,6 +1147,7 @@ fn paint_window(
     anim: bool,
     close: &mut bool,
 ) -> WindowHandleLayout {
+    ed.ui_rects.insert("ruppy.window", rect);
     let p = ui.painter().clone();
     let time = ui.input(|i| i.time) as f32;
 

@@ -11,7 +11,16 @@ use egui::{Event, Modifiers, PointerButton, Pos2, RawInput};
 use crate::app::Editor;
 use crate::studio_ui::{menu_rect_key, RibbonTab, MENUS};
 
+#[derive(Clone, Copy)]
+enum RuppyPreview {
+    Chat,
+    Approval,
+    Question,
+    Settings,
+}
+
 enum Show {
+    Ruppy(RuppyPreview),
     LiveCollaborators,
     LiveDraft,
     Tab(RibbonTab),
@@ -113,6 +122,18 @@ impl UiShots {
                 ("plugins-popup".to_string(), Show::PluginPopup),
                 ("plugins-shortcuts".to_string(), Show::Shortcuts),
             ];
+            return UiShots { dir, shots, i: 0, t: 0, queue: Vec::new(), asked: false, rects: Default::default(), view_baseline: None, done: false };
+        }
+        // RUSTUDIO_UI_SHOTS=ruppy: deterministic agent states, with all Ruppy
+        // network entry points disabled by Ruppy::begin_ui_preview.
+        if std::env::var("RUSTUDIO_UI_SHOTS").as_deref() == Ok("ruppy") {
+            let _ = std::fs::create_dir_all(&dir);
+            let shots = [
+                ("ruppy-chat", RuppyPreview::Chat),
+                ("ruppy-approval", RuppyPreview::Approval),
+                ("ruppy-question", RuppyPreview::Question),
+                ("ruppy-settings", RuppyPreview::Settings),
+            ].into_iter().map(|(n, p)| (n.into(), Show::Ruppy(p))).collect();
             return UiShots { dir, shots, i: 0, t: 0, queue: Vec::new(), asked: false, rects: Default::default(), view_baseline: None, done: false };
         }
         // RUSTUDIO_UI_SHOTS=output: the Output after Studio's test script.
@@ -284,6 +305,40 @@ impl Editor {
                 } else {self.error("The marked live script UI probe is unavailable");}
             }
 
+            (0, Show::Ruppy(preview)) => {
+                use crate::ruppy::{Msg, Role};
+                use crate::ruppy_tools::protocol::ToolCall;
+                use serde_json::json;
+                self.ruppy.begin_ui_preview("Preview Builder");
+                self.ruppy_window.begin_ui_preview(if matches!(preview, RuppyPreview::Settings) {
+                    crate::ruppy_window::Tab::Settings
+                } else {
+                    crate::ruppy_window::Tab::Chats
+                });
+                match preview {
+                    RuppyPreview::Chat => {
+                        self.ruppy.messages.push(Msg::new(Role::User, "Add a server script that prints when the checkpoint is ready.".into()));
+                        self.ruppy.messages.push(Msg::new(Role::Assistant, "I added **CheckpointServer** and checked its Luau syntax.\n\n```luau\nprint(\"Checkpoint ready\")\n```\n\nRun a bounded Play test when you're ready.".into()));
+                    }
+                    RuppyPreview::Approval => {
+                        self.ruppy.messages.push(Msg::new(Role::User, "Remove the obsolete Baseplate.".into()));
+                        let arguments = json!({"paths":["game.Workspace.Baseplate"],"expected_revision":self.game.doc.revision});
+                        let raw_json = json!({"ruppy_tool":"delete_instances","arguments":arguments}).to_string();
+                        let call = ToolCall { id: "preview-delete".into(), name: "delete_instances".into(), arguments };
+                        self.ruppy.begin_ui_tool_preview(self.game.doc.id, call, &raw_json);
+                        crate::ruppy_tools::tick(self, ctx);
+                    }
+                    RuppyPreview::Question => {
+                        self.ruppy.messages.push(Msg::new(Role::User, "Make the checkpoint award something.".into()));
+                        let arguments = json!({"question":"What should touching the checkpoint award?","options":[{"id":"coins","label":"10 coins","description":"Add to a leaderstats Coins value."},{"id":"speed","label":"Temporary speed","description":"Boost WalkSpeed for 5 seconds."}],"allow_custom":true});
+                        let raw_json = json!({"ruppy_tool":"ask_user","arguments":arguments}).to_string();
+                        let call = ToolCall { id: "preview-question".into(), name: "ask_user".into(), arguments };
+                        self.ruppy.begin_ui_tool_preview(self.game.doc.id, call, &raw_json);
+                        crate::ruppy_tools::tick(self, ctx);
+                    }
+                    RuppyPreview::Settings => {}
+                }
+            },
             (0, Show::Props(which)) => {
                 let target = self.ui_shots_reference(which);
                 self.ui.panel_requests.push((crate::app::Tab::Explorer, Some(false)));
@@ -387,7 +442,11 @@ impl Editor {
                     s.queue.push(Event::PointerMoved(Pos2::new(p.x + 2.0, p.y)));
                 }
             }
-            (8, show) if !s.asked && !matches!(show, Show::OutputRun) => {
+            (20, Show::Ruppy(_)) if !s.asked => {
+                s.asked = true;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(Default::default()));
+            }
+            (8, show) if !s.asked && !matches!(show, Show::OutputRun | Show::Ruppy(_)) => {
                 s.asked = true;
                 ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(Default::default()));
             }
@@ -413,7 +472,7 @@ impl Editor {
                     info.insert("anchor".into(), rect_json(*r));
                 }
             }
-            for k in ["test.type", "account", "explorer.search", "props.panel", "output.panel", "brick.popup", "color.dialog", "props.slider", "props.spin"] {
+            for k in ["test.type", "account", "explorer.search", "props.panel", "output.panel", "brick.popup", "color.dialog", "props.slider", "props.spin", "ruppy.window"] {
                 if let Some(r) = self.ui_rects.get(k) {
                     info.insert(k.into(), rect_json(*r));
                 }

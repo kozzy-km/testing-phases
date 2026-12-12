@@ -207,6 +207,8 @@ pub struct Ruppy {
     quota_refreshed_at: Option<std::time::Instant>,
     pub(crate) agent: crate::ruppy_tools::Agent,
     agent_preferences: Option<String>,
+    /// --ui-shots=ruppy never opens auth, quota or chat connections.
+    ui_preview: bool,
     next_id: u64,
 }
 
@@ -229,6 +231,7 @@ impl Ruppy {
             quota_refreshed_at: None,
             agent: Default::default(),
             agent_preferences: None,
+            ui_preview: false,
             next_id: 1,
         }
     }
@@ -714,7 +717,7 @@ impl Ruppy {
     /// Ask the worker for a fresh quota. `force` is for the refresh button;
     /// the automatic path is rate-limited to 30 s.
     pub fn refresh_quota(&mut self, force: bool) {
-        if self.quota_refresh_inflight {
+        if self.ui_preview || self.quota_refresh_inflight {
             return;
         }
         if !force
@@ -803,6 +806,7 @@ impl Ruppy {
     /// Re-attempt sign-in after a failure (the busy screen's Retry).
     /// Start the silent sign-in if none is in flight; called on panel open.
     pub(crate) fn ensure_auth_started(&mut self) {
+        if self.ui_preview { return; }
         if self.token.is_none()
             && !self.auth_started
             && self.notice.is_none()
@@ -972,6 +976,7 @@ impl Ruppy {
     }
 
     pub(crate) fn start_agent_round(&mut self, runtime_context: &str) -> bool {
+        if self.ui_preview { return false; }
         let Some(token) = self.token.clone() else { return false };
         if self.chat_inflight() || !self.agent.waiting_on_network() {
             return false;
@@ -1003,6 +1008,35 @@ impl Ruppy {
             return false;
         }
         true
+    }
+
+    /// Deterministic signed-in chrome for `--ui-shots` without credentials or
+    /// network. The placeholder token is never usable and all network entry
+    /// points above/below are explicitly disabled while `ui_preview` is set.
+    pub(crate) fn begin_ui_preview(&mut self, display_name: &str) {
+        let http = lock_shared(&self.shared).chat.take().and_then(|chat| chat.http);
+        if let Some(agent) = http { agent.shutdown(); }
+        self.agent.cancel();
+        self.agent.reset_chat();
+        self.messages.clear();
+        self.input.clear();
+        self.busy = false;
+        self.open = true;
+        self.ui_preview = true;
+        self.token = Some("ui-shots-offline".into());
+        self.user_name = Some(display_name.into());
+        self.quota = Some(Quota { used: 18, limit: 100 });
+        self.notice = None;
+        self.service_state = ServiceState::Online;
+        self.auth_started = true;
+        self.quota_refresh_inflight = false;
+        self.quota_refreshed_at = Some(std::time::Instant::now());
+    }
+
+    pub(crate) fn begin_ui_tool_preview(&mut self, document_id: u64, call: crate::ruppy_tools::protocol::ToolCall, raw: &str) {
+        self.busy = true;
+        self.agent.begin(1, document_id);
+        self.agent.accept_tool(call, raw);
     }
 
     pub(crate) fn try_send(&mut self, runtime_context: &str, document_id: u64, extra_system: Option<&str>) -> bool {

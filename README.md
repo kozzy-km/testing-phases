@@ -74,6 +74,12 @@ Upstream already did the hard part. RForge is about the everyday stuff.
   solver, R15 and R6 characters, sounds, tweens, and 2D and 3D GUIs.
 - **Script** in real Luau with broad engine API coverage. See
   [docs/ENGINE-GAPS.md](docs/ENGINE-GAPS.md) for what is still missing.
+- **Build and debug with Ruppy.** Ask Ruppy to inspect your place, patch scripts,
+  build checked scene hierarchies, run isolated Luau and verify changes in Play.
+  Edits are transactional and undoable, destructive changes require your
+  approval by default, and Live Team Create broadcasts stay off unless you
+  explicitly enable them. Permissions, sandbox limits and privacy details are in
+  [docs/RUPPY.md](docs/RUPPY.md).
 - **Touch controls that stay out of the way.** An edit-mode joystick, touch look
   camera and pinch to zoom, with multi-touch isolation so dragging a panel never
   leaks into 3D navigation.

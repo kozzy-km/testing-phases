@@ -53,6 +53,18 @@
   docs/PERF_AUDIT.md §H7.
 
 ### Added
+- **Ruppy can now work as a checked Studio agent.** Its 25 native tools inspect
+  Explorer, scripts, references, schemas and Output; create and patch Luau with
+  SHA-256 conflict checks; build or update transactional scene hierarchies; edit
+  properties, move, clone and delete with revision checks; navigate Studio; ask
+  structured questions; run Luau in a disposable offline sandbox; and verify
+  changes with bounded Play tests. Place edits ask first by default, Live Team
+  Create structural broadcasts require a separate permission, and Ruppy's undo
+  never consumes a person's later action. Turns are bound to the open document,
+  large tool payloads are compacted without losing patch hashes, and stopping a
+  turn cancels both local work and its HTTP stream. The chat, approvals,
+  questions, activity states and Settings are localized in all 10 languages;
+  see [docs/RUPPY.md](docs/RUPPY.md).
 - **The floating panels drag with a spring.** Dragging a floating window (or its
   release) integrates it with an underdamped spring instead of pinning it 1:1 to
   the pointer: the window trails the finger slightly and settles with a hint of

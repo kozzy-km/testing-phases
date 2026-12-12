@@ -789,6 +789,18 @@ impl RustudioApp {
             // Worst case for drawing: the whole place in view.
             ed.frame_all();
         }
+        // RUSTUDIO_BENCH_RUPPY=1: include a settled, realistic Ruppy sheet in
+        // --bench. begin_ui_preview disables auth/quota/chat networking, and
+        // the normal 3 s warm-up settles window/message entrance animations.
+        if ed.harness.run.bench.is_some() && std::env::var_os("RUSTUDIO_BENCH_RUPPY").is_some() {
+            use crate::ruppy::{Msg, Role};
+            ed.ruppy.begin_ui_preview("Bench Preview");
+            ed.ruppy_window.begin_ui_preview(crate::ruppy_window::Tab::Chats);
+            for i in 0..4 {
+                ed.ruppy.messages.push(Msg::new(Role::User, format!("Check checkpoint module {} and explain the result.", i + 1)));
+                ed.ruppy.messages.push(Msg::new(Role::Assistant, format!("Checked **Checkpoint{}**; syntax is valid.\n\n```luau\nlocal enabled = true\nreturn {{ enabled = enabled }}\n```\n\nNo Output errors were observed in the bounded test window.", i + 1)));
+            }
+        }
         // Nothing to open: the Start Page, as Studio starts. Test and harness
         // runs (and RUSTUDIO_NO_START_PAGE=1) go straight to the editor.
         let plain = ed.harness.plain();
