@@ -1676,7 +1676,7 @@ fn elide(ui: &egui::Ui, text: &str, font: FontId, max: f32) -> String {
     if fits(text) {
         return text.to_string();
     }
-    let mut t: String = text.chars().take(1).collect();
+    let mut t = String::new();
     for ch in text.chars() {
         let candidate = format!("{t}{ch}");
         if fits(&format!("{candidate}…")) {
@@ -4011,6 +4011,23 @@ mod tests {
     }
 
     #[test]
+    fn elided_chat_titles_do_not_duplicate_the_first_character() {
+        let ctx = egui::Context::default();
+        rustudio_engine::ti::install(&ctx);
+        let raw = RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0))), ..Default::default() };
+        let mut shortened = String::new();
+        let mut unchanged = String::new();
+        ctx.run_ui(raw, |ui| {
+            shortened = elide(ui, "Add a server script that prints when the checkpoint is ready.", crate::display::semibold(11.5), 120.0);
+            unchanged = elide(ui, "Remove the obsolete Baseplate.", crate::display::semibold(11.5), 500.0);
+        })
+        .drop_without_applying_deltas();
+        assert!(shortened.starts_with("Add a") && shortened.ends_with('…'), "{shortened}");
+        assert!(!shortened.starts_with("AAdd"), "{shortened}");
+        assert_eq!(unchanged, "Remove the obsolete Baseplate.");
+    }
+
+    #[test]
     fn agent_cards_stay_top_down_and_inside_the_reading_column() {
         let ctx = egui::Context::default();
         rustudio_engine::ti::install(&ctx);
@@ -4030,7 +4047,7 @@ mod tests {
                         measured = Some(agent_card(ui, column.width(), 13.0, frame, |ui| {
                             let heading = ui.label("RUPPY ASKS").rect;
                             ui.add_space(4.0);
-                            let prompt = ui.label("What should touching the checkpoint award when a player reaches it during the bounded Play test?").rect;
+                            let prompt = ui.label("What should touching the checkpoint award when a player reaches it during the bounded Play test, and should that reward persist across respawns and later visits to the experience?").rect;
                             ui.add_space(7.0);
                             let option = egui::Frame::default()
                                 .stroke(Stroke::new(1.0, LINE_HI))
