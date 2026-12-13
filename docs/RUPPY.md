@@ -178,8 +178,10 @@ points. See [DEVELOPING.md](DEVELOPING.md) for the general headless gamescope
 setup.
 
 A commit tagged `[harness] [export-shots]` additionally transports each original
-PNG through an isolated check run's notice annotations, for API-only reviewers
-that cannot follow artifact redirects. Rebuild and verify a picture with
+PNG through an isolated check run's notice annotations, written directly with
+the Checks API (workflow `::notice` commands truncate messages at 4 KiB and
+retain only ten annotations per step), for API-only reviewers that cannot follow
+artifact redirects. Rebuild and verify a picture with
 `python3 tools/ci/decode-png-annotations.py OWNER/REPO CHECK_RUN_ID OUT_DIR`,
 then open `OUT_DIR/<scene>.png`. Ordinary `[harness]` runs only upload the
 artifact and publish the metrics report.

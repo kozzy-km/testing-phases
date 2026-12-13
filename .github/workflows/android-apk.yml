@@ -938,6 +938,10 @@ jobs:
     needs: ruppy-harness
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    permissions:
+      actions: read
+      checks: write
+      contents: read
     strategy:
       fail-fast: false
       matrix:
@@ -948,7 +952,10 @@ jobs:
         with:
           name: ruppy-desktop-harness
           path: harness
-      - name: Publish original PNG through API-readable notices
+      - name: Publish original PNG through the Checks API
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EXPORT_CHECK_NAME: Export ${{ matrix.shot }} PNG
         run: python3 tools/ci/export-png-annotations.py harness/shots "${{ matrix.shot }}"
 
   build-arch:
