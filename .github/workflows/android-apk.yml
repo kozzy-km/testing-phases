@@ -410,10 +410,24 @@ jobs:
               exit 1
             fi
           }
-          run_test /tmp/epaint-atlas-start.log cargo test --locked -p epaint --lib initial_atlas_is_small_and_bounded_by_texture_width
-          run_test /tmp/epaint-atlas-fill.log cargo test --locked -p epaint --lib allocated_fill_reaches_prewarm_threshold_before_global_fill_can
-          run_test /tmp/epaint-atlas-grow.log cargo test --locked -p epaint --lib vertical_growth_keeps_galley_texel_uvs
-          run_test /tmp/egui-prewarm.log cargo test --locked -p egui-wgpu --lib prewarm::tests
+          # Normalized vendored crates are path patches, not workspace members;
+          # epaint's dev-dependencies are also absent from the root lockfile.
+          # Give each copy its own empty workspace, sharing one cached target.
+          prepare_vendor() {
+            dest="/tmp/rforge-vendor-$1"
+            rm -rf "$dest"
+            cp -a "vendor/$1" "$dest"
+            printf '\n[workspace]\n' >> "$dest/Cargo.toml"
+          }
+          prepare_vendor epaint
+          prepare_vendor egui
+          prepare_vendor egui-wgpu
+          vendor_target="$PWD/target/vendor-tests"
+          run_test /tmp/epaint-atlas-start.log env CARGO_TARGET_DIR="$vendor_target" cargo test --manifest-path /tmp/rforge-vendor-epaint/Cargo.toml --lib initial_atlas_is_small_and_bounded_by_texture_width
+          run_test /tmp/epaint-atlas-fill.log env CARGO_TARGET_DIR="$vendor_target" cargo test --manifest-path /tmp/rforge-vendor-epaint/Cargo.toml --lib allocated_fill_reaches_prewarm_threshold_before_global_fill_can
+          run_test /tmp/epaint-atlas-grow.log env CARGO_TARGET_DIR="$vendor_target" cargo test --manifest-path /tmp/rforge-vendor-epaint/Cargo.toml --lib vertical_growth_keeps_galley_texel_uvs
+          run_test /tmp/egui-causes.log env CARGO_TARGET_DIR="$vendor_target" cargo test --manifest-path /tmp/rforge-vendor-egui/Cargo.toml --lib borrowed_repaint_causes_match_the_cloning_api
+          run_test /tmp/egui-prewarm.log env CARGO_TARGET_DIR="$vendor_target" cargo test --manifest-path /tmp/rforge-vendor-egui-wgpu/Cargo.toml --lib prewarm::tests
           run_test /tmp/engine-prewarm.log cargo test --locked -p rustudio-engine --lib atlas_prewarm_tests
           run_test /tmp/engine-demand.log cargo test --locked -p rustudio-engine --lib atlas_demand_follows_projected_font_batches_not_world_root_presence
           run_test /tmp/player-occlusion.log cargo test --locked -p rustudio-player --lib game_view::viewport_occlusion_tests

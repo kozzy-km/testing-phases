@@ -5776,11 +5776,13 @@ impl RustudioApp {
                 std::time::Duration::from_secs_f32(1.0 / hz.max(1.0)),
             );
         }
-        let causes = ctx.repaint_causes();
-        rustudio_core::dev_log::note_repaint_causes(
-            causes.iter().map(|c| (c.file, c.line, c.reason.as_ref())),
-            ctx.requested_repaint_last_pass(),
-        );
+        let immediate = ctx.requested_repaint_last_pass();
+        ctx.with_repaint_causes(|causes| {
+            rustudio_core::dev_log::note_repaint_causes(
+                causes.iter().map(|c| (c.file, c.line, c.reason.as_ref())),
+                immediate,
+            );
+        });
         let now = Instant::now();
         let dt = now.duration_since(ed.last_frame).as_secs_f32();
         ed.last_frame = now;

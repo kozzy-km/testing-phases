@@ -2106,9 +2106,10 @@ Quedaron tres mecanismos directos:
   `world_gui` llama `forget_served` si expulsa una copia del atlas por TTL o
   presupuesto. Los trabajos cancelados siguen contando en `pool_bytes` hasta que su worker
   termina, porque su asignación GPU todavía existe durante ese intervalo.
-- **Telemetría que no mezcla unidades.** El Dev Log agrega 10 s de
-  `repaint_causes()` (archivo:línea/motivo, requests, passes inmediatos) sin
-  tocar el callback único de eframe. Los `count:` son gauges con media;
+- **Telemetría que no mezcla unidades.** El Dev Log agrega 10 s de causas
+  mediante `with_repaint_causes()` (archivo:línea/motivo, requests, passes
+  inmediatos), leyendo el slice bajo el read lock sin clonar un `Vec` por pass
+  y sin tocar el callback único de eframe. Los `count:` son gauges con media;
   `event:` imprime ocurrencias totales. `vp_scene_render` y `vp_scene_reuse`
   registran 1/0, y el nivel del governor publica el rango real `0..=21`, no
   `min(3)`.
