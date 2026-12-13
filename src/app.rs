@@ -5385,6 +5385,78 @@ impl RustudioApp {
         }
     }
 
+    /// Shared by the floating motion bench and its visual captures. Moving the
+    /// tabs before `DockArea` paints is essential: moving afterwards registers
+    /// the same widget IDs on Background and Middle in one pass (egui asserts).
+    fn stage_floating_harness_panels(&mut self, ctx: &egui::Context) {
+        rustudio_core::rustudio_settings::set_mobile_floating_windows(true);
+        self.mobile_windows.set_touch_mode(true);
+        crate::panels::record_homes(&self.dock, &mut self.panels.homes);
+        let screen = crate::ui_bounds::window_rect(ctx);
+        let bounds = egui::Rect::from_min_max(
+            screen.min + egui::vec2(0.0, 140.0),
+            screen.max - egui::vec2(0.0, 40.0),
+        );
+        for tab in [Tab::Explorer, Tab::Properties] {
+            if let Some(at) = self.dock.find_tab(&tab) {
+                if let Some(tab) = self.dock.remove_tab(at) {
+                    let title = tab.title().to_string();
+                    self.mobile_windows.open_or_focus(tab, title, bounds);
+                }
+            }
+        }
+    }
+
+    /// Pre-dock half of `RUSTUDIO_UI_SHOTS=floating` (the other half schedules
+    /// screenshots in `Editor::ui_shots_tick`). A virtual 60 Hz clock in
+    /// `UiShots::inject` makes eight frames the same point of the spring on
+    /// hardware and llvmpipe alike.
+    fn drive_ui_shots_floating(&mut self, ctx: &egui::Context) {
+        use crate::ui_shots::FloatingPreview;
+        let Some((t, preview)) = self
+            .ed
+            .harness
+            .ui_shots
+            .as_ref()
+            .and_then(|shots| shots.floating_tick())
+        else {
+            return;
+        };
+        if self.ed.game.frame_no < 30 {
+            return;
+        }
+        match (t, preview) {
+            (0, FloatingPreview::Entrance) => {
+                self.stage_floating_harness_panels(ctx);
+                let workspace = self.ed.game.doc.default_parent();
+                self.ed.select(vec![workspace]);
+            }
+            (0, FloatingPreview::Collapse | FloatingPreview::Settled) => {
+                self.stage_floating_harness_panels(ctx);
+                for tab in [Tab::Explorer, Tab::Properties] {
+                    let id = tab.key().to_string();
+                    if let Some(window) = self
+                        .mobile_windows
+                        .windows_mut()
+                        .iter_mut()
+                        .find(|window| window.id == id)
+                    {
+                        window.collapsed = false;
+                    }
+                    // Start these shots from the exact expanded pole rather
+                    // than depending on how many frames the last PNG took.
+                    let _ = ctx.animate_bool_with_time(egui::Id::new(("mw_appear", &id)), true, 0.0);
+                    let _ = ctx.animate_bool_with_time(egui::Id::new(("mw_expand", &id)), true, 0.0);
+                }
+            }
+            (12, FloatingPreview::Collapse) => {
+                self.mobile_windows.toggle_collapse(Tab::Explorer.key());
+                crate::motion::mark_ui_anim(ctx);
+            }
+            _ => {}
+        }
+    }
+
     /// `RUSTUDIO_BENCH_UI_MOTION=ribbon|settings|panels|floating`: keep a real UI transition
     /// running throughout `--bench`'s measured window. A still Ruppy sheet or a
     /// turning camera cannot measure the chrome-animation fast paths: the former
@@ -5420,24 +5492,7 @@ impl RustudioApp {
                 LAST_STEP.with(|last| last.set(u64::MAX - 1));
                 ctx.request_repaint();
             } else if mode == "floating" && LAST_STEP.with(|last| last.get() == u64::MAX) {
-                rustudio_core::rustudio_settings::set_mobile_floating_windows(true);
-                self.mobile_windows.set_touch_mode(true);
-                crate::panels::record_homes(&self.dock, &mut self.panels.homes);
-                let screen = crate::ui_bounds::window_rect(ctx);
-                let bounds = egui::Rect::from_min_max(
-                    screen.min + egui::vec2(0.0, 140.0),
-                    screen.max - egui::vec2(0.0, 40.0),
-                );
-                // Move before DockArea draws: moving afterwards paints the same
-                // widget IDs on Background and Middle in one pass (egui asserts).
-                for tab in [Tab::Explorer, Tab::Properties] {
-                    if let Some(at) = self.dock.find_tab(&tab) {
-                        if let Some(tab) = self.dock.remove_tab(at) {
-                            let title = tab.title().to_string();
-                            self.mobile_windows.open_or_focus(tab, title, bounds);
-                        }
-                    }
-                }
+                self.stage_floating_harness_panels(ctx);
                 LAST_STEP.with(|last| last.set(u64::MAX - 1));
                 ctx.request_repaint();
             }
@@ -5517,6 +5572,7 @@ impl RustudioApp {
         rustudio_core::sim_clock::advance();
         let ctx = ui.ctx().clone();
         self.drive_bench_ui_motion(&ctx);
+        self.drive_ui_shots_floating(&ctx);
         self.watchdog.begin(ctx.input(|i| !i.viewport().minimized.unwrap_or(false)) && (self.ed.game.play.is_some() || self.ed.harness.run.screenshot.is_some()));
         // The panels end above the soft keyboard while a field is typed in
         // — except a game's TextBox: the keyboard then lies over the

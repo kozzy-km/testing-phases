@@ -19,8 +19,16 @@ enum RuppyPreview {
     Settings,
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum FloatingPreview {
+    Entrance,
+    Collapse,
+    Settled,
+}
+
 enum Show {
     Ruppy(RuppyPreview),
+    Floating(FloatingPreview),
     LiveCollaborators,
     LiveDraft,
     Tab(RibbonTab),
@@ -136,6 +144,17 @@ impl UiShots {
             ].into_iter().map(|(n, p)| (n.into(), Show::Ruppy(p))).collect();
             return UiShots { dir, shots, i: 0, t: 0, queue: Vec::new(), asked: false, rects: Default::default(), view_baseline: None, done: false };
         }
+        // RUSTUDIO_UI_SHOTS=floating: real in-viewport Explorer + Properties
+        // during entrance, half-way through collapse, and settled expanded.
+        if std::env::var("RUSTUDIO_UI_SHOTS").as_deref() == Ok("floating") {
+            let _ = std::fs::create_dir_all(&dir);
+            let shots = vec![
+                ("floating-entrance".to_string(), Show::Floating(FloatingPreview::Entrance)),
+                ("floating-collapse".to_string(), Show::Floating(FloatingPreview::Collapse)),
+                ("floating-expanded".to_string(), Show::Floating(FloatingPreview::Settled)),
+            ];
+            return UiShots { dir, shots, i: 0, t: 0, queue: Vec::new(), asked: false, rects: Default::default(), view_baseline: None, done: false };
+        }
         // RUSTUDIO_UI_SHOTS=output: the Output after Studio's test script.
         if std::env::var("RUSTUDIO_UI_SHOTS").as_deref() == Ok("output") {
             let _ = std::fs::create_dir_all(&dir);
@@ -157,8 +176,27 @@ impl UiShots {
     }
 
     pub fn inject(&mut self, raw: &mut RawInput) {
+        if matches!(self.shots.get(self.i), Some((_, Show::Floating(_)))) {
+            // A fixed 60 Hz timeline captures the same point of the spring on
+            // a fast GPU and on llvmpipe. Ten virtual seconds between shots
+            // flush any previous shot's native egui animations.
+            raw.time = Some(1_000.0 + self.i as f64 * 10.0 + self.t as f64 / 60.0);
+            raw.predicted_dt = 1.0 / 60.0;
+        }
         raw.events.extend(self.queue.drain(..));
         raw.focused = true;
+    }
+
+    /// Pre-dock action for `RustudioApp::frame`: floating tabs must leave the
+    /// dock before `DockArea` paints, or their widget IDs cross layers in-pass.
+    pub(crate) fn floating_tick(&self) -> Option<(u32, FloatingPreview)> {
+        if self.done {
+            return None;
+        }
+        match self.shots.get(self.i) {
+            Some((_, Show::Floating(preview))) => Some((self.t, *preview)),
+            _ => None,
+        }
     }
 }
 
@@ -449,7 +487,17 @@ impl Editor {
                 s.asked = true;
                 ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(Default::default()));
             }
-            (8, show) if !s.asked && !matches!(show, Show::OutputRun | Show::Ruppy(_)) => {
+            (t, Show::Floating(preview)) if !s.asked
+                && t == (match *preview {
+                    FloatingPreview::Entrance => 8,
+                    FloatingPreview::Collapse => 20, // RustudioApp toggles at t=12
+                    FloatingPreview::Settled => 12,
+                }) =>
+            {
+                s.asked = true;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(Default::default()));
+            }
+            (8, show) if !s.asked && !matches!(show, Show::OutputRun | Show::Ruppy(_) | Show::Floating(_)) => {
                 s.asked = true;
                 ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(Default::default()));
             }

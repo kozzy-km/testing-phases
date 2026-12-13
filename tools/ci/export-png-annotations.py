@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Publish one harness PNG through the Checks API as notice annotations.
+"""Publish one Ruppy or floating-panel harness PNG through the Checks API.
 
 Usage: export-png-annotations.py <shots-dir> <name>
 

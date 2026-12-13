@@ -801,6 +801,15 @@ jobs:
             target/debug/rustudio --ui-shots harness/shots --window 1265x900 \
             2>&1 | tee harness/ui-shots.log
 
+      - name: Capture floating panel entrance, collapse and settled states
+        run: |
+          set -euo pipefail
+          mkdir -p harness/floating-shots
+          timeout 240s xvfb-run -a -s "-screen 0 1600x1000x24" \
+            env RUSTUDIO_UI_SHOTS=floating \
+            target/debug/rustudio --demo --ui-shots harness/floating-shots --window 1265x900 \
+            2>&1 | tee harness/floating-ui-shots.log
+
       - name: Run real-Editor Ruppy transaction, sandbox and Play regression
         run: |
           set -euo pipefail
@@ -884,6 +893,17 @@ jobs:
                       prompt = rects[name]["ruppy.question.prompt"]
                       assert prompt[2] - prompt[0] >= 180 and prompt[3] - prompt[1] <= 80, f"{name}: prompt wrapped into a narrow column {prompt}"
                   dimensions[name]["interaction"] = {key: rects[name][key] for key in interaction}
+
+          floating_shots = root / "floating-shots"
+          for name in ["floating-entrance", "floating-collapse", "floating-expanded"]:
+              data = (floating_shots / f"{name}.png").read_bytes()
+              assert data[:8] == b"\x89PNG\r\n\x1a\n" and len(data) >= 20_000, f"{name}: missing or blank floating PNG"
+              digest = hashlib.sha256(data).hexdigest()
+              assert digest not in seen_shots, f"{name}: duplicate scene capture"
+              seen_shots.add(digest)
+              w, h = struct.unpack(">II", data[16:24])
+              assert (w, h) == (1265, 900), f"{name}: unexpected window {w}x{h}"
+              dimensions[name] = {"window": [w, h], "png_bytes": len(data), "sha256": digest}
 
           report = json.loads((root / "self-test.json").read_text())
           assert report.get("passed") is True, json.dumps(report, indent=2)
@@ -1042,7 +1062,7 @@ jobs:
   ruppy-shot-export:
     name: Export ${{ matrix.shot }} PNG
     # API-only coding agents cannot follow artifact redirects to Azure. Opt in
-    # with "[harness] [export-shots]" to transport the original PNGs in four
+    # with "[harness] [export-shots]" to transport the original PNGs in
     # isolated check runs, without committing generated images to Git.
     if: always() && github.event_name == 'push' && contains(github.event.head_commit.message, '[export-shots]')
     needs: ruppy-harness
@@ -1055,7 +1075,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shot: [ruppy-chat, ruppy-approval, ruppy-question, ruppy-settings]
+        shot: [ruppy-chat, ruppy-approval, ruppy-question, ruppy-settings, floating-entrance, floating-collapse, floating-expanded]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
@@ -1066,7 +1086,13 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           EXPORT_CHECK_NAME: Export ${{ matrix.shot }} PNG
-        run: python3 tools/ci/export-png-annotations.py harness/shots "${{ matrix.shot }}"
+        run: |
+          set -euo pipefail
+          shots_dir=harness/shots
+          case "${{ matrix.shot }}" in
+            floating-*) shots_dir=harness/floating-shots ;;
+          esac
+          python3 tools/ci/export-png-annotations.py "$shots_dir" "${{ matrix.shot }}"
 
   build-arch:
     name: Build Native Lib (${{ matrix.arch }})
