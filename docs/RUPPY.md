@@ -62,9 +62,11 @@ Luau, Play tests and focused user questions. Important editing guarantees:
 - **Undo cannot consume someone else's action.** `undo_ruppy_edit` runs only
   when the newest undo entry is still Ruppy's matching transaction in the same
   document and revision.
-- **A turn belongs to its place.** Opening another place cancels the active turn
-  before queued tools can run in the new document and clears cross-document undo
-  state. Changing an existing document invalidates stale context.
+- **A turn belongs to its place.** Opening another place or teleporting to one
+  cancels the active turn before queued tools can run in the new document and
+  clears cross-document undo state. Entering/leaving Play or switching its
+  server/client view keeps the originating Edit document identity. Changing an
+  existing document invalidates stale context.
 - **Team Create source edits remain drafts.** Ruppy edits `Source` in the local
   script buffer; commit those drafts through Studio when ready. Structural live
   edits require the separate Live permission above.

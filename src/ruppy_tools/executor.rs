@@ -73,7 +73,7 @@ impl PlayTask {
             stop_only: false,
             stage: PlayStage::Starting,
             out_from: ed.mcp.output.next,
-            document_id: ed.game.doc.id,
+            document_id: ed.game.edit_document_id(),
             began: Instant::now(),
             observe_began: None,
             deadline: Instant::now() + Duration::from_secs(120),
@@ -94,7 +94,7 @@ impl PlayTask {
             stop_only: true,
             stage: PlayStage::Stopping,
             out_from: ed.mcp.output.next,
-            document_id: ed.game.doc.id,
+            document_id: ed.game.edit_document_id(),
             began: Instant::now(),
             observe_began: None,
             deadline: Instant::now() + Duration::from_secs(60),
@@ -195,7 +195,7 @@ fn sync_script_buffer(ed: &mut Editor, r: Ref, source: &str) {
 
 fn finish_edit(ed: &mut Editor, checkpoint: usize, label: &str) -> UndoToken {
     ed.game.doc.fold_undo_since(checkpoint, label);
-    UndoToken { document_id: ed.game.doc.id, revision: ed.game.doc.revision, label: label.to_string(), live_broadcast: ed.live_team_create_ids().is_some() }
+    UndoToken { document_id: ed.game.edit_document_id(), revision: ed.game.doc.revision, label: label.to_string(), live_broadcast: ed.live_team_create_ids().is_some() }
 }
 
 fn class_schema(args: &J) -> Result<J, String> {
@@ -773,7 +773,7 @@ impl Editor {
     pub(crate) fn ruppy_undo_tool(&mut self, token: Option<&UndoToken>) -> J {
         if let Err(error) = writable(self) { return json!({"ok":false,"error":error}) }
         let Some(token) = token else { return json!({"ok":false,"error":"There is no Ruppy edit available to undo"}) };
-        if token.document_id != self.game.doc.id || token.revision != self.game.doc.revision || self.game.doc.can_undo() != Some(token.label.as_str()) {
+        if token.document_id != self.game.edit_document_id() || token.revision != self.game.doc.revision || self.game.doc.can_undo() != Some(token.label.as_str()) {
             return json!({"ok":false,"error":"The document changed after Ruppy's edit. Refusing to undo a different action; inspect the place and make an explicit inverse edit instead."});
         }
         let label = self.game.doc.undo();
@@ -786,7 +786,7 @@ impl Editor {
         let rss = rustudio_core::platform::resident_bytes().unwrap_or(0);
         task.rss_peak = task.rss_peak.max(rss);
         task.lua_heap_peak = task.lua_heap_peak.max(self.game.play_heap_bytes());
-        if self.game.doc.id != task.document_id {
+        if self.game.edit_document_id() != task.document_id {
             return Some(json!({"ok":false,"error":"The open document changed during Ruppy's Play task; automatic control was released."}));
         }
         match task.stage {

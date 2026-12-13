@@ -423,10 +423,13 @@ fn disabled_reason(capability: Capability, settings: &RuppySettings) -> Option<&
 /// Advances local tool work. Called even while Ruppy's window is closed so a
 /// timed Play test always stops itself.
 pub(crate) fn tick(ed: &mut crate::app::Editor, ctx: &egui::Context) {
-    if ed.ruppy.agent.last_undo.as_ref().is_some_and(|u| u.document_id != ed.game.doc.id) {
+    // Play swaps Game::doc for server/client copies; the saved Edit document
+    // is the stable place identity for this turn and its undo token.
+    let edit_document_id = ed.game.edit_document_id();
+    if ed.ruppy.agent.last_undo.as_ref().is_some_and(|u| u.document_id != edit_document_id) {
         ed.ruppy.agent.last_undo = None;
     }
-    if ed.ruppy.agent.turn_document_changed(ed.game.doc.id) {
+    if ed.ruppy.agent.turn_document_changed(edit_document_id) {
         ed.ruppy.cancel_turn();
         ed.ruppy.set_notice(Some(crate::ruppy::Notice::Error(rustudio_core::i18n::t("The open place changed, so Ruppy stopped this turn before using tools in another document.").into_owned())));
     }

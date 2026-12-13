@@ -128,6 +128,29 @@ mod tests {
     use super::*;
 
     #[test]
+    fn edit_document_id_survives_play_copies_in_both_modes() {
+        for threaded in [false, true] {
+            let mut game = Game::new(None);
+            let edit_id = game.doc.id;
+            assert_eq!(game.edit_document_id(), edit_id);
+            if threaded {
+                game.start_play_threaded(RunMode::Play, &mut (), false, None);
+            } else {
+                game.start_play(RunMode::Play, &mut (), false, None);
+            }
+            assert!(game.is_playing());
+            for side in [Side::Server, Side::Client, Side::Server] {
+                game.show_play_side(side, &mut ());
+                assert_ne!(game.doc.id, edit_id, "Play must show a runtime copy");
+                assert_eq!(game.edit_document_id(), edit_id, "threaded={threaded}, side={side:?}");
+            }
+            game.stop_play(&mut ());
+            assert_eq!(game.doc.id, edit_id);
+            assert_eq!(game.edit_document_id(), edit_id);
+        }
+    }
+
+    #[test]
     fn gameplay_commands_execute_in_order_on_one_thread() {
         let worker = PlayWorker::spawn(Box::new(()), |game, _| { game.frame_no = 12; }).unwrap();
         let update = |game: &mut Game, _: &mut WorkerHost| {

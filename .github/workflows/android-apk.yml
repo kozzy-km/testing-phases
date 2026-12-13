@@ -613,7 +613,11 @@ jobs:
             python3 tools/ci/annotate-errors.py /tmp/ruppy-rollback.log
             exit 1
           fi
-          for log in /tmp/ruppy-tools.log /tmp/ruppy-rollback.log; do
+          if ! cargo test --locked -p rustudio-player --lib play_worker::tests::edit_document_id_survives_play_copies_in_both_modes 2>&1 | tee /tmp/ruppy-play-identity.log; then
+            python3 tools/ci/annotate-errors.py /tmp/ruppy-play-identity.log
+            exit 1
+          fi
+          for log in /tmp/ruppy-tools.log /tmp/ruppy-rollback.log /tmp/ruppy-play-identity.log; do
             if ! grep -q "test result: ok. [1-9][0-9]* passed" "$log"; then
               echo "::error::$log ran no tests: the agent test filter is stale"
               exit 1
@@ -755,6 +759,7 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           key: android-unit-checks
+          cache-on-failure: true
 
       - name: Install desktop audio/input and headless Vulkan harness
         run: |
@@ -809,7 +814,8 @@ jobs:
 
       - name: Validate screenshots, self-test and benchmark reports
         run: |
-          python3 - <<'PYEOF'
+          set -euo pipefail
+          python3 - <<'PYEOF' 2>&1 | tee harness/validation.log
           import hashlib, json, struct
           from pathlib import Path
 
@@ -928,7 +934,7 @@ jobs:
     # API-only coding agents cannot follow artifact redirects to Azure. Opt in
     # with "[harness] [export-shots]" to transport the original PNGs in four
     # isolated check runs, without committing generated images to Git.
-    if: github.event_name == 'push' && contains(github.event.head_commit.message, '[export-shots]')
+    if: always() && github.event_name == 'push' && contains(github.event.head_commit.message, '[export-shots]')
     needs: ruppy-harness
     runs-on: ubuntu-latest
     timeout-minutes: 5

@@ -145,6 +145,11 @@ impl RuppyRegression {
     }
 
     fn start_play(&mut self, ed: &mut Editor) {
+        let document_id = ed.game.edit_document_id();
+        ed.ruppy.agent.begin(1, document_id);
+        ed.ruppy.agent.last_undo = ed.game.doc.can_undo().map(|label| UndoToken {
+            document_id, revision: ed.game.doc.revision, label: label.to_string(), live_broadcast: false,
+        });
         let tool = call("test_with_play", json!({"mode":"run","observe_seconds":0.5}));
         match ed.ruppy_start_tool(&tool) {
             (Execution::Play(task), _) => self.play = Some(task),
@@ -196,12 +201,19 @@ impl RuppyRegression {
             return None;
         }
         if let Some(task) = &mut self.play {
-            if let Some(out) = ed.ruppy_poll_play(task) {
+            if let Some(mut out) = ed.ruppy_poll_play(task) {
                 let saw_marker = out["output"]["lines"].as_array().is_some_and(|lines| {
                     lines.iter().any(|line| line["text"].as_str().is_some_and(|text| text.contains("ruppy-selftest-play") && text.contains("v2")))
                 });
+                let document_id = ed.game.edit_document_id();
+                let turn_survived = ed.ruppy.agent.turn.is_some() && !ed.ruppy.agent.turn_document_changed(document_id);
+                let undo_survived = ed.ruppy.agent.last_undo.as_ref().is_some_and(|u| u.document_id == document_id);
+                ed.ruppy.agent.turn = None;
+                ed.ruppy.agent.reset_chat();
+                out["agent_turn_survived_play"] = json!(turn_survived);
+                out["undo_token_survived_play"] = json!(undo_survived);
                 let passed = out["ok"] == true && out["stopped"] == true && out["errors_logged"] == 0
-                    && saw_marker && ed.game.play.is_none() && !ed.game.is_starting_play();
+                    && saw_marker && turn_survived && undo_survived && ed.game.play.is_none() && !ed.game.is_starting_play();
                 self.record("bounded_play_cleanup", passed, out);
                 self.play = None;
                 return Some(self.report(false));

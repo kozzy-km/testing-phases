@@ -2016,7 +2016,7 @@ fn send_draft(st: &mut State, ed: &mut crate::app::Editor) -> bool {
     let additive = compose_additive(&st.settings);
     let user_name = ed.ruppy.user_name().map(str::to_string);
     let runtime = crate::ruppy_tools::context::system_context(ed, user_name.as_deref(), st.settings.view_screen, st.settings.read_output);
-    if !ed.ruppy.try_send(&runtime, ed.game.doc.id, additive.as_deref()) {
+    if !ed.ruppy.try_send(&runtime, ed.game.edit_document_id(), additive.as_deref()) {
         return false;
     }
     sync_current(st, &ed.ruppy);
