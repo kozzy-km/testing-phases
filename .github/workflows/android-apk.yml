@@ -761,7 +761,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             pkg-config libasound2-dev libudev-dev \
-            mesa-vulkan-drivers vulkan-tools xvfb xauth
+            mesa-vulkan-drivers vulkan-tools xvfb xauth libxkbcommon-x11-0
           mkdir -p harness "$XDG_RUNTIME_DIR"
           chmod 700 "$XDG_RUNTIME_DIR"
 
@@ -906,6 +906,8 @@ jobs:
               return text.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
           for log in sorted(root.glob("*.log")):
               lines = [ansi.sub("", line) for line in log.read_text(errors="replace").splitlines()]
+              if not lines:
+                  continue
               tail = "\n".join(line[:1000] for line in lines[-40:])
               # One multiline annotation per log: GitHub keeps only ten error
               # annotations per step, so line-by-line tails lose the real end.
