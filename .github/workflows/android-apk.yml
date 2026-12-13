@@ -735,6 +735,10 @@ jobs:
       LIBGL_ALWAYS_SOFTWARE: "1"
       RUSTUDIO_NO_SESSION: "1"
       RUSTUDIO_NO_AUDIO: "1"
+      # gamescope 3.16 requires VK_EXT_physical_device_drm, which Ubuntu's
+      # llvmpipe lacks even with --backend headless. Xvfb supplies the X11
+      # window/surface instead; this opt-out skips lib.rs's gamescope wrapper.
+      RUSTUDIO_VISIBLE_TESTS: "1"
       XDG_CONFIG_HOME: /tmp/ruppy-harness-config
       XDG_DATA_HOME: /tmp/ruppy-harness-data
       XDG_CACHE_HOME: /tmp/ruppy-harness-cache
@@ -757,19 +761,19 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             pkg-config libasound2-dev libudev-dev \
-            gamescope mesa-vulkan-drivers vulkan-tools xwayland
+            mesa-vulkan-drivers vulkan-tools xvfb xauth
           mkdir -p harness "$XDG_RUNTIME_DIR"
           chmod 700 "$XDG_RUNTIME_DIR"
 
       # A hosted runner has no login seat/compositor. Fail here in seconds if
-      # Mesa, Xwayland or gamescope cannot open a real Vulkan client window.
-      - name: Preflight headless Vulkan and gamescope
+      # Mesa or Xvfb cannot open and render a real Vulkan client window.
+      - name: Preflight Xvfb and Vulkan window rendering
         run: |
           set -euo pipefail
           vulkaninfo --summary 2>&1 | tee harness/vulkaninfo.log
-          timeout 45s gamescope --backend headless \
-            -W 640 -H 480 -w 640 -h 480 -- \
-            vkcube --c 10 2>&1 | tee harness/gamescope-preflight.log
+          timeout 45s xvfb-run -a -e harness/xvfb-preflight.log \
+            -s "-screen 0 1600x1000x24" \
+            vkcube --c 10 2>&1 | tee harness/vulkan-preflight.log
 
       - name: Build desktop harness binary
         run: cargo build --locked --bin rustudio
@@ -778,24 +782,28 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p harness/shots
-          timeout 240s env RUSTUDIO_UI_SHOTS=ruppy \
+          timeout 240s xvfb-run -a -s "-screen 0 1600x1000x24" \
+            env RUSTUDIO_UI_SHOTS=ruppy \
             target/debug/rustudio --ui-shots harness/shots --window 1265x900 \
             2>&1 | tee harness/ui-shots.log
 
       - name: Run real-Editor Ruppy transaction, sandbox and Play regression
         run: |
           set -euo pipefail
-          timeout 240s env RUSTUDIO_RUPPY_REGRESSION=1 \
+          timeout 240s xvfb-run -a -s "-screen 0 1600x1000x24" \
+            env RUSTUDIO_RUPPY_REGRESSION=1 \
             target/debug/rustudio --self-test harness/self-test.json \
             2>&1 | tee harness/self-test.log
 
       - name: Benchmark editor baseline and open Ruppy panel
         run: |
           set -euo pipefail
-          timeout 240s target/debug/rustudio --demo \
+          timeout 240s xvfb-run -a -s "-screen 0 1600x1000x24" \
+            target/debug/rustudio --demo \
             --bench harness/bench-baseline.json --seconds 5 \
             2>&1 | tee harness/bench-baseline.log
-          timeout 240s env RUSTUDIO_BENCH_RUPPY=1 target/debug/rustudio --demo \
+          timeout 240s xvfb-run -a -s "-screen 0 1600x1000x24" \
+            env RUSTUDIO_BENCH_RUPPY=1 target/debug/rustudio --demo \
             --bench harness/bench-open.json --seconds 5 \
             2>&1 | tee harness/bench-open.log
 
