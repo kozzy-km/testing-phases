@@ -5385,7 +5385,7 @@ impl RustudioApp {
         }
     }
 
-    /// `RUSTUDIO_BENCH_UI_MOTION=ribbon|settings`: keep a real UI transition
+    /// `RUSTUDIO_BENCH_UI_MOTION=ribbon|settings|panels|floating`: keep a real UI transition
     /// running throughout `--bench`'s measured window. A still Ruppy sheet or a
     /// turning camera cannot measure the chrome-animation fast paths: the former
     /// never animates and the latter changes the world signature every frame.
@@ -5413,10 +5413,32 @@ impl RustudioApp {
         });
         let elapsed = now.duration_since(start).as_secs_f32();
         if elapsed < warmup {
+            // Set up the real layout before measuring, so warm-up settles fonts,
+            // the world texture and the panels that remain on screen.
+            if mode == "panels" && LAST_STEP.with(|last| last.get() == u64::MAX) {
+                self.ed.ui.panel_requests.push((Tab::Output, Some(true)));
+                LAST_STEP.with(|last| last.set(u64::MAX - 1));
+                ctx.request_repaint();
+            } else if mode == "floating" && LAST_STEP.with(|last| last.get() == u64::MAX) {
+                rustudio_core::rustudio_settings::set_mobile_floating_windows(true);
+                self.mobile_windows.set_touch_mode(true);
+                self.ed.ui.dock_moves.push(crate::panels::DockMove::Float(Tab::Explorer));
+                self.ed.ui.dock_moves.push(crate::panels::DockMove::Float(Tab::Properties));
+                LAST_STEP.with(|last| last.set(u64::MAX - 1));
+                ctx.request_repaint();
+            }
             return;
         }
+        if LAST_STEP.with(|last| last.get() == u64::MAX - 1) {
+            LAST_STEP.with(|last| last.set(u64::MAX));
+        }
         let active = elapsed - warmup;
-        let period = if mode == "ribbon" { 0.34 } else { 0.42 };
+        let period = match mode.as_str() {
+            "ribbon" => 0.34,
+            "settings" => 0.42,
+            "panels" | "floating" => 0.52,
+            _ => return,
+        };
         let step = (active / period) as u64;
         if !LAST_STEP.with(|last| last.replace(step) != step) {
             return;
@@ -5440,6 +5462,20 @@ impl RustudioApp {
                         crate::studio_settings::SECTION_INTERFACE
                     };
                     dialog.set_section(page);
+                }
+            }
+            "panels" => {
+                self.ed.ui.panel_requests.push((Tab::Explorer, None));
+            }
+            "floating" => {
+                if step % 2 == 0 {
+                    self.mobile_windows.close(Tab::Explorer.key());
+                } else {
+                    self.mobile_windows.open_or_focus(
+                        Tab::Explorer,
+                        "Explorer".into(),
+                        crate::ui_bounds::window_rect(ctx),
+                    );
                 }
             }
             _ => return,

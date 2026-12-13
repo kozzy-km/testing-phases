@@ -815,7 +815,7 @@ jobs:
       - name: Benchmark real UI motion with a stationary 3D world
         run: |
           set -euo pipefail
-          for scene in still ribbon settings; do
+          for scene in still ribbon settings panels floating; do
             motion=""
             if [ "$scene" != "still" ]; then motion="$scene"; fi
             timeout 240s xvfb-run -a -s "-screen 0 1600x1000x24" \
@@ -901,7 +901,8 @@ jobs:
               wanted = [
                   "vp_render", "vp_sync_draws", "lighting", "studio_settings",
                   "panel_replay", "panel_replay_moved", "panel_capture", "panel_anim_draw",
-                  "panel_fx_ghosts", "count: vp_scene_reuse", "count: vp_scene_render",
+                  "panel_fx_ghosts", "ui_floating_windows", "ui_floating_body", "ui_floating_exit",
+                  "count: vp_scene_reuse", "count: vp_scene_render",
               ]
               sections = {
                   key: {"ms_per_frame": round(raw[key]["ms_per_frame"], 4),
@@ -910,6 +911,10 @@ jobs:
               }
               if expected_motion:
                   assert "count: vp_scene_reuse" in sections, f"{name}: UI motion never reused the stationary scene"
+              if expected_motion == "panels":
+                  assert "panel_replay" in sections and "panel_fx_ghosts" in sections, f"{name}: docked toggle path did not run"
+              if expected_motion == "floating":
+                  assert "ui_floating_body" in sections and "ui_floating_exit" in sections, f"{name}: floating toggle path did not run"
               return {
                   "frames": b["frames"], "avg_fps": round(b["avg_fps"], 2),
                   "low1_fps": round(b["low1_fps"], 2),
@@ -925,6 +930,8 @@ jobs:
               "still": motion_bench("bench-still.json", None),
               "ribbon": motion_bench("bench-ribbon.json", "ribbon"),
               "settings": motion_bench("bench-settings.json", "settings"),
+              "panels": motion_bench("bench-panels.json", "panels"),
+              "floating": motion_bench("bench-floating.json", "floating"),
           }
           summary = {
               "screenshots": dimensions,
