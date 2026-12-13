@@ -28,10 +28,16 @@ Ruppy's safety rules or expand a denied capability.
 | Live Team Create structural edits | Denied | Broadcast structural changes to collaborators |
 
 An **Ask** action shows its exact target and arguments before anything runs.
-Allow it **once**, allow that capability for the current chat, or deny it. A
-one-time grant is consumed by that action; starting a new chat clears session
-grants. Live Team Create permission is checked separately and is never implied
-by allowing local edits. Denied and timed-out requests do not execute.
+Allow it **once**, allow that capability **for this chat**, choose **Always
+allow**, or deny it. A one-time grant is consumed by that action; starting a new
+chat clears per-chat grants. **Always allow** saves that capability as Allowed
+in Ruppy Settings on this device, so future chats and places will not prompt for
+it; it is not limited to the shown target. Use it only for capabilities whose
+actions you are comfortable running without a per-action prompt, and switch the
+capability back to **Ask** or **Denied** in Settings to revoke it. Compare-and-
+swap, revision, transaction and undo safeguards still apply. Live Team Create
+permission is checked separately and is never implied by allowing local edits.
+Denied and timed-out requests do not execute.
 
 `view_screen` and `read_output` can be switched off independently. Ruppy then
 receives a clear disabled result rather than hidden screen or Output data.
@@ -168,3 +174,10 @@ the same otherwise-idle machine and inspect all four PNGs, not only the JSON
 pass flags. All three preview/regression modes disable Ruppy network entry
 points. See [DEVELOPING.md](DEVELOPING.md) for the general headless gamescope
 setup.
+
+A commit tagged `[harness] [export-shots]` additionally transports each original
+PNG through an isolated check run's notice annotations, for API-only reviewers
+that cannot follow artifact redirects. Rebuild and verify a picture with
+`python3 tools/ci/decode-png-annotations.py OWNER/REPO CHECK_RUN_ID OUT_DIR`,
+then open `OUT_DIR/<scene>.png`. Ordinary `[harness]` runs only upload the
+artifact and publish the metrics report.

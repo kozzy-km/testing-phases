@@ -738,6 +738,7 @@ jobs:
       XDG_CONFIG_HOME: /tmp/ruppy-harness-config
       XDG_DATA_HOME: /tmp/ruppy-harness-data
       XDG_CACHE_HOME: /tmp/ruppy-harness-cache
+      XDG_RUNTIME_DIR: /tmp/ruppy-harness-runtime
       RUSTUDIO_CACHE_DIR: /tmp/ruppy-harness-asset-cache
       RUSTUDIO_CONTENT_DIR: /tmp/ruppy-harness-content
     steps:
@@ -756,7 +757,19 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             pkg-config libasound2-dev libudev-dev \
-            gamescope mesa-vulkan-drivers vulkan-tools
+            gamescope mesa-vulkan-drivers vulkan-tools xwayland
+          mkdir -p harness "$XDG_RUNTIME_DIR"
+          chmod 700 "$XDG_RUNTIME_DIR"
+
+      # A hosted runner has no login seat/compositor. Fail here in seconds if
+      # Mesa, Xwayland or gamescope cannot open a real Vulkan client window.
+      - name: Preflight headless Vulkan and gamescope
+        run: |
+          set -euo pipefail
+          vulkaninfo --summary 2>&1 | tee harness/vulkaninfo.log
+          timeout 45s gamescope --backend headless \
+            -W 640 -H 480 -w 640 -h 480 -- \
+            vkcube --c 10 2>&1 | tee harness/gamescope-preflight.log
 
       - name: Build desktop harness binary
         run: cargo build --locked --bin rustudio
@@ -789,7 +802,7 @@ jobs:
       - name: Validate screenshots, self-test and benchmark reports
         run: |
           python3 - <<'PYEOF'
-          import json, struct
+          import hashlib, json, struct
           from pathlib import Path
 
           root = Path("harness")
@@ -797,15 +810,20 @@ jobs:
           names = ["ruppy-chat", "ruppy-approval", "ruppy-question", "ruppy-settings"]
           rects = json.loads((shots / "rects.json").read_text())
           dimensions = {}
+          seen_shots = set()
           for name in names:
               data = (shots / f"{name}.png").read_bytes()
               assert data[:8] == b"\x89PNG\r\n\x1a\n", f"{name}: not a PNG"
+              assert len(data) >= 20_000, f"{name}: suspiciously small/blank PNG ({len(data)} bytes)"
+              digest = hashlib.sha256(data).hexdigest()
+              assert digest not in seen_shots, f"{name}: duplicate scene capture"
+              seen_shots.add(digest)
               w, h = struct.unpack(">II", data[16:24])
               assert w >= 1000 and h >= 700, f"{name}: unexpected window {w}x{h}"
               panel = rects[name].get("ruppy.window")
               assert panel and panel[2] - panel[0] >= 400 and panel[3] - panel[1] >= 400, f"{name}: missing/clipped panel {panel}"
               assert panel[0] >= 0 and panel[1] >= 0 and panel[2] <= w and panel[3] <= h, f"{name}: panel outside window {panel}"
-              dimensions[name] = {"window": [w, h], "panel": panel}
+              dimensions[name] = {"window": [w, h], "panel": panel, "png_bytes": len(data), "sha256": digest}
 
           report = json.loads((root / "self-test.json").read_text())
           assert report.get("passed") is True, json.dumps(report, indent=2)
@@ -837,12 +855,35 @@ jobs:
           print(json.dumps(summary, indent=2))
           PYEOF
 
+      - name: Publish API-readable harness metrics
+        if: success()
+        run: |
+          python3 - <<'PYEOF'
+          import json, os
+          from pathlib import Path
+          summary = json.loads(Path("harness/summary.json").read_text())
+          compact = json.dumps(summary, separators=(",", ":"))
+          esc = lambda s: s.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+          st = summary["self_test"]
+          b = summary["bench"]
+          text = (f"Ruppy self-test: {st['steps']}/{st['steps']} passed in {st['elapsed_ms']} ms; "
+                  f"avg work {b['baseline']['avg_work_ms']} -> {b['ruppy_open']['avg_work_ms']} ms "
+                  f"(delta {b['delta_avg_work_ms']} ms)\nRUPPY_SUMMARY_JSON={compact}")
+          print(f"::notice title=Ruppy harness report::{esc(text)}")
+          if os.environ.get("GITHUB_STEP_SUMMARY"):
+              with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as out:
+                  out.write("\n### Ruppy desktop harness\n\n```json\n")
+                  out.write(json.dumps(summary, indent=2))
+                  out.write("\n```\n")
+          PYEOF
+
       - name: Annotate harness failures without requiring artifact downloads
         if: failure()
         run: |
           python3 - <<'PYEOF'
-          import json
+          import json, re
           from pathlib import Path
+          ansi = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
           root = Path("harness")
           report = root / "self-test.json"
           if report.exists():
@@ -853,11 +894,14 @@ jobs:
                           print(f"::error::Ruppy self-test {step.get('step')}: {json.dumps(step.get('detail'))[:4000]}")
               except Exception as e:
                   print(f"::error::Unreadable Ruppy self-test report: {e}")
+          def esc(text):
+              return text.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
           for log in sorted(root.glob("*.log")):
-              lines = log.read_text(errors="replace").splitlines()
-              print(f"::error::--- {log} (last {min(30, len(lines))} lines) ---")
-              for line in lines[-30:]:
-                  print(f"::error::| {line[:4000]}")
+              lines = [ansi.sub("", line) for line in log.read_text(errors="replace").splitlines()]
+              tail = "\n".join(line[:1000] for line in lines[-40:])
+              # One multiline annotation per log: GitHub keeps only ten error
+              # annotations per step, so line-by-line tails lose the real end.
+              print(f"::error::{esc(f'--- {log} (last {min(40, len(lines))} lines) ---')}%0A{esc(tail)}")
           PYEOF
 
       - name: Upload Ruppy harness evidence
@@ -868,6 +912,28 @@ jobs:
           path: harness/
           if-no-files-found: warn
           retention-days: 7
+
+  ruppy-shot-export:
+    name: Export ${{ matrix.shot }} PNG
+    # API-only coding agents cannot follow artifact redirects to Azure. Opt in
+    # with "[harness] [export-shots]" to transport the original PNGs in four
+    # isolated check runs, without committing generated images to Git.
+    if: github.event_name == 'push' && contains(github.event.head_commit.message, '[export-shots]')
+    needs: ruppy-harness
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    strategy:
+      fail-fast: false
+      matrix:
+        shot: [ruppy-chat, ruppy-approval, ruppy-question, ruppy-settings]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: ruppy-desktop-harness
+          path: harness
+      - name: Publish original PNG through API-readable notices
+        run: python3 tools/ci/export-png-annotations.py harness/shots "${{ matrix.shot }}"
 
   build-arch:
     name: Build Native Lib (${{ matrix.arch }})
