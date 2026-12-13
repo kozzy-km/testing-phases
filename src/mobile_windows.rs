@@ -140,6 +140,23 @@ pub(crate) fn chrome_springs_moving(
         || (focus > EPS && focus < 1.0 - EPS)
 }
 
+/// Publish UI-only motion, escalating only a live manual resize to layout
+/// motion (which defers snapshot capture until the text width stops changing).
+fn publish_chrome_motion(ctx: &egui::Context, moving: bool, resizing: bool) {
+    if !moving && !resizing {
+        return;
+    }
+    ctx.request_repaint();
+    if resizing {
+        // The real text width changes every frame: draw once and defer a new
+        // snapshot until the grip stops. Dragging/springs keep their size and
+        // take rigid replay instead, so they publish only general UI motion.
+        crate::motion::mark_layout_anim(ctx);
+    } else {
+        crate::motion::mark_ui_anim(ctx);
+    }
+}
+
 /// Body layout during an entrance/collapse spring. The visible rect grows and
 /// shrinks, but laying out at intermediate sizes re-wraps text and changes
 /// `ScrollArea`'s bar reservation, defeating rigid-move replay or freezing an
@@ -1281,6 +1298,7 @@ impl MobileWindowManager {
         // True while a window is dragged, resized, springing or dissolving:
         // UI-only motion, published at the end of the pass (see below).
         let mut chrome_moving = false;
+        let mut chrome_resizing = false;
 
         for &idx in &order {
             if self.windows[idx].minimized {
@@ -1733,6 +1751,7 @@ impl MobileWindowManager {
                         if corner_resp.drag_started() || corner_resp.dragged() {
                             to_focus = Some(idx);
                             chrome_moving = true;
+                            chrome_resizing = true;
                             self.windows[idx].resize_by(corner_resp.drag_delta(), bounds, title_h);
                             self.preferred_height.insert(win_id.clone(), self.windows[idx].size[1]);
                         }
@@ -1754,6 +1773,7 @@ impl MobileWindowManager {
                             if right_resp.drag_started() || right_resp.dragged() {
                                 to_focus = Some(idx);
                                 chrome_moving = true;
+                                chrome_resizing = true;
                                 self.windows[idx].resize_by(
                                     Vec2::new(right_resp.drag_delta().x, 0.0),
                                     bounds,
@@ -1779,6 +1799,7 @@ impl MobileWindowManager {
                             if bottom_resp.drag_started() || bottom_resp.dragged() {
                                 to_focus = Some(idx);
                                 chrome_moving = true;
+                                chrome_resizing = true;
                                 self.windows[idx].resize_by(
                                     Vec2::new(0.0, bottom_resp.drag_delta().y),
                                     bounds,
@@ -1878,18 +1899,11 @@ impl MobileWindowManager {
             self.title_press.clear();
         }
 
-        // A window that is moving, resizing, springing or dissolving is UI-only
-        // motion. Publishing it keeps the hosted panel on the plain draw path
-        // instead of re-tessellating into the paint cache every frame
-        // (src/panel_cache.rs), and lets the 3D view reuse its cached scene
-        // texture while only the chrome moves (src/motion.rs). Without this, a
-        // floating panel that has finished its entrance would try to refresh
-        // its snapshot on every frame of a drag, since the window's geometry
-        // changes each frame and the cache can never match.
-        if chrome_moving || !self.exiting.is_empty() {
-            ctx.request_repaint();
-            crate::motion::mark_ui_anim(ctx);
-        }
+        // A window that is moving, springing or dissolving lets the stationary
+        // 3D view rest and its hosted panel rigid-replay. A live manual resize
+        // is narrower layout motion: its changing text width draws once per
+        // frame and refreshes the snapshot on the first calm frame.
+        publish_chrome_motion(ctx, chrome_moving || !self.exiting.is_empty(), chrome_resizing);
 
         actions
     }
@@ -2392,6 +2406,24 @@ mod tests {
             early,
             "a drag-resize lays out at the person's actual size"
         );
+    }
+
+    #[test]
+    fn chrome_springs_only_manual_resize_marks_layout_motion() {
+        let _pin = crate::motion::test_support::pin(true);
+        let dragged = egui::Context::default();
+        publish_chrome_motion(&dragged, true, false);
+        assert!(crate::motion::ui_anim_now(&dragged));
+        assert!(!crate::motion::layout_anim_now(&dragged), "rigid drag replay must stay eligible");
+
+        let resized = egui::Context::default();
+        publish_chrome_motion(&resized, true, true);
+        assert!(crate::motion::ui_anim_now(&resized));
+        assert!(crate::motion::layout_anim_now(&resized), "changing text width defers recapture");
+
+        let settled = egui::Context::default();
+        publish_chrome_motion(&settled, false, false);
+        assert!(!crate::motion::ui_anim_now(&settled));
     }
 
     /// A floating window that has finished its entrance must not keep the

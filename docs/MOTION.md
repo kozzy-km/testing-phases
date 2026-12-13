@@ -64,9 +64,10 @@ There are two related but distinct signals:
   holds its render-target size, avoiding `ensure_target`'s ~12-texture +
   bind-group reallocation per intermediate size. The image stretches to the
   moving rect and snaps to the real size on the first calm frame.
-- **`layout_anim` means the dock geometry itself is moving.** Only the ribbon
-  height chase, a panel toggle's one-frame reflow and separator drags set it.
-  When a panel cannot exact-replay or rigid-move-replay its snapshot, this
+- **`layout_anim` means panel layout geometry itself is moving.** Only the
+  ribbon height chase, a panel toggle's one-frame reflow, dock separator drags
+  and live floating-window resize grips set it. When a panel cannot exact-replay
+  or rigid-move-replay its snapshot, this
   signal selects a normal one-tessellation draw instead of capturing (which
   would tessellate a second time). A hover, Settings fade or unrelated floating
   spring must **not** select that bypass: after a single reflow, a stationary
@@ -82,7 +83,8 @@ In-app floating windows use this too: during their entrance/collapse spring they
 lay out the body once at its **expanded size**, while the visible clip, position
 and alpha travel. Intermediate sizes therefore neither re-wrap text, change
 `ScrollArea`'s bar reservation nor invalidate the snapshot every frame. A manual
-resize disables the held size and lays out normally.
+resize disables the held size, lays out at the real width and marks
+`layout_anim` so it draws once per frame and recaptures when the grip stops.
 
 ## Modules
 

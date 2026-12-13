@@ -159,10 +159,10 @@ pub fn ui_anim_now(ctx: &Context) -> bool {
     ui_anim_frame(ctx) || ui_anim_marked(ctx) || ctx.rforge_ui_anim_now()
 }
 
-/// Mark motion that changes the dock's geometry (the ribbon height chase, a
-/// panel toggle's one-frame reflow, a separator drag). This is deliberately
-/// narrower than [`mark_ui_anim`]: a hover or a fading floating window does not
-/// invalidate stationary docked panels' snapshots.
+/// Mark motion that continuously changes panel layout geometry (the ribbon
+/// height chase, a panel toggle's one-frame reflow, a dock separator or a
+/// floating resize grip). This is deliberately narrower than [`mark_ui_anim`]:
+/// a hover, drag or fixed-size floating spring can rigid-replay its snapshot.
 pub(crate) fn mark_layout_anim(ctx: &Context) {
     mark_ui_anim(ctx);
     if !enabled() {
