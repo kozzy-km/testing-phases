@@ -2813,8 +2813,10 @@ impl Game {
         // measured cost in place of its wall-clock gap.
         self.last_frame_probe = probe && cached_drag_tex.is_none();
         let tex = if let Some(cached) = cached_drag_tex {
+            rustudio_core::bench::add("count: vp_scene_reuse", 0.0, 1);
             Some(cached)
         } else {
+            rustudio_core::bench::add("count: vp_scene_render", 0.0, 1);
             let (globals, postfx, lights, shadows, sun_cascades) = {
                 let _l = rustudio_core::bench::scope("lighting");
                 self.frame_lighting(rrect)

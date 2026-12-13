@@ -812,6 +812,21 @@ jobs:
             --bench harness/bench-open.json --seconds 5 \
             2>&1 | tee harness/bench-open.log
 
+      - name: Benchmark real UI motion with a stationary 3D world
+        run: |
+          set -euo pipefail
+          for scene in still ribbon settings; do
+            motion=""
+            if [ "$scene" != "still" ]; then motion="$scene"; fi
+            timeout 240s xvfb-run -a -s "-screen 0 1600x1000x24" \
+              env RUSTUDIO_BENCH_STILL=1 RUSTUDIO_GPU_TIMING=1 \
+              RUSTUDIO_BENCH_UI_MOTION="$motion" \
+              RUSTUDIO_BENCH_TIMELINE="harness/timeline-$scene.json" \
+              target/debug/rustudio --demo \
+              --bench "harness/bench-$scene.json" --seconds 6 \
+              2>&1 | tee "harness/bench-$scene.log"
+          done
+
       - name: Validate screenshots, self-test and benchmark reports
         run: |
           set -euo pipefail
@@ -878,14 +893,46 @@ jobs:
                   "ruppy_panel_ms_per_frame": round(sections["ruppy_panel"], 4),
               }
 
+          def motion_bench(name, expected_motion):
+              b = json.loads((root / name).read_text())
+              assert b.get("frames", 0) > 0 and b.get("avg_fps", 0) > 0, f"{name}: no measured frames"
+              assert b.get("ui_motion") == expected_motion, f"{name}: wrong motion driver {b.get('ui_motion')}"
+              raw = {s["name"]: s for s in b.get("sections", [])}
+              wanted = [
+                  "vp_render", "vp_sync_draws", "lighting", "studio_settings",
+                  "panel_replay", "panel_replay_moved", "panel_capture", "panel_anim_draw",
+                  "panel_fx_ghosts", "count: vp_scene_reuse", "count: vp_scene_render",
+              ]
+              sections = {
+                  key: {"ms_per_frame": round(raw[key]["ms_per_frame"], 4),
+                        "calls_per_frame": round(raw[key]["calls"] / b["frames"], 4)}
+                  for key in wanted if key in raw
+              }
+              if expected_motion:
+                  assert "count: vp_scene_reuse" in sections, f"{name}: UI motion never reused the stationary scene"
+              return {
+                  "frames": b["frames"], "avg_fps": round(b["avg_fps"], 2),
+                  "low1_fps": round(b["low1_fps"], 2),
+                  "avg_work_ms": round(b["avg_work_ms"], 4),
+                  "avg_cpu_ms": round(b.get("avg_cpu_ms", 0.0), 4),
+                  "gpu": b.get("gpu_frame_ms", {}),
+                  "sections": sections,
+              }
+
           baseline = bench("bench-baseline.json")
           opened = bench("bench-open.json")
+          motion = {
+              "still": motion_bench("bench-still.json", None),
+              "ribbon": motion_bench("bench-ribbon.json", "ribbon"),
+              "settings": motion_bench("bench-settings.json", "settings"),
+          }
           summary = {
               "screenshots": dimensions,
               "self_test": {"passed": True, "steps": len(report["steps"]), "elapsed_ms": report["elapsed_ms"]},
               "bench": {"baseline": baseline, "ruppy_open": opened,
                         "delta_avg_work_ms": round(opened["avg_work_ms"] - baseline["avg_work_ms"], 4),
                         "delta_ruppy_panel_ms_per_frame": round(opened["ruppy_panel_ms_per_frame"] - baseline["ruppy_panel_ms_per_frame"], 4)},
+              "ui_motion": motion,
           }
           (root / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
           print(json.dumps(summary, indent=2))
@@ -898,7 +945,7 @@ jobs:
           import json, os
           from pathlib import Path
           summary = json.loads(Path("harness/summary.json").read_text())
-          compact = json.dumps(summary, separators=(",", ":"))
+          compact = json.dumps({k: v for k, v in summary.items() if k != "ui_motion"}, separators=(",", ":"))
           esc = lambda s: s.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
           st = summary["self_test"]
           b = summary["bench"]
@@ -906,6 +953,10 @@ jobs:
                   f"avg work {b['baseline']['avg_work_ms']} -> {b['ruppy_open']['avg_work_ms']} ms "
                   f"(delta {b['delta_avg_work_ms']} ms)\nRUPPY_SUMMARY_JSON={compact}")
           print(f"::notice title=Ruppy harness report::{esc(text)}")
+          for scene, data in summary["ui_motion"].items():
+              payload = json.dumps({scene: data}, separators=(",", ":"))
+              assert len(payload) < 4000, f"{scene}: motion annotation too large ({len(payload)})"
+              print(f"::notice title=UI motion {scene}::MOTION_SUMMARY_JSON={esc(payload)}")
           if os.environ.get("GITHUB_STEP_SUMMARY"):
               with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as out:
                   out.write("\n### Ruppy desktop harness\n\n```json\n")

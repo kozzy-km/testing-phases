@@ -814,6 +814,7 @@ impl Bench {
         let mut report = serde_json::json!({
             "label": self.label,
             "mode": if self.play { "play" } else { "edit" },
+            "ui_motion": std::env::var("RUSTUDIO_BENCH_UI_MOTION").ok().filter(|v| !v.is_empty()),
             "frames": self.intervals.len(),
             "avg_frame_ms": avg,
             "low1_frame_ms": low,

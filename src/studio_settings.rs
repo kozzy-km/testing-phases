@@ -1661,7 +1661,7 @@ impl Dialog {
     }
 
     /// Switches to another section (resets the per-page fade clock).
-    fn set_section(&mut self, page: usize) {
+    pub(crate) fn set_section(&mut self, page: usize) {
         if self.page != page {
             self.page = page;
             self.page_at = Instant::now();

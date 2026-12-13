@@ -5385,6 +5385,70 @@ impl RustudioApp {
         }
     }
 
+    /// `RUSTUDIO_BENCH_UI_MOTION=ribbon|settings`: keep a real UI transition
+    /// running throughout `--bench`'s measured window. A still Ruppy sheet or a
+    /// turning camera cannot measure the chrome-animation fast paths: the former
+    /// never animates and the latter changes the world signature every frame.
+    /// Combine with `RUSTUDIO_BENCH_STILL=1` to hold the world and camera fixed.
+    fn drive_bench_ui_motion(&mut self, ctx: &egui::Context) {
+        if self.ed.harness.run.bench.is_none() {
+            return;
+        }
+        let Ok(mode) = std::env::var("RUSTUDIO_BENCH_UI_MOTION") else { return };
+        if mode.is_empty() {
+            return;
+        }
+        let warmup = self.ed.harness.run.bench.as_ref().map_or(3.0, |b| b.warmup);
+        thread_local! {
+            static START: std::cell::Cell<Option<std::time::Instant>> = const { std::cell::Cell::new(None) };
+            static LAST_STEP: std::cell::Cell<u64> = const { std::cell::Cell::new(u64::MAX) };
+        }
+        let now = std::time::Instant::now();
+        let start = START.with(|s| match s.get() {
+            Some(at) => at,
+            None => {
+                s.set(Some(now));
+                now
+            }
+        });
+        let elapsed = now.duration_since(start).as_secs_f32();
+        if elapsed < warmup {
+            return;
+        }
+        let active = elapsed - warmup;
+        let period = if mode == "ribbon" { 0.34 } else { 0.42 };
+        let step = (active / period) as u64;
+        if !LAST_STEP.with(|last| last.replace(step) != step) {
+            return;
+        }
+        match mode.as_str() {
+            "ribbon" => {
+                self.ed.ui.tab = if step % 2 == 0 {
+                    crate::studio_ui::RibbonTab::Avatar
+                } else {
+                    crate::studio_ui::RibbonTab::Ui
+                };
+            }
+            "settings" => {
+                let dialog = &mut self.ed.ui.studio_settings;
+                if step == 0 || !dialog.open {
+                    dialog.open_at("graphics", false);
+                } else {
+                    let page = if step % 2 == 0 {
+                        crate::studio_settings::SECTION_GRAPHICS
+                    } else {
+                        crate::studio_settings::SECTION_INTERFACE
+                    };
+                    dialog.set_section(page);
+                }
+            }
+            _ => return,
+        }
+        ctx.request_repaint();
+        // The state changed before any animation driver has drawn this frame.
+        crate::motion::mark_ui_anim(ctx);
+    }
+
     /// One frame, in eframe's window or offscreen (src/offscreen.rs).
     pub fn frame(&mut self, ui: &mut egui::Ui) {
         // Settings > Interface > Setup wizard asked to run it again. One atomic
@@ -5410,6 +5474,7 @@ impl RustudioApp {
         let _frame_scope = rustudio_core::bench::scope("frame");
         rustudio_core::sim_clock::advance();
         let ctx = ui.ctx().clone();
+        self.drive_bench_ui_motion(&ctx);
         self.watchdog.begin(ctx.input(|i| !i.viewport().minimized.unwrap_or(false)) && (self.ed.game.play.is_some() || self.ed.harness.run.screenshot.is_some()));
         // The panels end above the soft keyboard while a field is typed in
         // — except a game's TextBox: the keyboard then lies over the
