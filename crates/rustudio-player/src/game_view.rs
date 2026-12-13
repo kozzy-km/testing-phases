@@ -32,12 +32,15 @@ pub struct WireCache {
 /// rebuilt every scene texture at an intermediate size. OR-ing the slots keeps
 /// the signal order-independent and inclusive at both ends of the motion.
 ///
-/// `motion` lives in the editor crate, so the keys are read directly here.
+/// `motion` lives in the editor crate, so its keys are read directly here.
+/// Native egui animations use `Context`'s self-expiring pass stamp instead, so
+/// the standalone player (which has no editor frame-swap hook) cannot stick on.
 fn ui_anim_now(ctx: &egui::Context) -> bool {
-    ctx.data(|d| {
-        d.get_temp::<bool>(egui::Id::new("rforge_ui_anim_current")).unwrap_or(false)
-            || d.get_temp::<bool>(egui::Id::new("rforge_ui_anim_next")).unwrap_or(false)
-    })
+    ctx.rforge_ui_anim_now()
+        || ctx.data(|d| {
+            d.get_temp::<bool>(egui::Id::new("rforge_ui_anim_current")).unwrap_or(false)
+                || d.get_temp::<bool>(egui::Id::new("rforge_ui_anim_next")).unwrap_or(false)
+        })
 }
 
 /// A true radial glow: a triangle-fan mesh whose vertex alpha falls off

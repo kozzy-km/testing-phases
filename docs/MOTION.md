@@ -48,26 +48,37 @@ what used to tank the frame rate on a phone. The animation drivers call
 `motion::mark_ui_anim`; `finish_frame` publishes the mark with
 `motion::end_ui_anim_frame`; and the viewport (`Game::draw_world`) reuses its last
 rendered texture while the mark is set **and** a doc-journal + camera signature
-still matches. A moved camera or an edited document always forces a fresh render,
-so the shortcut can never show a stale world. This generalizes the cached-texture
-trick the dock separator drag already used. Any animation that requests a repaint
-without marking leaves the viewport rendering the full scene every frame of the
-animation — that gap is what kept re-introducing the "lag on open/close" reports.
+still matches. A moved camera or an edited document always forces a fresh render.
+This generalizes the cached-texture trick the dock separator drag already used.
+egui's own `Context::animate_bool*` / `animate_value*` stamp their global pass
+when they request an in-flight repaint; `ui_anim_now` treats that pass and the
+following one as animated and the stamp then expires on its own (the standalone
+Player has no editor swap hook). Native scroll bars, collapsing headers, windows
+and direct `animate_*` callers therefore cannot silently bypass the contract. A
+manual `Instant` driver that requests a repaint without marking still leaves the
+viewport rendering the full scene every frame.
 
-Two more costs are avoided for the whole animation, not just the reuse frames:
+There are two related but distinct signals:
 
-- **The render target is held.** While the mark is set (and not playing) the
-  viewport keeps its last render size even if a fresh render is required, so the
-  animating rect never triggers `ensure_target`'s ~12-texture + bind-group
-  reallocation per frame. The image stretches to the moving rect and snaps to the
-  real size on the first calm frame.
-- **Docked panels skip capture.** The ribbon chase resizes the dock every frame,
-  so `panel_cache::docked_panel` can never replay a snapshot mid-chase. Capturing
-  there would tessellate each panel a *second* time on top of the frame-end
-  tessellation. During a UI-anim frame the panel draws normally (one
-  tessellation, like a plain egui panel) and keeps its previous snapshot; the
-  cache refreshes once the motion settles. This is the overhead that made the
-  animated header drop frames after the panel cache was introduced.
+- **`ui_anim` means the chrome moves, not the world.** It rests the viewport and
+  holds its render-target size, avoiding `ensure_target`'s ~12-texture +
+  bind-group reallocation per intermediate size. The image stretches to the
+  moving rect and snaps to the real size on the first calm frame.
+- **`layout_anim` means the dock geometry itself is moving.** Only the ribbon
+  height chase, a panel toggle's one-frame reflow and separator drags set it.
+  When a panel cannot exact-replay or rigid-move-replay its snapshot, this
+  signal selects a normal one-tessellation draw instead of capturing (which
+  would tessellate a second time). A hover, Settings fade or unrelated floating
+  spring must **not** select that bypass: after a single reflow, a stationary
+  panel captures its new geometry on the next frame and then replays.
+
+Rigid-move replay accepts translation in X and Y when the layout width is
+unchanged, transforms widget hit rects with the paint, and intersects the live
+clip. In-app floating windows use this too: during their entrance/collapse
+spring they lay out the body once at its **final width**, while the visible
+clip, position and alpha travel. Intermediate widths therefore neither re-wrap
+all text nor invalidate the snapshot every frame. A manual resize disables the
+held width and lays out normally.
 
 ## Modules
 
@@ -101,10 +112,11 @@ Two more costs are avoided for the whole animation, not just the reuse frames:
   contents change, which is what made the ribbon jump when switching from Script
   to UI. The panel reports its natural height each frame and is drawn at a value
   that chases it (`motion::chase`), clipped to the panel while it travels.
-- **`panel_fx.rs`** — entrance and exit for the **docked** panels, which
-  `exit_fx` deliberately skips. `enter(ui, key)` reports an opacity ramp the
-  `TabViewer` applies to the panel's `Ui`; `tick` diffs the panels drawn last
-  frame against the tabs still in the dock and fades the ones that left. A
+- **`panel_fx.rs`** — entrance and exit for docked panels and the bodies of
+  in-app floating windows, which `exit_fx` deliberately skips. `enter(ui, key)`
+  reports an opacity ramp the `TabViewer` applies to the panel's `Ui`; `tick`
+  diffs the panels drawn last frame against all live docked + floating keys and
+  fades docked panels that left. A
   departing Explorer / Properties / Output dissolves with its **real** last
   paint, borrowed from the snapshot `panel_cache.rs` already keeps — nothing is
   captured per frame for this. Any other panel falls back to three rects of
@@ -117,6 +129,30 @@ Two more costs are avoided for the whole animation, not just the reuse frames:
   soft keyboard's strip put back. See below.
 - **`splash.rs`** — the startup wordmark drawing itself, from the generated
   outlines in `brand_paths.rs`.
+
+## Measuring animated UI, not a static sheet
+
+The desktop harness's opt-in motion benchmark drives the real Editor with a
+stationary world and camera:
+
+```sh
+RUSTUDIO_BENCH_STILL=1 RUSTUDIO_GPU_TIMING=1 \
+RUSTUDIO_BENCH_UI_MOTION=settings \
+  target/debug/rustudio --demo --bench /tmp/settings.json --seconds 6
+```
+
+`RUSTUDIO_BENCH_UI_MOTION` accepts `ribbon` (Avatar ↔ UI), `settings` (entrance,
+then Graphics ↔ Interface page rises), `panels` (Explorer toggles beside a
+docked Output) and `floating` (Android-style floating Explorer collapse/expand
+beside Properties). Warm-up builds the real layout and settles fonts before the
+six-second window. `RUSTUDIO_BENCH_STILL=1` is essential: the default bench
+turns the camera, which legitimately invalidates the scene signature every
+frame. Reports include `count: vp_scene_reuse` / `count: vp_scene_render`,
+`panel_replay`, `panel_replay_moved`, `panel_capture`, `panel_anim_draw`,
+`ui_floating_body`, frame-time quantiles and (when enabled) GPU spans. llvmpipe
+wall FPS is noisy and its windowed egui pass is not in the GPU timestamp sum;
+compare scene-render ratio and section calls/work alongside FPS, never a static
+Ruppy bench alone.
 
 ## Rules when adding motion
 
@@ -148,9 +184,12 @@ Two more costs are avoided for the whole animation, not just the reuse frames:
    enough by itself: the 3D viewport only stands down when
    `motion::mark_ui_anim` was also called (rule of thumb: every animation that
    calls `request_repaint` in this file also calls `mark_ui_anim`), and when a
-   docked panel's open state flips, `panel_requests` in `frame()` marks the
-   frame itself so the next frame's dock reflow reuses the cached scene.
-   A driver that only repaints re-renders the world every frame of the
+   docked panel's open state flips, `panel_requests` in `frame()` calls
+   `mark_layout_anim` so only the next frame's actual dock reflow defers panel
+   capture. Mark for the driver's **whole** duration, not only the shorter
+   `window_fx` opacity ramp (Settings' backdrop and page rise were a regression).
+   Native egui animations mark themselves; manual `Instant` / spring drivers
+   must do it explicitly. A driver that only repaints re-renders the world every frame of the
    animation — that is the "lag on open/close" bug, seen and fixed too many
    times in the ribbon tabs, the panels, the popovers and the row cascades.
 8. **Never size a floating surface against the soft keyboard.** On Android the

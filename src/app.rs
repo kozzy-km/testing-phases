@@ -6774,7 +6774,9 @@ impl RustudioApp {
                 // target) instead of re-rendering and realloc every texture on
                 // the toggle frame — the one frame panel_fx's entrance marks
                 // cannot cover, because the panel was not drawn this frame.
-                crate::motion::mark_ui_anim(&ctx);
+                // Layout motion lasts only for this reflow (and the next frame),
+                // unlike the entrance fade that follows it.
+                crate::motion::mark_layout_anim(&ctx);
                 rustudio_core::dev_log::event(
                     rustudio_core::dev_log::Area::Ui,
                     format!("{} {}", if open { "opened" } else { "closed" }, tab.title()),

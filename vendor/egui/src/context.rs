@@ -423,6 +423,10 @@ struct ContextImpl {
 
     memory: Memory,
     animation_manager: AnimationManager,
+    /// rustudio: global pass serial of the latest native egui animation.
+    /// Unlike a boolean in `Context::data`, this expires without an editor-side
+    /// frame-swap hook (the standalone player shares the viewport renderer).
+    rforge_ui_anim_pass: Option<u64>,
 
     plugins: plugin::Plugins,
     safe_area: SafeAreaInsets,
@@ -3306,6 +3310,27 @@ impl Context {
 
 /// ## Animation
 impl Context {
+    /// rustudio: native egui animations (scroll bars, collapsing headers,
+    /// windows, and direct `animate_*` callers) request repaints just like
+    /// `src/motion.rs` animations. Stamp their global pass so the shared 3D
+    /// viewport does not mistake those frames for a changed world.
+    fn mark_rforge_ui_anim(&self) {
+        self.write(|ctx| ctx.rforge_ui_anim_pass = Some(ctx.cumulative_pass_nr));
+    }
+
+    /// rustudio: true during a native-animation pass and the immediately
+    /// following pass. Reading both passes keeps the signal independent of
+    /// whether the widget draws before or after the 3D viewport. It expires on
+    /// the second quiet pass even in apps that never call the editor's
+    /// `motion::end_ui_anim_frame` hook.
+    #[doc(hidden)]
+    pub fn rforge_ui_anim_now(&self) -> bool {
+        self.read(|ctx| {
+            ctx.rforge_ui_anim_pass
+                .is_some_and(|pass| ctx.cumulative_pass_nr.saturating_sub(pass) <= 1)
+        })
+    }
+
     /// Returns a value in the range [0, 1], to indicate "how on" this thing is.
     ///
     /// The first time called it will return `if value { 1.0 } else { 0.0 }`
@@ -3374,6 +3399,7 @@ impl Context {
 
         let animation_in_progress = 0.0 < animated_value && animated_value < 1.0;
         if animation_in_progress {
+            self.mark_rforge_ui_anim();
             self.request_repaint();
         }
 
@@ -3400,6 +3426,7 @@ impl Context {
         });
         let animation_in_progress = animated_value != target_value;
         if animation_in_progress {
+            self.mark_rforge_ui_anim();
             self.request_repaint();
         }
 

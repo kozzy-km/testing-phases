@@ -3,6 +3,21 @@
 ## Unreleased
 
 ### Fixed
+- **UI animations could still re-render the stationary 3D world and reflow panel
+  text every frame.** egui's own animations (scroll bars, collapsing headers,
+  windows and direct `animate_bool` / `animate_value` callers) now publish a
+  self-expiring UI-motion pass stamp, including in the standalone Player, which
+  has no editor frame-swap hook. Manual backdrop/page drivers in Studio Settings,
+  Changelog and Language Picker mark their whole travel rather than only the
+  shorter window fade. Dock-panel capture deferral now uses a separate
+  `layout_anim` signal (ribbon chase, toggle reflow, separator drag) instead of
+  any UI animation, so a hover or unrelated fade no longer keeps old-geometry
+  panels redrawing after a single reflow. Android-style floating springs lay
+  their body out at the final width and animate clip + 2D translation + alpha;
+  the panel cache replays that rigid motion with live clipping instead of
+  re-wrapping and double-tessellating the body at every intermediate width.
+  Real animated-UI bench loops (`RUSTUDIO_BENCH_UI_MOTION`) cover ribbon,
+  Settings, docked toggles and floating collapse/expand in the desktop harness.
 - **The colour pickers could not be moved.** Opening a Frame's BackgroundColor
   showed a Select Color dialog pinned to the centre of the screen, covering the
   very part you were trying to preview, with no way to shift it. The dialog now

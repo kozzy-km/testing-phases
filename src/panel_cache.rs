@@ -134,6 +134,18 @@ impl Fonts {
     }
 }
 
+fn defer_capture_for_layout(ctx: &Context, paint_opacity: f32) -> bool {
+    paint_opacity >= 0.999 && crate::motion::layout_anim_now(ctx)
+}
+
+fn rigid_panel_move(previous: Rect, current: Rect) -> Option<Vec2> {
+    let delta = current.min - previous.min;
+    ((current.width() - previous.width()).abs() < 0.5
+        && delta.x.abs() <= 4096.0
+        && delta.y.abs() <= 4096.0)
+        .then_some(delta)
+}
+
 fn properties_viewport_size(
     doc: &rustudio_core::doc::Document,
     selection: &[Ref],
@@ -191,31 +203,35 @@ impl Editor {
                     *self.panel_slot(tab) = saved;
                     return;
                 }
-                // A pure vertical move (the Avatar ↔ UI ribbon height chase)
-                // reuses the same meshes and translates their hit targets too.
-                let delta = area.min - panel.geometry.area.min;
-                let width_kept = (area.width() - panel.geometry.area.width()).abs() < 0.5;
-                if width_kept
-                    && delta.x.abs() < 0.5
-                    && delta.y.abs() <= 512.0
+                // A rigid move with the same layout width (the ribbon height
+                // chase, or a floating spring's centred X + rising Y) reuses
+                // the same paint and translates its hit targets too.
+                let rigid_move = rigid_panel_move(panel.geometry.area, area);
+                if rigid_move.is_some()
                     && panel.fonts.reusable(&fonts)
                     && (Arc::ptr_eq(&panel.style, ui.style()) || panel.style == *ui.style())
                     && self.panel_unchanged(&mut panel.state)
                 {
+                    let delta = rigid_move.unwrap();
                     let _p = rustudio_core::bench::scope("panel_replay_moved");
-                    ctx.replay_ui_snapshot_offset_faded(&panel.paint, delta, area, paint_opacity);
+                    // A floating spring keeps its final layout width while its
+                    // visible clip grows. Respect the live clip as well as the
+                    // layout rect so retained paint never spills past the frame.
+                    let clip = geometry.clip.intersect(area);
+                    ctx.replay_ui_snapshot_offset_faded(&panel.paint, delta, clip, paint_opacity);
                     ui.expand_to_include_rect(panel.content.translate(delta));
                     *self.panel_rows(tab) = panel.rows;
                     *self.panel_slot(tab) = saved;
                     return;
                 }
             }
-            // During an ordinary layout animation with no entrance fade,
-            // avoid a second tessellation just to refresh a cache. An entrance
-            // is different: capture its first frame once so every later ramp
-            // frame can take the replay path above instead of redrawing the
-            // whole tree/property list for ~220 ms.
-            if paint_opacity >= 0.999 && crate::motion::ui_anim_now(&ctx) {
+            // During actual dock layout motion with no entrance fade, avoid a
+            // second tessellation just to refresh a cache. Do not key this off
+            // the global UI-animation bit: a hover or floating-window fade can
+            // otherwise keep an old-geometry snapshot in this bypass for the
+            // whole animation after a single reflow. An entrance is different:
+            // capture its first frame once so every later ramp frame replays.
+            if defer_capture_for_layout(&ctx, paint_opacity) {
                 let _a = rustudio_core::bench::scope("panel_anim_draw");
                 self.draw_panel_with_opacity(ui, draw, paint_opacity);
                 *self.panel_slot(tab) = saved;
@@ -442,6 +458,29 @@ impl Editor {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rigid_move_replay_accepts_diagonal_spring_motion_only_at_equal_width() {
+        let old = Rect::from_min_size(egui::pos2(20.0, 80.0), egui::vec2(412.0, 300.0));
+        let moved = Rect::from_min_size(egui::pos2(27.5, 65.0), egui::vec2(412.0, 410.0));
+        assert_eq!(rigid_panel_move(old, moved), Some(egui::vec2(7.5, -15.0)));
+        let resized = Rect::from_min_size(moved.min, egui::vec2(409.0, 410.0));
+        assert_eq!(rigid_panel_move(old, resized), None, "a real width change must relayout text");
+    }
+
+    #[test]
+    fn unrelated_ui_motion_does_not_defer_a_stationary_panel_capture() {
+        let _pin = crate::motion::test_support::pin(true);
+        let ctx = Context::default();
+        crate::motion::mark_ui_anim(&ctx);
+        assert!(
+            !defer_capture_for_layout(&ctx, 1.0),
+            "a hover or floating fade must not preserve old panel geometry"
+        );
+        crate::motion::mark_layout_anim(&ctx);
+        assert!(defer_capture_for_layout(&ctx, 1.0), "real dock motion still avoids double tessellation");
+        assert!(!defer_capture_for_layout(&ctx, 0.5), "an entrance captures its first neutral frame");
+    }
 
     #[test]
     fn idle_snapshot_preserves_hit_targets_until_the_first_click() {

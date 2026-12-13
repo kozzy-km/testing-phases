@@ -140,6 +140,19 @@ pub(crate) fn chrome_springs_moving(
         || (focus > EPS && focus < 1.0 - EPS)
 }
 
+/// Body layout during an entrance/collapse spring. The visible rect grows and
+/// shrinks, but laying text out at every intermediate width re-wraps every
+/// galley and defeats the panel snapshot's rigid-move replay. Keep the final
+/// content width and reveal it through `clip_rect`; a manual resize passes
+/// `hold_width = false` and lays out at the real width as usual.
+fn spring_body_layout_rect(visible: Rect, expanded_size: Vec2, edge_in: f32, hold_width: bool) -> Rect {
+    if !hold_width {
+        return visible;
+    }
+    let final_width = (expanded_size.x - 2.0 - edge_in).max(1.0);
+    Rect::from_min_max(visible.min, Pos2::new(visible.min.x + final_width, visible.max.y))
+}
+
 /// Distinguishes a title-bar tap (toggle collapse) from a drag or a click on
 /// title-bar action buttons (Dock / Close).
 pub fn is_title_tap(
@@ -1666,14 +1679,22 @@ impl MobileWindowManager {
                             ),
                         );
                         if body_rect.is_positive() {
+                            let size_springing = (appear_t - 1.0).abs() > 1e-3
+                                || (expand_t - expand_target).abs() > 1e-3;
+                            let layout_rect = spring_body_layout_rect(
+                                body_rect,
+                                expanded_size,
+                                edge_in,
+                                size_springing,
+                            );
                             let mut child_ui = ui.new_child(
                                 UiBuilder::new()
-                                    .max_rect(body_rect)
+                                    .max_rect(layout_rect)
                                     .layout(egui::Layout::top_down(egui::Align::Min)),
                             );
                             child_ui.set_clip_rect(body_rect.intersect(ui.clip_rect()));
                             child_ui.set_min_size(Vec2::ZERO);
-                            child_ui.set_max_size(body_rect.size());
+                            child_ui.set_max_size(layout_rect.size());
                             if expand_ease < 0.999 {
                                 child_ui.multiply_opacity(expand_ease);
                             }
@@ -2343,11 +2364,28 @@ mod tests {
         assert_eq!(min, Rect::from_min_size(rect.min, Vec2::new(rect.width(), 28.0)));
     }
 
+    #[test]
+    fn spring_body_keeps_final_text_width_but_not_manual_resize_width() {
+        let expanded = Vec2::new(420.0, 520.0);
+        let early = Rect::from_min_size(Pos2::new(30.0, 90.0), Vec2::new(370.0, 180.0));
+        let late = Rect::from_min_size(Pos2::new(24.0, 72.0), Vec2::new(414.0, 450.0));
+        let a = spring_body_layout_rect(early, expanded, 6.0, true);
+        let b = spring_body_layout_rect(late, expanded, 6.0, true);
+        assert_eq!(a.width(), 412.0);
+        assert_eq!(b.width(), 412.0, "intermediate spring widths must not re-wrap text");
+        assert_eq!(b.min, late.min);
+        assert_eq!(b.height(), late.height(), "the live vertical clip still follows the spring");
+        assert_eq!(
+            spring_body_layout_rect(early, expanded, 6.0, false),
+            early,
+            "a drag-resize lays out at the person's actual width"
+        );
+    }
+
     /// A floating window that has finished its entrance must not keep the
-    /// editor on the UI-animation path: that path deliberately skips the panel
-    /// paint cache, so a stuck flag would cost a redraw every frame forever.
-    /// While it *is* moving, the flag is what keeps a dragged window's hosted
-    /// panel from re-tessellating into a snapshot that can never match.
+    /// editor on the UI-animation path: the viewport would hold its 3D target
+    /// forever and skip live governor samples. While it *is* moving, the flag
+    /// is what lets the stationary world reuse its rendered texture.
     #[test]
     fn chrome_springs_report_motion_only_while_moving() {
         // Settled, expanded and focused: nothing is moving.
