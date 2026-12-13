@@ -160,6 +160,54 @@ wall FPS is noisy and its windowed egui pass is not in the GPU timestamp sum;
 compare scene-render ratio and section calls/work alongside FPS, never a static
 Ruppy bench alone.
 
+### Measured baseline → fixed
+
+Homogeneous six-second runs on hosted llvmpipe at 1600×1000: baseline
+[`4e57686` / run 49131476375](https://github.com/kozzy-km/testing-phases/actions/runs/49131476375)
+and fixed
+[`17e5ba2` / run 49137382522](https://github.com/kozzy-km/testing-phases/actions/runs/49137382522).
+The `still` reference was comparable (12.6051 → 12.2729 ms work, −2.6%):
+
+| Driver | Avg FPS before → after | 1% low FPS | Avg work ms/frame | 3D renders/frame |
+|---|---:|---:|---:|---:|
+| `still` | 31.39 → 30.81 | 24.33 → 21.41 | 12.6051 → 12.2729 | 1.0000 → 1.0000 |
+| `ribbon` | 43.47 → 40.66 | 26.14 → 25.26 | 4.2338 → 4.0641 | 0.2299 → 0.2418 |
+| `settings` | **21.21 → 23.83** | **16.65 → 18.82** | **8.0573 → 1.5709** | **0.5625 → 0.0350** |
+| `panels` | 38.93 → 39.31 | 26.95 → 28.74 | **6.1790 → 5.4685** | 0.4060 → 0.3924 |
+| `floating` | 35.60 → 35.26 | **22.55 → 25.96** | **7.2141 → 6.6685** | 0.4019 → 0.4009 |
+
+The mechanism counters show where the time went:
+
+- **Settings:** `vp_render` fell **6.5338 → 0.3875 ms/frame** and total work fell
+  **80.5%**; 96.5% of measured frames now reuse the stationary world instead of
+  43.75%. The remaining wall time is dominated by work outside `avg_work_ms`
+  (windowed egui/present), which is why −80.5% measured work is +12.4% wall FPS,
+  not a 5× FPS claim.
+- **Docked toggles:** `panel_anim_draw` fell **1.0940 → 0.0928 calls/frame**
+  (−91.5%; 0.2391 → 0.0257 ms), while exact replay rose **1.3162 → 2.3080
+  calls/frame**. Total work fell 11.5%. The demo tree is small; a large place
+  benefits more from not re-laying-out Explorer.
+- **Floating collapse/expand:** `panel_capture` (**0.1916 → 0**) and
+  `panel_anim_draw` (**0.2243 → 0**) disappeared, replaced by rigid replay
+  (**0 → 0.3538 calls/frame**). `ui_floating_body` fell **0.1298 → 0.0411
+  ms/frame** (−68.3%) and the whole floating-window section **0.1989 → 0.1025
+  ms/frame**; 1% low improved 15.1%, while average FPS stayed flat on llvmpipe.
+- **Ribbon:** this path was already marked. Work fell 4.0% and moved replay fell
+  0.2311 → 0.2077 ms/frame, but this single wall-FPS sample went down; do not
+  claim a Ribbon FPS win from these runs.
+
+CI gates the structural rates (not llvmpipe FPS): Settings must render the world
+on <15% of frames, docked toggles must keep `panel_anim_draw` <0.25 with replay
+>1.8 calls/frame, and floating motion must keep capture/anim draws <0.05 while
+rigid replay runs.
+
+For visual inspection, `RUSTUDIO_UI_SHOTS=floating` with `--demo --ui-shots DIR`
+captures entrance, partial collapse and settled expanded Explorer + Properties
+on a virtual 60 Hz clock. The shutter asserts that both tabs really left the dock
+and that the spring is in the requested range. In the verified 1265×900 PNGs from
+run 49137382522, row positions match between entrance and settled frames and the
+collapsing body's paint stays inside its live frame.
+
 ## Rules when adding motion
 
 1. **Gate on `motion::enabled()`.** A new animation that ignores the switch is a
