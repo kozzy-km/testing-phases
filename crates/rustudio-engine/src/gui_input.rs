@@ -111,14 +111,18 @@ struct AtlasPrewarmPlan {
 /// The next font atlas helps editor and game text alike. The mip-chain copy
 /// exists solely for the depth-tested world-GUI pass; a place with only
 /// ScreenGuis must never allocate it speculatively.
-fn atlas_prewarm_plan(atlas: [usize; 2], fill: f32, world_gui: bool) -> AtlasPrewarmPlan {
+fn world_font_atlas_demand(batches: &[rustudio_render::world_gui::GuiBatch]) -> bool {
+    batches.iter().any(|b| b.texture == Some(egui::TextureId::default()) && !b.indices.is_empty())
+}
+
+fn atlas_prewarm_plan(atlas: [usize; 2], allocated_fill: f32, world_gui: bool) -> AtlasPrewarmPlan {
     let [width, height] = atlas;
     let texels = width.saturating_mul(height);
     let current_fits = texels > 0 && texels <= MAX_PREWARM_TEXELS;
     let next_font = height > 0
         && height < width
         && texels <= MAX_PREWARM_TEXELS / 2
-        && fill >= rustudio_core::mech::ATLAS_PREWARM_FILL;
+        && allocated_fill >= rustudio_core::mech::ATLAS_PREWARM_FILL;
     AtlasPrewarmPlan {
         next_font,
         current_mip_copy: world_gui && current_fits,
@@ -932,8 +936,9 @@ impl Gui {
         render_state: Option<&egui_wgpu::RenderState>,
         world_gui: bool,
     ) {
-        let (atlas, fill) = ctx.fonts(|f| (f.font_image_size(), f.font_atlas_fill_ratio()));
-        let plan = atlas_prewarm_plan(atlas, fill, world_gui);
+        let (atlas, allocated_fill) =
+            ctx.fonts(|f| (f.font_image_size(), f.font_atlas_allocated_fill_ratio()));
+        let plan = atlas_prewarm_plan(atlas, allocated_fill, world_gui);
         if let Some(rs) = render_state {
             use rustudio_render::world_gui::{font_atlas_key, mip_copy_key};
             let (w, h) = (atlas[0] as u32, atlas[1] as u32);
@@ -956,7 +961,7 @@ impl Gui {
                         "atlas prewarm next={} world_copy={} (fill {:.0}%, pool {})",
                         plan.next_font,
                         world_gui,
-                        fill * 100.0,
+                        allocated_fill * 100.0,
                         rustudio_core::dev_log::fmt_bytes(egui_wgpu::prewarm::pool_bytes()),
                     ),
                 );
@@ -1686,7 +1691,6 @@ impl Gui {
             ppp: ctx.pixels_per_point(),
         };
         let mut cached_roots = 0;
-        let mut world_gui_demand = false;
         let mut triangle_counts = [0, 0, 0];
         let mut drawn_roots: Vec<Ref> = Vec::with_capacity(roots.len());
         // (RUSTUDIO_GUI_CACHE_WHY: say why each GUI was walked)
@@ -1787,7 +1791,6 @@ impl Gui {
                     }
                 }
             }
-            world_gui_demand |= !matches!(root.target, Target::Screen(_)) && !root.on_top;
             // A ScreenGui nothing touched since it was walked is drawn from
             // what that walk made.
             // A GUI nothing touched since it was walked is drawn from what
@@ -2352,6 +2355,11 @@ impl Gui {
             }
             eprintln!("[guihash] {} {}", self.world_batches.iter().map(|b| b.indices.len()).sum::<usize>(), h.finish());
         }
+        // Real projected output, not DOM presence: off-screen roots were
+        // culled above, reused root caches reproject their `citems` through
+        // the same path, and native/image/AlwaysOnTop GUIs do not sample the
+        // depth-tested world pass's font-atlas mip copy.
+        let world_gui_demand = world_font_atlas_demand(&self.world_batches);
         self.sync_atlas_prewarm(ctx, inp.render_state, world_gui_demand);
         let deferred = self.text_fit.take_deferred();
         if deferred > 0 {
@@ -4600,6 +4608,50 @@ mod surface_spec_tests {
 mod surface_job_tests {
     use super::*;
 
+    #[test]
+    fn atlas_demand_follows_projected_font_batches_not_world_root_presence() {
+        let mut cam = Camera::default();
+        cam.pos = Vec3::new(0.0, 0.0, -10.0);
+        let rect = Rect::from_min_size(Pos2::ZERO, egui::vec2(1280.0, 720.0));
+        let view = SurfaceView {
+            view_proj: cam.view_proj(rect),
+            view_proj_rz: cam.view_proj_reverse_z(rect),
+            cam_pos: cam.pos,
+            rect,
+            ppp: 1.0,
+        };
+        let mut mesh = Mesh::default();
+        mesh.vertices.extend([(0.0, 0.0), (800.0, 0.0), (800.0, 600.0), (0.0, 600.0)].map(|(x, y)| Vertex {
+            pos: Pos2::new(x, y),
+            uv: Pos2::ZERO,
+            color: Color32::WHITE,
+        }));
+        mesh.indices.extend([0, 1, 2, 0, 2, 3]);
+        let job_at = |origin: Vec3, texture_id| SurfaceJob {
+            tl: origin,
+            tr: origin + cam.right() * 8.0,
+            bl: origin - cam.up() * 6.0,
+            canvas: [800.0, 600.0],
+            light: 1.0,
+            items: vec![(
+                Rect::from_min_size(Pos2::ZERO, egui::vec2(800.0, 600.0)),
+                Arc::new(Mesh { texture_id, ..mesh.clone() }),
+            )],
+        };
+        let centered = cam.pos + cam.forward() * 10.0 - cam.right() * 4.0 + cam.up() * 3.0;
+        let visible = view.project(&job_at(centered, egui::TextureId::default()));
+        assert!(world_font_atlas_demand(&visible.batches));
+        // A reused root cache runs the same projection again with its kept mesh.
+        assert!(world_font_atlas_demand(&view.project(&job_at(centered, egui::TextureId::default())).batches));
+
+        let offscreen = view.project(&job_at(centered + cam.right() * 1000.0, egui::TextureId::default()));
+        assert!(offscreen.batches.is_empty());
+        assert!(!world_font_atlas_demand(&offscreen.batches));
+        let native_only = view.project(&job_at(centered, egui::TextureId::User(7)));
+        assert!(!native_only.batches.is_empty());
+        assert!(!world_font_atlas_demand(&native_only.batches));
+    }
+
     /// Splitting the frame's SurfaceGui jobs over threads returns, job for
     /// job and bit for bit, what projecting them in order on one thread does.
     #[test]
@@ -4920,6 +4972,16 @@ mod atlas_prewarm_tests {
         assert!(plan.next_font, "editor text still prepares its next atlas");
         assert!(!plan.current_mip_copy);
         assert!(!plan.next_mip_copy);
+    }
+
+    #[test]
+    fn allocated_fill_not_max_capacity_fill_drives_prewarm() {
+        // 72 used rows of 8192x128 are 56.25% of the current allocation, but
+        // only 0.88% of 8192x8192. The global fill cannot cross 55% while
+        // height < width (it reaches only 50% immediately before squaring).
+        let p = atlas_prewarm_plan([8192, 128], 72.0 / 128.0, false);
+        assert!(p.next_font && !p.current_mip_copy);
+        assert!(!atlas_prewarm_plan([8192, 128], 72.0 / 8192.0, false).next_font);
     }
 
     #[test]

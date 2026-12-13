@@ -1403,8 +1403,10 @@ pub const CHROME_HEIGHT_STEP: f32 = 16.0;
 /// C3: how full the glyph atlas must be before the GPU textures for its *next*
 /// doubling are made ahead of time.
 ///
-/// `gui_input::sync_atlas_prewarm` prepares the next font atlas at this fill.
-/// At the former 8M-texel startup its two world-GUI textures were 64 MB + 85 MB
+/// `gui_input::sync_atlas_prewarm` prepares the next font atlas at this share
+/// of the **currently allocated rows** (`font_atlas_allocated_fill_ratio`), not
+/// epaint's maximum-capacity `fill_ratio` (which cannot reach 55% before a
+/// non-square atlas doubles). At the former 8M-texel startup its two world-GUI textures were 64 MB + 85 MB
 /// = **149 MB of GPU memory held for a doubling that might never happen**, on
 /// top of a 43 MB current mip copy. The atlas now starts at 128 rows (4 MB per
 /// RGBA copy at 8192 wide), and mip copies are prewarmed only when a visible

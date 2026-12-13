@@ -839,6 +839,12 @@ impl Fonts {
         self.fonts.atlas.fill_ratio()
     }
 
+    /// rustudio: used rows / currently allocated rows, for prewarming the
+    /// next vertical doubling (unlike the maximum-capacity ratio above).
+    pub fn font_atlas_allocated_fill_ratio(&self) -> f32 {
+        self.fonts.atlas.allocated_fill_ratio()
+    }
+
     /// Returns a [`FontsView`] with the given `pixels_per_point` that can be used to do text layout.
     pub fn with_pixels_per_point(&mut self, pixels_per_point: f32) -> FontsView<'_> {
         FontsView {
@@ -949,6 +955,12 @@ impl FontsView<'_> {
     /// but can also decrease in a call to [`Fonts::begin_pass`].
     pub fn font_atlas_fill_ratio(&self) -> f32 {
         self.fonts.atlas.fill_ratio()
+    }
+
+    /// rustudio: used rows / currently allocated rows, for prewarming the
+    /// next vertical doubling (unlike the maximum-capacity ratio above).
+    pub fn font_atlas_allocated_fill_ratio(&self) -> f32 {
+        self.fonts.atlas.allocated_fill_ratio()
     }
 
     /// Will wrap text at the given width and line break at `\n`.
@@ -1591,6 +1603,18 @@ mod tests {
         );
         assert_eq!(fonts.atlas.size(), [8192, 128]);
         assert_eq!(fonts.atlas.image().pixels.len() * 4, 4 * 1024 * 1024);
+    }
+
+    #[test]
+    fn allocated_fill_reaches_prewarm_threshold_before_global_fill_can() {
+        let options = TextOptions { max_texture_side: 8192, ..TextOptions::default() };
+        let mut fonts = Fonts::new(options, FontDefinitions::default());
+        fonts.with_pixels_per_point(1.0).fonts.atlas.allocate((1, 72));
+        fonts.with_pixels_per_point(1.0).fonts.atlas.allocate((1, 1));
+        let view = fonts.with_pixels_per_point(1.0);
+        assert_eq!(view.font_image_size(), [8192, 128]);
+        assert!((view.font_atlas_allocated_fill_ratio() - 72.0 / 128.0).abs() < 1e-6);
+        assert!(view.font_atlas_fill_ratio() < 0.01);
     }
 
     #[test]

@@ -398,19 +398,30 @@ jobs:
           CARGO_INCREMENTAL: 0
         run: |
           set -o pipefail
-          cargo test --locked -p epaint --lib initial_atlas_is_small_and_bounded_by_texture_width 2>&1 | tee /tmp/epaint-atlas-start.log
-          cargo test --locked -p epaint --lib vertical_growth_keeps_galley_texel_uvs 2>&1 | tee /tmp/epaint-atlas-grow.log
-          cargo test --locked -p egui-wgpu --lib prewarm::tests 2>&1 | tee /tmp/egui-prewarm.log
-          cargo test --locked -p rustudio-engine --lib atlas_prewarm_tests 2>&1 | tee /tmp/engine-prewarm.log
-          cargo test --locked --lib native_loop::tests 2>&1 | tee /tmp/native-loop.log
-          python3 tools/sim_c3.py | tee /tmp/sim-c3.log
-          for log in /tmp/epaint-atlas-start.log /tmp/epaint-atlas-grow.log /tmp/egui-prewarm.log /tmp/engine-prewarm.log /tmp/native-loop.log; do
+          run_test() {
+            log="$1"
+            shift
+            if ! "$@" 2>&1 | tee "$log"; then
+              python3 tools/ci/annotate-errors.py "$log"
+              exit 1
+            fi
             if grep -qE 'test result: ok\. 0 passed' "$log"; then
               echo "::error::stale atlas/pacing test filter in $log"
               exit 1
             fi
-          done
-          grep -q '18/18' /tmp/sim-c3.log
+          }
+          run_test /tmp/epaint-atlas-start.log cargo test --locked -p epaint --lib initial_atlas_is_small_and_bounded_by_texture_width
+          run_test /tmp/epaint-atlas-fill.log cargo test --locked -p epaint --lib allocated_fill_reaches_prewarm_threshold_before_global_fill_can
+          run_test /tmp/epaint-atlas-grow.log cargo test --locked -p epaint --lib vertical_growth_keeps_galley_texel_uvs
+          run_test /tmp/egui-prewarm.log cargo test --locked -p egui-wgpu --lib prewarm::tests
+          run_test /tmp/engine-prewarm.log cargo test --locked -p rustudio-engine --lib atlas_prewarm_tests
+          run_test /tmp/engine-demand.log cargo test --locked -p rustudio-engine --lib atlas_demand_follows_projected_font_batches_not_world_root_presence
+          run_test /tmp/player-occlusion.log cargo test --locked -p rustudio-player --lib game_view::viewport_occlusion_tests
+          run_test /tmp/native-loop.log cargo test --locked --lib native_loop::tests
+          if ! python3 tools/sim_c3.py | tee /tmp/sim-c3.log || ! grep -q '19/19' /tmp/sim-c3.log; then
+            echo "::error::adaptive atlas simulator did not pass 19/19"
+            exit 1
+          fi
 
       # A3: WireframeHandleAdornment geometry is cached across frames; the cache
       # must not survive a document switch.

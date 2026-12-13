@@ -47,22 +47,22 @@ def legacy_initial_atlas(width):
     return width, min(p, width)
 
 
-def want_next(width, height, fill):
+def want_next(width, height, allocated_fill):
     texels = width * height
     return (
         height > 0
         and height < width
         and texels <= MAX_PREWARM_TEXELS // 2
-        and fill >= ATLAS_PREWARM_FILL
+        and allocated_fill >= ATLAS_PREWARM_FILL
     )
 
 
-def pool_bytes(width, height, fill, *, c3=True, world_gui=True):
+def pool_bytes(width, height, allocated_fill, *, c3=True, world_gui=True):
     texels = width * height
     total = 0
     if world_gui and 0 < texels <= MAX_PREWARM_TEXELS:
         total += mip_copy_key(width, height)
-    nxt = want_next(width, height, fill) if c3 else (
+    nxt = want_next(width, height, allocated_fill) if c3 else (
         height > 0 and height < width and texels <= MAX_PREWARM_TEXELS // 2
     )
     if nxt:
@@ -154,6 +154,17 @@ check(
     pool_bytes(8192, 8192, 0.99, world_gui=True) == 0,
 )
 check("the fill gate opens well before overflow", ATLAS_PREWARM_FILL < 0.9)
+used_rows = 72
+check(
+    "prewarm uses allocated-row fill, not maximum-capacity fill",
+    want_next(8192, 128, used_rows / 128)
+    and not want_next(8192, 128, used_rows / 8192)
+    and all(
+        not want_next(8192, h, (h - 1) / 8192) and want_next(8192, h, (h - 1) / h)
+        for h in (128, 256, 512, 1024)  # next doubling still fits the 16M-texel cap
+    ),
+    "72/128 = 56.25% allocated; 72/8192 = 0.88% global",
+)
 
 bad = [c for c in checks if not c[1]]
 for name, ok, detail in checks:

@@ -85,6 +85,15 @@ impl State {
         Some(self.ready.swap_remove(i))
     }
 
+    fn forget_served(&mut self, key: Key) {
+        self.served.retain(|k| *k != key);
+        if !self.ready.iter().any(|t| t.key == key)
+            && !self.making.iter().any(|t| t.key == key && self.active(*t))
+        {
+            self.wanted.retain(|(k, _)| *k != key);
+        }
+    }
+
     fn drop_except(&mut self, keep: &[Key]) -> Vec<Ticket> {
         // Invalidate both ready and in-flight generations. A worker that
         // finishes after this call fails `active` and drops its texture.
@@ -246,6 +255,12 @@ pub fn take(key: Key) -> Option<wgpu::Texture> {
     Some(p.textures.swap_remove(i).1)
 }
 
+/// The consumer evicted/destroyed its previously taken texture while the key
+/// itself may still be needed. Allow `prewarm_once` to replace that copy.
+pub fn forget_served(key: Key) {
+    pool().state.forget_served(key);
+}
+
 /// Drops ready textures not in `keep`, invalidates in-flight jobs not in
 /// `keep`, and lets excluded `served` keys be prewarmed again later.
 pub fn drop_except(keep: &[Key]) {
@@ -338,6 +353,12 @@ mod tests {
         assert!(s.finish(first));
         assert_eq!(s.take(k), Some(first));
         assert!(s.begin(k, true).is_none(), "once while served");
+
+        s.forget_served(k);
+        let replacement = s.begin(k, true).expect("consumer eviction clears served");
+        assert!(s.finish(replacement));
+        assert_eq!(s.take(k), Some(replacement));
+        assert!(s.begin(k, true).is_none());
 
         s.drop_except(&[]);
         let second = s.begin(k, true).expect("reset clears served for excluded keys");

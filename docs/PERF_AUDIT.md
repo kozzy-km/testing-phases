@@ -1064,18 +1064,20 @@ La hipótesis inicial eran los paneles (snapshots retenidos, caché de Propertie
   Idéntico a 16384 de ancho. **192 MB ≈ los +190 observados.** Un lugar que
   nunca duplica el atlas (lo normal en un teléfono) los retenía igual, siempre.
 
-### C3 — prewarm adaptativo (aplicado)
+### C3 — prewarm adaptativo (aplicado; corregido y ampliado en §21)
 
-`mech::ATLAS_PREWARM_FILL = 0.55`. El prewarm del **siguiente** doble sólo se
-prepara cuando el atlas está ≥ 55 % lleno, sigue siendo cuadrable
-(`h < w`) y cabe bajo `MAX_PREWARM_TEXELS`. El `mip_copy` del tamaño actual se
-sigue preparando siempre. `drop_except` también se dispara en la transición
-(`Gui.prewarm_next`), así que el pool especulativo se **suelta**, no sólo se deja
-de crear.
+`mech::ATLAS_PREWARM_FILL = 0.55`. En esta primera versión, el prewarm del
+**siguiente** doble se pedía a ≥ 55 % de `fill_ratio`, con `h < w` y bajo
+`MAX_PREWARM_TEXELS`, y el `mip_copy` actual se preparaba siempre. **Corrección
+posterior (§21):** `fill_ratio` usa la capacidad máxima y no alcanzaba ese gate;
+ahora se mide el fill de filas reservadas y el mip copy actual también es por
+demanda. `drop_except` se dispara en la transición (`Gui.prewarm_next`), así que
+el pool especulativo se **suelta**, no sólo se deja de crear.
 
 - Lugar que no duplica: **−149.3 MB** de pool, toda la sesión.
-- Lugar que sí llena el atlas: el prewarm ocurre **antes** del desborde ⇒ no se
-  introduce el tirón que el prewarm existía para evitar.
+- Lugar que sí llena el atlas: el prewarm debe ocurrir **antes** del desborde
+  (garantizado recién tras la corrección de unidades de §21) ⇒ no introduce el
+  tirón que el prewarm existía para evitar.
 - `prewarm::key_bytes/pool_bytes/pool_len` exponen el coste; el HUD/profiler y el
   Dev Log lo muestran. La transición se registra en el Dev Log (área Memory).
 
@@ -2064,7 +2066,10 @@ Quedaron tres mecanismos directos:
    copia mip actual (**42,7 MiB GPU**) incluso sin world GUI. El viejo
    comentario sobre relayout estaba desactualizado: los galleys guardan UV en
    texels, `Tessellator` normaliza con la altura actual, `gui_input` reescala
-   meshes retenidos y `egui-wgpu` copia las filas GPU existentes.
+   meshes retenidos y `egui-wgpu` copia las filas GPU existentes. Además, el
+   gate de C3 leía `fill_ratio` sobre la **capacidad máxima** (`width` filas):
+   mientras `height < width`, esa razón no puede llegar a 55 % (como máximo se
+   aproxima a 50 % antes de duplicar), así que no anticipaba el crecimiento.
 
 ### Cambios aplicados
 
@@ -2088,14 +2093,18 @@ Quedaron tres mecanismos directos:
   la falsa precisión de «16 ms» de egui.
 - **Atlas de 128 filas y prewarm por demanda.** 8192×128 = 1M texels =
   **4 MiB** por copia RGBA (16384×128 = 8 MiB en desktop). Crece verticalmente
-  en potencias de dos; C3 conserva su umbral de 55 %. El siguiente atlas de
-  fuentes se prepara para editor+juego, pero la copia mip actual/siguiente solo
-  se prepara si el walk encontró un world GUI visible que usa ese pase.
+  en potencias de dos; C3 conserva su umbral de 55 %, ahora medido con
+  `font_atlas_allocated_fill_ratio` (filas usadas / filas reservadas). El
+  siguiente atlas de fuentes se prepara para editor+juego, pero la copia mip
+  actual/siguiente solo se prepara si la proyección produjo un batch visible
+  con `TextureId::default()`: incluye caches reutilizados y excluye roots fuera
+  de vista, `AlwaysOnTop` y batches de imágenes nativas.
 - **Ciclo de vida del pool.** Cada trabajo tiene `(Key, serial)`. `drop_except`
   invalida generaciones `ready` y `making`; una terminación tardía se descarta
   en el drop thread y no bloquea una generación nueva. Las claves excluidas
-  salen también de `served`, de modo que `prewarm_once` funciona tras un reset.
-  Los trabajos cancelados siguen contando en `pool_bytes` hasta que su worker
+  salen también de `served`, de modo que `prewarm_once` funciona tras un reset;
+  `world_gui` llama `forget_served` si expulsa una copia del atlas por TTL o
+  presupuesto. Los trabajos cancelados siguen contando en `pool_bytes` hasta que su worker
   termina, porque su asignación GPU todavía existe durante ese intervalo.
 - **Telemetría que no mezcla unidades.** El Dev Log agrega 10 s de
   `repaint_causes()` (archivo:línea/motivo, requests, passes inmediatos) sin
@@ -2106,7 +2115,7 @@ Quedaron tres mecanismos directos:
 
 ### Aritmética esperada (no confundir con RSS medido)
 
-`python3 tools/sim_c3.py` pasa **18/18**. En un atlas de 8192 de ancho:
+`python3 tools/sim_c3.py` pasa **19/19**. En un atlas de 8192 de ancho:
 
 | Estado | Atlas CPU | Atlas GPU + pool frío |
 |---|---:|---:|

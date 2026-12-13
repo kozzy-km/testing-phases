@@ -5182,3 +5182,21 @@ mod wire_cache_tests {
         assert_eq!(c.builds(), 2, "the cache survived a document switch");
     }
 }
+
+#[cfg(test)]
+mod viewport_occlusion_tests {
+    use super::{set_viewport_occluded, viewport_occluded};
+
+    #[test]
+    fn opaque_surface_flag_crosses_passes_and_clears_on_close() {
+        let ctx = egui::Context::default();
+        assert!(!viewport_occluded(&ctx));
+        let _ = ctx.run(egui::RawInput::default(), |ctx| set_viewport_occluded(ctx, true));
+        assert!(viewport_occluded(&ctx), "Settings is drawn after the dock; next pass must see it");
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            assert!(viewport_occluded(ctx));
+            set_viewport_occluded(ctx, false);
+        });
+        assert!(!viewport_occluded(&ctx));
+    }
+}
