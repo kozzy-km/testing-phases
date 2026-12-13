@@ -4901,8 +4901,8 @@ mod test {
     #[test]
     fn borrowed_repaint_causes_match_the_cloning_api() {
         let ctx = Context::default();
-        let _ = ctx.run(Default::default(), |ctx| ctx.request_repaint());
-        let _ = ctx.run(Default::default(), |_| {});
+        let _ = ctx.run_ui(Default::default(), |ui| ui.ctx().request_repaint());
+        let _ = ctx.run_ui(Default::default(), |_| {});
         let cloned = ctx.repaint_causes();
         assert!(!cloned.is_empty());
         let key = |causes: &[super::RepaintCause]| {

@@ -5191,11 +5191,11 @@ mod viewport_occlusion_tests {
     fn opaque_surface_flag_crosses_passes_and_clears_on_close() {
         let ctx = egui::Context::default();
         assert!(!viewport_occluded(&ctx));
-        let _ = ctx.run(egui::RawInput::default(), |ctx| set_viewport_occluded(ctx, true));
+        let _ = ctx.run_ui(egui::RawInput::default(), |ui| set_viewport_occluded(ui.ctx(), true));
         assert!(viewport_occluded(&ctx), "Settings is drawn after the dock; next pass must see it");
-        let _ = ctx.run(egui::RawInput::default(), |ctx| {
-            assert!(viewport_occluded(ctx));
-            set_viewport_occluded(ctx, false);
+        let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
+            assert!(viewport_occluded(ui.ctx()));
+            set_viewport_occluded(ui.ctx(), false);
         });
         assert!(!viewport_occluded(&ctx));
     }
