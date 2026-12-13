@@ -4701,7 +4701,8 @@ mod test {
 
     #[test]
     fn faded_text_shares_its_cached_galley_and_applies_alpha_once() {
-        use super::{Color32, FontId, Pos2};
+        use super::{Color32, Pos2};
+        use crate::FontId;
         use std::sync::Arc;
 
         let ctx = Context::default();
