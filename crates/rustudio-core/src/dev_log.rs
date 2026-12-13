@@ -725,6 +725,11 @@ mod tests {
         if let Ok(mut s) = RSS_SPLIT.lock() {
             *s = None;
         }
+        // MEM is process-global too: clear it or a test that replaces an
+        // existing gauge sees order-dependent deltas under Cargo's scheduler.
+        if let Ok(mut m) = MEM.lock() {
+            m.clear();
+        }
         guard
     }
 
@@ -859,7 +864,7 @@ mod ledger_tests {
     #[test]
     fn the_rss_split_is_reported_but_never_subtracted() {
         let _g = reset();
-        set_bytes("Output log", 4 * 1024 * 1024);
+        set_bytes("RSS split test pool", 4 * 1024 * 1024);
         let before = cpu_attributed_bytes();
         set_rss_split(300 * 1024 * 1024, 20 * 1024 * 1024, 150 * 1024 * 1024);
         assert_eq!(cpu_attributed_bytes(), before, "not a pool");
@@ -891,12 +896,12 @@ mod ledger_tests {
     fn a_cpu_pool_does_shrink_it() {
         let _g = reset();
         let before = cpu_attributed_bytes();
-        set_bytes("Output log", 8 * 1024 * 1024);
+        set_bytes("CPU delta test pool", 8 * 1024 * 1024);
         let cpu = cpu_attributed_bytes();
         assert_eq!(cpu, before + 8 * 1024 * 1024);
         let (_, rss, rest) = mem_rows();
         assert_eq!(rest, rss.saturating_sub(cpu));
-        set_bytes("Output log", 0);
+        set_bytes("CPU delta test pool", 0);
     }
 
     #[test]
