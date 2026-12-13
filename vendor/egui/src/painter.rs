@@ -561,9 +561,7 @@ fn tint_shape_towards(shape: &mut Shape, target: Color32) {
 }
 
 fn multiply_opacity(shape: &mut Shape, opacity: f32) {
-    epaint::shape_transform::adjust_colors(shape, move |color| {
-        if *color != Color32::PLACEHOLDER {
-            *color = color.gamma_multiply(opacity);
-        }
-    });
+    // Keep cached galleys shared: TextShape carries opacity_factor into the
+    // tessellator instead of cloning and recolouring every glyph row here.
+    epaint::shape_transform::multiply_opacity(shape, opacity);
 }

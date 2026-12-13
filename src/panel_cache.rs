@@ -90,7 +90,9 @@ enum State {
         tree: u64,
         selection: Vec<Ref>,
         filter: String,
-        viewport: Vec2,
+        /// Present only when the selection displays a viewport-derived value
+        /// (`Camera.ViewportSize` / `LayerCollector.AbsoluteSize`).
+        viewport: Option<Vec2>,
         title: String,
         journal: u64,
     },
@@ -132,8 +134,52 @@ impl Fonts {
     }
 }
 
+fn defer_capture_for_layout(ctx: &Context, paint_opacity: f32) -> bool {
+    paint_opacity >= 0.999 && crate::motion::layout_anim_now(ctx)
+}
+
+fn rigid_panel_move(previous: &Geometry, current: &Geometry) -> Option<Vec2> {
+    // Paint belongs to its captured layer and widget tree. In particular a
+    // docked → floating move crosses Background → Middle and must recapture;
+    // focus/enabled changes likewise need live widget styling. Only the clip
+    // and rect may travel on this path.
+    if previous.id != current.id
+        || previous.layer != current.layer
+        || previous.enabled != current.enabled
+        || previous.focus != current.focus
+    {
+        return None;
+    }
+    let delta = current.area.min - previous.area.min;
+    ((current.area.width() - previous.area.width()).abs() < 0.5
+        && delta.x.abs() <= 4096.0
+        && delta.y.abs() <= 4096.0)
+        .then_some(delta)
+}
+
+fn properties_viewport_size(
+    doc: &rustudio_core::doc::Document,
+    selection: &[Ref],
+    viewport: Vec2,
+) -> Option<Vec2> {
+    selection
+        .iter()
+        .any(|&r| {
+            doc.class_of(r).is_some_and(|class| {
+                class == "Camera" || rustudio_core::doc::is_a(&class, "LayerCollector")
+            })
+        })
+        .then_some(viewport)
+}
+
 impl Editor {
-    pub(crate) fn docked_panel(&mut self, ui: &mut Ui, tab: Tab, draw: fn(&mut Self, &mut Ui)) {
+    pub(crate) fn docked_panel(
+        &mut self,
+        ui: &mut Ui,
+        tab: Tab,
+        draw: fn(&mut Self, &mut Ui),
+        paint_opacity: f32,
+    ) {
         let mut saved = std::mem::take(self.panel_slot(tab));
         let ctx = ui.ctx().clone();
         let area = ui.max_rect();
@@ -151,11 +197,7 @@ impl Editor {
         };
         let editing_text =
             focus.is_some_and(|id| egui::text_edit::TextEditState::load(&ctx, id).is_some());
-        // A panel mid-entrance must not be replayed at full opacity: the
-        // snapshot holds the shapes as they were captured, with no opacity
-        // applied (src/panel_fx.rs).
-        let entering = crate::panel_fx::entering(tab.key());
-        if !entering && !editing_text && self.panel_inactive(&ctx, area, tab) {
+        if !editing_text && self.panel_inactive(&ctx, area, tab) {
             let fonts = Fonts::current(&ctx);
             if let Some(panel) = saved.as_mut() {
                 if panel.geometry == geometry
@@ -164,66 +206,64 @@ impl Editor {
                     && self.panel_unchanged(&mut panel.state)
                 {
                     let _p = rustudio_core::bench::scope("panel_replay");
-                    ctx.replay_ui_snapshot(&panel.paint);
+                    // Snapshots are neutral. Apply this frame's entrance alpha
+                    // to the replay instead of rebuilding the panel each frame.
+                    ctx.replay_ui_snapshot_faded(&panel.paint, paint_opacity);
                     ui.expand_to_include_rect(panel.content);
                     *self.panel_rows(tab) = panel.rows;
                     *self.panel_slot(tab) = saved;
                     return;
                 }
-                // A UI-only animation (the ribbon height chase above all)
-                // moves the whole dock by a few points each frame, so the
-                // geometry never matches and the panel used to redraw fully —
-                // the dominant per-frame cost of the animated header on a
-                // phone. The captured paint is still correct, it is just no
-                // longer where the panel is: replay it translated by the delta
-                // instead, like `panel_replay` does for a stationary panel.
-                // Only a pure vertical translation with the width unchanged
-                // qualifies (the chase and a horizontal separator drag);
-                // anything else falls through to a real draw. Shapes are
-                // clipped to the panel's new max rect, and the widget hit
-                // boxes travel with the paint, so clicks land where the
-                // content is now.
-                let delta = area.min - panel.geometry.area.min;
-                let width_kept = (area.width() - panel.geometry.area.width()).abs() < 0.5;
-                if width_kept
-                    && delta.x.abs() < 0.5
-                    && delta.y.abs() <= 512.0
+                // A rigid move with the same layout width (the ribbon height
+                // chase, or a floating spring's centred X + rising Y) reuses
+                // the same paint and translates its hit targets too.
+                let rigid_move = rigid_panel_move(&panel.geometry, &geometry);
+                if rigid_move.is_some()
                     && panel.fonts.reusable(&fonts)
                     && (Arc::ptr_eq(&panel.style, ui.style()) || panel.style == *ui.style())
                     && self.panel_unchanged(&mut panel.state)
                 {
+                    let delta = rigid_move.unwrap();
                     let _p = rustudio_core::bench::scope("panel_replay_moved");
-                    ctx.replay_ui_snapshot_offset(&panel.paint, delta, area);
+                    // A floating spring keeps its expanded layout size while
+                    // its visible clip grows. Respect the live clip as well as the
+                    // layout rect so retained paint never spills past the frame.
+                    let clip = geometry.clip.intersect(area);
+                    ctx.replay_ui_snapshot_offset_faded(&panel.paint, delta, clip, paint_opacity);
                     ui.expand_to_include_rect(panel.content.translate(delta));
                     *self.panel_rows(tab) = panel.rows;
                     *self.panel_slot(tab) = saved;
                     return;
                 }
             }
-            // A UI-only animation (the ribbon height chase above all) moves and
-            // resizes the dock every frame and/or the panel's content changed,
-            // so the panel has to redraw. Capturing it here would tessellate
-            // the whole panel a *second* time on top of the frame-end
-            // tessellation — the exact overhead that made the animated header
-            // drop frames. Draw it normally for the duration of the animation
-            // (one tessellation, like a plain egui panel) and keep the previous
-            // snapshot so a stationary panel can still replay and the cache
-            // refreshes once motion settles.
-            if crate::motion::ui_anim_now(&ctx) {
+            // During actual dock layout motion with no entrance fade, avoid a
+            // second tessellation just to refresh a cache. Do not key this off
+            // the global UI-animation bit: a hover or floating-window fade can
+            // otherwise keep an old-geometry snapshot in this bypass for the
+            // whole animation after a single reflow. An entrance is different:
+            // capture its first frame once so every later ramp frame replays.
+            if defer_capture_for_layout(&ctx, paint_opacity) {
                 let _a = rustudio_core::bench::scope("panel_anim_draw");
-                draw(self, ui);
+                self.draw_panel_with_opacity(ui, draw, paint_opacity);
                 *self.panel_slot(tab) = saved;
                 return;
             }
-            // E1 (docs/PERF_AUDIT.md): `panel_replay` above is a cache hit; this
-            // is a miss that re-tessellates the panel to refresh the snapshot.
-            // Their ratio in a capture is what says whether the cache is doing
-            // its job on a large place.
+            // E1 (docs/PERF_AUDIT.md): a miss tessellates once to retain a
+            // neutral snapshot. `end_ui_snapshot_faded` fades only the paint
+            // emitted for this frame, never the meshes stored for the next one.
             let _capture = rustudio_core::bench::scope("panel_capture");
             let style = ui.style().clone();
+            let previous_opacity = ui.opacity();
+            ui.set_opacity(1.0);
             let start = ctx.begin_ui_snapshot(ui.layer_id());
             draw(self, ui);
-            if let Some(paint) = ctx.end_ui_snapshot(start) {
+            let paint = if paint_opacity < 0.999 {
+                ctx.end_ui_snapshot_faded(start, paint_opacity)
+            } else {
+                ctx.end_ui_snapshot(start)
+            };
+            ui.set_opacity(previous_opacity);
+            if let Some(paint) = paint {
                 *self.panel_slot(tab) = Some(Panel {
                     state: self.panel_state(tab),
                     geometry,
@@ -233,10 +273,19 @@ impl Editor {
                     paint,
                     rows: *self.panel_rows(tab),
                 });
+            } else {
+                *self.panel_slot(tab) = saved;
             }
         } else {
-            draw(self, ui);
+            self.draw_panel_with_opacity(ui, draw, paint_opacity);
         }
+    }
+
+    fn draw_panel_with_opacity(&mut self, ui: &mut Ui, draw: fn(&mut Self, &mut Ui), opacity: f32) {
+        let previous = ui.opacity();
+        ui.set_opacity(opacity);
+        draw(self, ui);
+        ui.set_opacity(previous);
     }
 
     /// Hands a departing panel's retained paint to the exit fader, so a closed
@@ -254,7 +303,9 @@ impl Editor {
             _ => return None,
         };
         let panel = slot.take()?;
-        Some((panel.paint.layer(), panel.paint.shapes().to_vec()))
+        // The exit fader changes alpha every frame. Source paint keeps text
+        // galleys shared and avoids cloning the retained mesh vertices.
+        Some((panel.paint.layer(), panel.paint.source_shapes().to_vec()))
     }
 
     fn panel_inactive(&self, ctx: &Context, area: Rect, tab: Tab) -> bool {
@@ -323,7 +374,7 @@ impl Editor {
                     return true;
                 };
                 if *tree != doc.tree_revision
-                    || *viewport != self.game.viewport_rect.size()
+                    || *viewport != properties_viewport_size(doc, selection, self.game.viewport_rect.size())
                     || *title != doc.title
                 {
                     return false;
@@ -376,7 +427,7 @@ impl Editor {
                 tree: doc.tree_revision,
                 selection: doc.selection.clone(),
                 filter: self.props.filter.clone(),
-                viewport: self.game.viewport_rect.size(),
+                viewport: properties_viewport_size(doc, &doc.selection, self.game.viewport_rect.size()),
                 title: doc.title.clone(),
                 journal: doc.journal_end(),
             },
@@ -419,6 +470,55 @@ impl Editor {
 mod tests {
     use super::*;
 
+    fn replay_geometry(order: egui::Order, area: Rect) -> Geometry {
+        Geometry {
+            id: Id::new("panel_body"),
+            layer: egui::LayerId::new(order, Id::new("panel_host")),
+            area,
+            clip: area,
+            enabled: true,
+            focus: None,
+        }
+    }
+
+    #[test]
+    fn rigid_move_replay_accepts_only_same_layer_diagonal_motion_at_equal_width() {
+        let old_rect = Rect::from_min_size(egui::pos2(20.0, 80.0), egui::vec2(412.0, 300.0));
+        let moved_rect = Rect::from_min_size(egui::pos2(27.5, 65.0), egui::vec2(412.0, 479.0));
+        let old = replay_geometry(egui::Order::Middle, old_rect);
+        let mut moved = replay_geometry(egui::Order::Middle, moved_rect);
+        moved.clip = Rect::from_min_size(moved_rect.min, egui::vec2(300.0, 120.0));
+        assert_eq!(rigid_panel_move(&old, &moved), Some(egui::vec2(7.5, -15.0)));
+
+        let resized = replay_geometry(
+            egui::Order::Middle,
+            Rect::from_min_size(moved_rect.min, egui::vec2(409.0, 479.0)),
+        );
+        assert_eq!(rigid_panel_move(&old, &resized), None, "a real width change must relayout text");
+        let docked = replay_geometry(egui::Order::Background, moved_rect);
+        assert_eq!(rigid_panel_move(&old, &docked), None, "Background paint cannot replay on Middle");
+        let mut disabled = replay_geometry(egui::Order::Middle, moved_rect);
+        disabled.enabled = false;
+        assert_eq!(rigid_panel_move(&old, &disabled), None);
+        let mut focused = replay_geometry(egui::Order::Middle, moved_rect);
+        focused.focus = Some(Id::new("focused_widget"));
+        assert_eq!(rigid_panel_move(&old, &focused), None);
+    }
+
+    #[test]
+    fn unrelated_ui_motion_does_not_defer_a_stationary_panel_capture() {
+        let _pin = crate::motion::test_support::pin(true);
+        let ctx = Context::default();
+        crate::motion::mark_ui_anim(&ctx);
+        assert!(
+            !defer_capture_for_layout(&ctx, 1.0),
+            "a hover or floating fade must not preserve old panel geometry"
+        );
+        crate::motion::mark_layout_anim(&ctx);
+        assert!(defer_capture_for_layout(&ctx, 1.0), "real dock motion still avoids double tessellation");
+        assert!(!defer_capture_for_layout(&ctx, 0.5), "an entrance captures its first neutral frame");
+    }
+
     #[test]
     fn idle_snapshot_preserves_hit_targets_until_the_first_click() {
         let ctx = Context::default();
@@ -433,10 +533,9 @@ mod tests {
         .clear();
         let cache = cache.expect("inactive button should be captured");
         ctx.run_ui(egui::RawInput::default(), |_| {
-            ctx.replay_ui_snapshot(&cache);
+            ctx.replay_ui_snapshot_faded(&cache, 0.4);
         })
-        .textures_delta
-        .clear();
+        .drop_without_applying_deltas();
 
         let pos = target.center();
         let events = [
@@ -467,5 +566,96 @@ mod tests {
         .textures_delta
         .clear();
         assert!(clicked);
+    }
+
+    #[test]
+    fn entrance_capture_stays_neutral_while_each_replay_gets_current_alpha() {
+        let ctx = Context::default();
+        rustudio_engine::ti::install(&ctx);
+        let rect = Rect::from_min_size(egui::pos2(10.0, 10.0), egui::vec2(120.0, 40.0));
+        let mut cache = None;
+        let first = ctx.run_ui(Default::default(), |ui| {
+            let start = ctx.begin_ui_snapshot(ui.layer_id());
+            ui.painter().rect_filled(rect, 4.0, egui::Color32::WHITE);
+            cache = ctx.end_ui_snapshot_faded(start, 0.25);
+        });
+        let first_alpha = first.shapes.iter().find_map(|cs| match &cs.shape {
+            egui::epaint::Shape::Rect(r) => Some(r.fill.a()),
+            _ => None,
+        });
+        assert_eq!(first_alpha, Some(64), "the visible first frame is faded");
+        first.drop_without_applying_deltas();
+        let cache = cache.expect("inactive entrance frame should be captured");
+        let mut retained_peak = 0;
+        for clipped in cache.shapes() {
+            if let egui::epaint::Shape::Mesh(mesh) = &clipped.shape {
+                // Rounded-rect feathering legitimately has alpha=0 rim
+                // vertices; the opaque interior is what exposes double fade.
+                retained_peak = retained_peak.max(mesh.vertices.iter().map(|v| v.color.a()).max().unwrap_or(0));
+            }
+        }
+        assert_eq!(retained_peak, 255, "retained mesh interior must stay neutral");
+
+        let second = ctx.run_ui(Default::default(), |_| {
+            ctx.replay_ui_snapshot_faded(&cache, 0.5);
+        });
+        let replay_alpha = second.shapes.iter().find_map(|cs| match &cs.shape {
+            egui::epaint::Shape::Rect(r) => Some(r.fill.a()),
+            _ => None,
+        });
+        assert!(
+            replay_alpha.is_some_and(|a| (127..=128).contains(&a)),
+            "source replay must fade once without cloning retained meshes"
+        );
+        second.drop_without_applying_deltas();
+    }
+
+    #[test]
+    fn faded_text_keeps_its_cached_galley_and_applies_placeholder_alpha_once() {
+        let ctx = Context::default();
+        rustudio_engine::ti::install(&ctx);
+        let mut cached = None;
+        let output = ctx.run_ui(Default::default(), |ui| {
+            let galley = ui.painter().layout_no_wrap(
+                "Explorer and Properties text".into(),
+                egui::FontId::proportional(14.0),
+                egui::Color32::PLACEHOLDER,
+            );
+            cached = Some(galley.clone());
+            let mut painter = ui.painter().clone();
+            painter.multiply_opacity(0.5);
+            painter.galley(egui::Pos2::ZERO, galley, egui::Color32::WHITE);
+        });
+        let cached = cached.expect("galley laid out");
+        let text = output.shapes.iter().find_map(|cs| match &cs.shape {
+            egui::epaint::Shape::Text(text) => Some(text),
+            _ => None,
+        }).expect("text shape emitted");
+        assert!(Arc::ptr_eq(&cached, &text.galley), "a fade must not clone cached glyph meshes");
+        assert_eq!(text.opacity_factor, 0.5);
+        assert_eq!(text.fallback_color, egui::Color32::WHITE);
+        let primitives = ctx.tessellate(output.shapes.clone(), output.pixels_per_point);
+        let mut alphas = Vec::new();
+        for p in primitives {
+            if let egui::epaint::Primitive::Mesh(mesh) = p.primitive {
+                alphas.extend(mesh.vertices.iter().map(|v| v.color.a()));
+            }
+        }
+        assert!(!alphas.is_empty());
+        assert!(alphas.into_iter().all(|a| a == 128), "placeholder text must fade exactly once");
+        output.drop_without_applying_deltas();
+    }
+
+    #[test]
+    fn properties_tracks_viewport_size_only_for_viewport_backed_values() {
+        let mut doc = rustudio_core::doc::Document::new_place();
+        let ws = doc.workspace().expect("workspace");
+        let part = doc.insert(ws, rbx_dom_weak::InstanceBuilder::new("Part"));
+        let camera = doc.insert(ws, rbx_dom_weak::InstanceBuilder::new("Camera"));
+        let screen = doc.insert(ws, rbx_dom_weak::InstanceBuilder::new("ScreenGui"));
+        let size = Vec2::new(800.0, 600.0);
+        assert_eq!(properties_viewport_size(&doc, &[ws, part], size), None);
+        assert_eq!(properties_viewport_size(&doc, &[camera], size), Some(size));
+        assert_eq!(properties_viewport_size(&doc, &[screen], size), Some(size));
     }
 }

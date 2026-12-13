@@ -100,7 +100,7 @@ pub(crate) fn census(
         snapshots: cache.snapshot_count(),
         panel_ghosts: crate::panel_fx::ghost_count(),
         exit_ghosts: crate::exit_fx::ghost_count(),
-        animating: crate::motion::ui_anim_frame(ctx),
+        animating: crate::motion::ui_anim_now(ctx),
     }
 }
 

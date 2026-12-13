@@ -1687,7 +1687,9 @@ fn method_fn(lua: &Lua, name: &'static str, base: &'static str) -> mlua::Result<
     let over = cache(lua)?.overrides.get(name).cloned();
     if let Some(imp) = over {
         let check = lua.create_function(move |lua, args: MultiValue| {
-            checked(lua, member_self(lua, &args, base, name).map(|_| MultiValue::new()))
+            checked(lua, security::check_sandbox_method(lua, base, name)
+                .and_then(|_| member_self(lua, &args, base, name))
+                .map(|_| MultiValue::new()))
         })?;
         let f = crate::cmeta::method(lua, name, Some(check), Some(imp), None)?;
         cache(lua)?.methods.insert((base, name), f.clone());
@@ -1696,7 +1698,9 @@ fn method_fn(lua: &Lua, name: &'static str, base: &'static str) -> mlua::Result<
     let raw = lua.create_function(move |lua, args: MultiValue| {
         crate::lua_bridge::site(lua, "call", name);
         let r = rustudio_core::bench::api_timed("call", name, || {
-            checked(lua, member_self(lua, &args, base, name).and_then(|_| call_method(lua, name, args)))
+            checked(lua, security::check_sandbox_method(lua, base, name)
+                .and_then(|_| member_self(lua, &args, base, name))
+                .and_then(|_| call_method(lua, name, args)))
         });
         signal_timing::flush_immediate(lua);
         r
@@ -1716,7 +1720,8 @@ fn lua_method_fn(lua: &Lua, name: &'static str, base: &'static str) -> mlua::Res
     let check = lua.create_function(move |lua, args: MultiValue| {
         checked(
             lua,
-            member_self(lua, &args, base, name)
+            security::check_sandbox_method(lua, base, name)
+                .and_then(|_| member_self(lua, &args, base, name))
                 .and_then(|_| lua_method_args(name, &args))
                 .map(|_| MultiValue::new()),
         )
@@ -1731,6 +1736,26 @@ fn lua_method_fn(lua: &Lua, name: &'static str, base: &'static str) -> mlua::Res
 /// callback, `lua.globals()` can be a script's environment).
 fn lua_methods(lua: &Lua) -> mlua::Result<Table> {
     lua.named_registry_value("rs_lua_methods")
+}
+
+/// Applies guards that need access to the VM's method cache. Normal Play
+/// never calls this. `WaitForChild` keeps the ubiquitous module-loading idiom
+/// when the child already exists, but refuses to yield on a missing child.
+pub fn install_sandbox_guards(lua: &Lua) -> mlua::Result<()> {
+    let immediate = lua.create_function(|lua, args: MultiValue| -> mlua::Result<Value> {
+        let this = member_self(lua, &args, "Instance", "WaitForChild")?;
+        lua_method_args("WaitForChild", &args)?;
+        let name = arg_str(&args, 1, "name")?;
+        match find_named_child(lua, this, &name)? {
+            Some(child) => inst_value(lua, child),
+            None => Err(rt_err(format!(
+                "WaitForChild({name:?}) would yield; Ruppy's synchronous sandbox only returns children that already exist (use FindFirstChild or bounded Play)"
+            ))),
+        }
+    })?;
+    lua_methods(lua)?.raw_set("WaitForChild", immediate)?;
+    cache(lua)?.methods.retain(|&(_, method), _| method != "WaitForChild");
+    Ok(())
 }
 
 /// `X is not a valid member of Class "Full.Name"` (the DataModel by its
@@ -1758,6 +1783,9 @@ fn namecall(lua: &Lua, name: &str, atom: i32, args: MultiValue) -> mlua::Result<
     let this = opt_inst(&arg(&args, 0)).ok_or_else(|| rt_err("Instance expected"))?;
     let class_u = inst_class(lua, this)?.0;
     rustudio_core::telemetry::touch(class_u.as_str(), name);
+    if let Err(e) = security::check_sandbox_method(lua, class_u.as_str(), name) {
+        return checked(lua, Err(e));
+    }
     let rt = routes::route(class_u, name, atom);
     // Capability gates (security.rs) answer for restricted members first,
     // as they do for reads.
@@ -5579,6 +5607,8 @@ fn call_method_routed(
             ) {
                 return one(Value::Nil);
             }
+            let clone_count = world(lua)?.d().dom.descendants_of(this).count();
+            security::check_sandbox_clone(lua, clone_count)?;
             // clone_within leaves the copy unparented, like Instance:Clone().
             let r = world(lua)?.dm().dom.clone_within(this);
             domains::assets_cloud::scene::track_instance(lua,r)?;
@@ -5933,7 +5963,10 @@ local Signal = {}
 -- Capabilities, checked for the calling thread: src/security.rs).
 local rs_identity, sec_event, sec_names = __rs_identity, __rs_sec_event, __rs_sec_event_names
 local function gate(self, verb)
-    if sec_names[self.__name] then
+    -- Every Wait reaches Rust: Ruppy's synchronous sandbox refuses even an
+    -- otherwise unrestricted signal before it can yield. Outside that sandbox
+    -- event_check leaves ordinary Play waits untouched.
+    if verb == "wait" or sec_names[self.__name] then
         local ok, e = sec_event(self.__inst, self.__name, verb)
         if not ok then error(e, 0) end
     end

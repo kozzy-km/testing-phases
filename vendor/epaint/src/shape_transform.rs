@@ -2,8 +2,42 @@ use std::sync::Arc;
 
 use crate::{
     CircleShape, Color32, ColorMode, CubicBezierShape, EllipseShape, Mesh, PathShape,
-    QuadraticBezierShape, RectShape, Shape, TextShape, color,
+    QuadraticBezierShape, RectShape, Shape, Stroke, TextShape, color,
 };
+
+/// Multiplies paint opacity without cloning cached glyph meshes.
+///
+/// [`adjust_colors`] is right for recolouring text, but using it for a fade
+/// makes `Arc::make_mut` clone every galley row before the tessellator walks
+/// those same glyphs again. `TextShape::opacity_factor` exists precisely to
+/// defer that alpha to tessellation. Besides being much cheaper on text-heavy
+/// UI, this keeps the font cache's galleys shared between animation frames.
+pub fn multiply_opacity(shape: &mut Shape, opacity: f32) {
+    let opacity = if opacity.is_finite() { opacity.clamp(0.0, 1.0) } else { 1.0 };
+    fn fade(color: &mut Color32, opacity: f32) {
+        if *color != Color32::PLACEHOLDER {
+            *color = color.gamma_multiply(opacity);
+        }
+    }
+    fn fade_stroke(stroke: &mut Stroke, opacity: f32) {
+        fade(&mut stroke.color, opacity);
+    }
+    match shape {
+        Shape::Vec(shapes) => {
+            for shape in shapes {
+                multiply_opacity(shape, opacity);
+            }
+        }
+        Shape::Text(text) => {
+            // The tessellator applies this after resolving placeholders and
+            // override colours: fading those fields too would apply alpha twice.
+            text.opacity_factor *= opacity;
+            // An explicit TextShape underline is appended after the glyph loop.
+            fade_stroke(&mut text.underline, opacity);
+        }
+        _ => adjust_colors(shape, move |color| fade(color, opacity)),
+    }
+}
 
 /// Remember to handle [`Color32::PLACEHOLDER`] specially!
 pub fn adjust_colors(

@@ -218,6 +218,7 @@ impl ChangelogScreen {
         let anim = 1.0 - (1.0 - raw_t).powi(3);
         if raw_t < 1.0 {
             ctx.request_repaint();
+            crate::motion::mark_ui_anim(ctx);
         }
 
         let pal = theme::current();

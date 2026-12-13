@@ -11,7 +11,24 @@ use egui::{Event, Modifiers, PointerButton, Pos2, RawInput};
 use crate::app::Editor;
 use crate::studio_ui::{menu_rect_key, RibbonTab, MENUS};
 
+#[derive(Clone, Copy)]
+enum RuppyPreview {
+    Chat,
+    Approval,
+    Question,
+    Settings,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum FloatingPreview {
+    Entrance,
+    Collapse,
+    Settled,
+}
+
 enum Show {
+    Ruppy(RuppyPreview),
+    Floating(FloatingPreview),
     LiveCollaborators,
     LiveDraft,
     Tab(RibbonTab),
@@ -115,6 +132,29 @@ impl UiShots {
             ];
             return UiShots { dir, shots, i: 0, t: 0, queue: Vec::new(), asked: false, rects: Default::default(), view_baseline: None, done: false };
         }
+        // RUSTUDIO_UI_SHOTS=ruppy: deterministic agent states, with all Ruppy
+        // network entry points disabled by Ruppy::begin_ui_preview.
+        if std::env::var("RUSTUDIO_UI_SHOTS").as_deref() == Ok("ruppy") {
+            let _ = std::fs::create_dir_all(&dir);
+            let shots = [
+                ("ruppy-chat", RuppyPreview::Chat),
+                ("ruppy-approval", RuppyPreview::Approval),
+                ("ruppy-question", RuppyPreview::Question),
+                ("ruppy-settings", RuppyPreview::Settings),
+            ].into_iter().map(|(n, p)| (n.into(), Show::Ruppy(p))).collect();
+            return UiShots { dir, shots, i: 0, t: 0, queue: Vec::new(), asked: false, rects: Default::default(), view_baseline: None, done: false };
+        }
+        // RUSTUDIO_UI_SHOTS=floating: real in-viewport Explorer + Properties
+        // during entrance, half-way through collapse, and settled expanded.
+        if std::env::var("RUSTUDIO_UI_SHOTS").as_deref() == Ok("floating") {
+            let _ = std::fs::create_dir_all(&dir);
+            let shots = vec![
+                ("floating-entrance".to_string(), Show::Floating(FloatingPreview::Entrance)),
+                ("floating-collapse".to_string(), Show::Floating(FloatingPreview::Collapse)),
+                ("floating-expanded".to_string(), Show::Floating(FloatingPreview::Settled)),
+            ];
+            return UiShots { dir, shots, i: 0, t: 0, queue: Vec::new(), asked: false, rects: Default::default(), view_baseline: None, done: false };
+        }
         // RUSTUDIO_UI_SHOTS=output: the Output after Studio's test script.
         if std::env::var("RUSTUDIO_UI_SHOTS").as_deref() == Ok("output") {
             let _ = std::fs::create_dir_all(&dir);
@@ -136,8 +176,32 @@ impl UiShots {
     }
 
     pub fn inject(&mut self, raw: &mut RawInput) {
+        // Check the set, not `shots.get(i)`: after the last PNG `i == len()` for
+        // one closing frame, and falling back to wall time there would move
+        // egui's clock backwards (emath's History asserts).
+        if matches!(self.shots.first(), Some((_, Show::Floating(_)))) {
+            // A fixed 60 Hz timeline captures the same point of the spring on
+            // a fast GPU and on llvmpipe. Ten virtual seconds between shots
+            // flush any previous shot's native egui animations.
+            raw.time = Some(1_000.0 + self.i as f64 * 10.0 + self.t as f64 / 60.0);
+            raw.predicted_dt = 1.0 / 60.0;
+        }
         raw.events.extend(self.queue.drain(..));
         raw.focused = true;
+    }
+
+    /// Pre-dock action for `RustudioApp::frame`: floating tabs must leave the
+    /// dock before `DockArea` paints, or their widget IDs cross layers in-pass.
+    /// `t == 0` is armed by `ui_shots_tick` at the end of warm-up frame 30;
+    /// pre-dock actions start on the following frame (`t == 1`).
+    pub(crate) fn floating_tick(&self) -> Option<(u32, FloatingPreview)> {
+        if self.done || self.t == 0 {
+            return None;
+        }
+        match self.shots.get(self.i) {
+            Some((_, Show::Floating(preview))) => Some((self.t, *preview)),
+            _ => None,
+        }
     }
 }
 
@@ -284,6 +348,43 @@ impl Editor {
                 } else {self.error("The marked live script UI probe is unavailable");}
             }
 
+            (0, Show::Ruppy(preview)) => {
+                use crate::ruppy::{Msg, Role};
+                use crate::ruppy_tools::protocol::ToolCall;
+                use serde_json::json;
+                self.ruppy.begin_ui_preview("Preview Builder");
+                self.ruppy_window.begin_ui_preview(if matches!(preview, RuppyPreview::Settings) {
+                    crate::ruppy_window::Tab::Settings
+                } else {
+                    crate::ruppy_window::Tab::Chats
+                });
+                match preview {
+                    RuppyPreview::Chat => {
+                        self.ruppy.messages.push(Msg::new(Role::User, "Add a server script that prints when the checkpoint is ready.".into()));
+                        self.ruppy.messages.push(Msg::new(Role::Assistant, "I added **CheckpointServer** and checked its Luau syntax.\n\n```luau\nprint(\"Checkpoint ready\")\n```\n\nRun a bounded Play test when you're ready.".into()));
+                    }
+                    RuppyPreview::Approval => {
+                        self.ruppy.messages.push(Msg::new(Role::User, "Remove the obsolete Baseplate.".into()));
+                        let arguments = json!({"paths":["game.Workspace.Baseplate"],"expected_revision":self.game.doc.revision});
+                        let raw_json = json!({"ruppy_tool":"delete_instances","arguments":arguments}).to_string();
+                        let call = ToolCall { id: "preview-delete".into(), name: "delete_instances".into(), arguments };
+                        self.ruppy.begin_ui_tool_preview(self.game.doc.id, call, &raw_json);
+                        crate::ruppy_tools::tick(self, ctx);
+                    }
+                    RuppyPreview::Question => {
+                        self.ruppy.messages.push(Msg::new(Role::User, "Make the checkpoint award something.".into()));
+                        let arguments = json!({"question":"What should touching the checkpoint award?","options":[{"id":"coins","label":"10 coins","description":"Add to a leaderstats Coins value."},{"id":"speed","label":"Temporary speed","description":"Boost WalkSpeed for 5 seconds."}],"allow_custom":true});
+                        let raw_json = json!({"ruppy_tool":"ask_user","arguments":arguments}).to_string();
+                        let call = ToolCall { id: "preview-question".into(), name: "ask_user".into(), arguments };
+                        self.ruppy.begin_ui_tool_preview(self.game.doc.id, call, &raw_json);
+                        crate::ruppy_tools::tick(self, ctx);
+                    }
+                    RuppyPreview::Settings => {}
+                }
+                if !matches!(preview, RuppyPreview::Settings) {
+                    self.ruppy_window.sync_ui_preview(&self.ruppy);
+                }
+            },
             (0, Show::Props(which)) => {
                 let target = self.ui_shots_reference(which);
                 self.ui.panel_requests.push((crate::app::Tab::Explorer, Some(false)));
@@ -387,7 +488,21 @@ impl Editor {
                     s.queue.push(Event::PointerMoved(Pos2::new(p.x + 2.0, p.y)));
                 }
             }
-            (8, show) if !s.asked && !matches!(show, Show::OutputRun) => {
+            (20, Show::Ruppy(_)) if !s.asked => {
+                s.asked = true;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(Default::default()));
+            }
+            (t, Show::Floating(preview)) if !s.asked
+                && t == (match *preview {
+                    FloatingPreview::Entrance => 5,  // four frames after t=1 setup
+                    FloatingPreview::Collapse => 14, // two frames after t=12 toggle (~48%)
+                    FloatingPreview::Settled => 13,
+                }) =>
+            {
+                s.asked = true;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(Default::default()));
+            }
+            (8, show) if !s.asked && !matches!(show, Show::OutputRun | Show::Ruppy(_) | Show::Floating(_)) => {
                 s.asked = true;
                 ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(Default::default()));
             }
@@ -413,9 +528,19 @@ impl Editor {
                     info.insert("anchor".into(), rect_json(*r));
                 }
             }
-            for k in ["test.type", "account", "explorer.search", "props.panel", "output.panel", "brick.popup", "color.dialog", "props.slider", "props.spin"] {
+            for k in ["test.type", "account", "explorer.search", "props.panel", "output.panel", "brick.popup", "color.dialog", "props.slider", "props.spin", "ruppy.window"] {
                 if let Some(r) = self.ui_rects.get(k) {
                     info.insert(k.into(), rect_json(*r));
+                }
+            }
+            let interaction_keys: &[&str] = match show {
+                Show::Ruppy(RuppyPreview::Approval) => &["ruppy.approval.card", "ruppy.approval.summary", "ruppy.approval.actions"],
+                Show::Ruppy(RuppyPreview::Question) => &["ruppy.question.card", "ruppy.question.prompt", "ruppy.question.option"],
+                _ => &[],
+            };
+            for k in interaction_keys {
+                if let Some(r) = self.ui_rects.get(*k) {
+                    info.insert((*k).into(), rect_json(*r));
                 }
             }
             info.insert("window".into(), serde_json::json!([image.size[0], image.size[1]]));

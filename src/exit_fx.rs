@@ -426,14 +426,11 @@ pub(crate) fn fade_shape(shape: &mut Shape, a: f32) {
             r.blur_width *= a;
         }
         Shape::Text(t) => {
-            // The tessellator applies this to every glyph vertex, so the text
-            // fades without touching the galley it shares with the live UI.
+            // Applied after fallback/override resolution by the tessellator:
+            // fading those colours as well would multiply glyph alpha twice.
+            // The galley stays shared with the font cache and the live UI.
             t.opacity_factor *= a;
             t.underline = fade_stroke(t.underline, a);
-            t.fallback_color = fade(t.fallback_color, a);
-            if let Some(c) = t.override_text_color {
-                t.override_text_color = Some(fade(c, a));
-            }
         }
         Shape::Mesh(m) => {
             let mesh = std::sync::Arc::make_mut(m);

@@ -702,6 +702,13 @@ impl Game {
         self.play.as_ref()?.saved_doc.as_ref()
     }
 
+    /// Identity of the Edit document that Stop restores. While Play shows a
+    /// server/client copy (or a worker presentation), `self.doc.id` identifies
+    /// that copy; this ID stays bound to the place being edited.
+    pub fn edit_document_id(&self) -> u64 {
+        self.play_saved_doc().map_or(self.doc.id, |doc| doc.id)
+    }
+
     pub fn play_saved_doc_mut(&mut self) -> Option<&mut Document> {
         self.play.as_mut()?.saved_doc.as_mut()
     }

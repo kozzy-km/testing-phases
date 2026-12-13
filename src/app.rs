@@ -789,6 +789,18 @@ impl RustudioApp {
             // Worst case for drawing: the whole place in view.
             ed.frame_all();
         }
+        // RUSTUDIO_BENCH_RUPPY=1: include a settled, realistic Ruppy sheet in
+        // --bench. begin_ui_preview disables auth/quota/chat networking, and
+        // the normal 3 s warm-up settles window/message entrance animations.
+        if ed.harness.run.bench.is_some() && std::env::var_os("RUSTUDIO_BENCH_RUPPY").is_some() {
+            use crate::ruppy::{Msg, Role};
+            ed.ruppy.begin_ui_preview("Bench Preview");
+            ed.ruppy_window.begin_ui_preview(crate::ruppy_window::Tab::Chats);
+            for i in 0..4 {
+                ed.ruppy.messages.push(Msg::new(Role::User, format!("Check checkpoint module {} and explain the result.", i + 1)));
+                ed.ruppy.messages.push(Msg::new(Role::Assistant, format!("Checked **Checkpoint{}**; syntax is valid.\n\n```luau\nlocal enabled = true\nreturn {{ enabled = enabled }}\n```\n\nNo Output errors were observed in the bounded test window.", i + 1)));
+            }
+        }
         // Nothing to open: the Start Page, as Studio starts. Test and harness
         // runs (and RUSTUDIO_NO_START_PAGE=1) go straight to the editor.
         let plain = ed.harness.plain();
@@ -4704,8 +4716,13 @@ impl TabViewer for Viewer<'_> {
             crate::panel_fx::enter(ui, tab.key())
         };
         let base_opacity = ui.opacity();
-        if ramp < 1.0 {
-            ui.set_opacity(base_opacity * crate::panel_fx::opacity(ramp));
+        let paint_opacity = base_opacity * crate::panel_fx::opacity(ramp);
+        let cached_docked_panel = self.window.is_none()
+            && matches!(tab, Tab::Explorer | Tab::Properties | Tab::Output);
+        // Retained dock panels apply this alpha when they replay their neutral
+        // snapshot (src/panel_cache.rs); other tabs paint it directly.
+        if ramp < 1.0 && !cached_docked_panel {
+            ui.set_opacity(paint_opacity);
         }
         match tab {
             Tab::Viewport => {
@@ -4728,11 +4745,11 @@ impl TabViewer for Viewer<'_> {
                 }
                 self.ed.viewport_ui(ui);
             }
-            Tab::Explorer if self.window.is_none() => self.ed.docked_panel(ui, *tab, Editor::explorer_ui),
+            Tab::Explorer if self.window.is_none() => self.ed.docked_panel(ui, *tab, Editor::explorer_ui, paint_opacity),
             Tab::Explorer => self.ed.explorer_ui(ui),
-            Tab::Properties if self.window.is_none() => self.ed.docked_panel(ui, *tab, Editor::properties_ui),
+            Tab::Properties if self.window.is_none() => self.ed.docked_panel(ui, *tab, Editor::properties_ui, paint_opacity),
             Tab::Properties => self.ed.properties_ui(ui),
-            Tab::Output if self.window.is_none() => self.ed.docked_panel(ui, *tab, Editor::output_ui),
+            Tab::Output if self.window.is_none() => self.ed.docked_panel(ui, *tab, Editor::output_ui, paint_opacity),
             Tab::Output => self.ed.output_ui(ui),
             Tab::AvatarSettings => self.ed.avatar_settings_ui(ui),
             Tab::TerrainEditor => self.ed.terrain_editor_ui(ui),
@@ -5368,6 +5385,210 @@ impl RustudioApp {
         }
     }
 
+    /// Shared by the floating motion bench and its visual captures. Moving the
+    /// tabs before `DockArea` paints is essential: moving afterwards registers
+    /// the same widget IDs on Background and Middle in one pass (egui asserts).
+    fn stage_floating_harness_panels(&mut self, ctx: &egui::Context) {
+        rustudio_core::rustudio_settings::set_mobile_floating_windows(true);
+        self.mobile_windows.set_touch_mode(true);
+        crate::panels::record_homes(&self.dock, &mut self.panels.homes);
+        let screen = crate::ui_bounds::window_rect(ctx);
+        let bounds = egui::Rect::from_min_max(
+            screen.min + egui::vec2(0.0, 140.0),
+            screen.max - egui::vec2(0.0, 40.0),
+        );
+        for tab in [Tab::Explorer, Tab::Properties] {
+            if let Some(at) = self.dock.find_tab(&tab) {
+                if let Some(tab) = self.dock.remove_tab(at) {
+                    let title = tab.title().to_string();
+                    self.mobile_windows.open_or_focus(tab, title, bounds);
+                }
+            }
+        }
+    }
+
+    /// Pre-dock half of `RUSTUDIO_UI_SHOTS=floating` (the other half schedules
+    /// screenshots in `Editor::ui_shots_tick`). A virtual 60 Hz clock in
+    /// `UiShots::inject` makes each frame index the same point of the spring on
+    /// hardware and llvmpipe alike.
+    fn drive_ui_shots_floating(&mut self, ctx: &egui::Context) {
+        use crate::ui_shots::FloatingPreview;
+        let Some((t, preview)) = self
+            .ed
+            .harness
+            .ui_shots
+            .as_ref()
+            .and_then(|shots| shots.floating_tick())
+        else {
+            return;
+        };
+        match (t, preview) {
+            (1, FloatingPreview::Entrance) => {
+                self.stage_floating_harness_panels(ctx);
+                let workspace = self.ed.game.doc.default_parent();
+                self.ed.select(vec![workspace]);
+            }
+            (1, FloatingPreview::Collapse | FloatingPreview::Settled) => {
+                self.stage_floating_harness_panels(ctx);
+                for tab in [Tab::Explorer, Tab::Properties] {
+                    let id = tab.key().to_string();
+                    if let Some(window) = self
+                        .mobile_windows
+                        .windows_mut()
+                        .iter_mut()
+                        .find(|window| window.id == id)
+                    {
+                        window.collapsed = false;
+                    }
+                    // Start these shots from the exact expanded pole rather
+                    // than depending on how many frames the last PNG took.
+                    let _ = ctx.animate_bool_with_time(egui::Id::new(("mw_appear", &id)), true, 0.0);
+                    let _ = ctx.animate_bool_with_time(egui::Id::new(("mw_expand", &id)), true, 0.0);
+                }
+            }
+            (12, FloatingPreview::Collapse) => {
+                self.mobile_windows.toggle_collapse(Tab::Explorer.key());
+                crate::motion::mark_ui_anim(ctx);
+            }
+            _ => {}
+        }
+
+        if matches!(
+            (t, preview),
+            (5, FloatingPreview::Entrance)
+                | (14, FloatingPreview::Collapse)
+                | (13, FloatingPreview::Settled)
+        ) {
+            assert!(
+                self.mobile_windows.contains_tab(&Tab::Explorer)
+                    && self.mobile_windows.contains_tab(&Tab::Properties),
+                "floating capture {name:?} reached its shutter with docked panels",
+                name = match preview {
+                    FloatingPreview::Entrance => "entrance",
+                    FloatingPreview::Collapse => "collapse",
+                    FloatingPreview::Settled => "expanded",
+                },
+            );
+            let id = Tab::Explorer.key().to_string();
+            let collapsed = self.mobile_windows.get(&id).expect("floating Explorer").collapsed;
+            let appear = crate::motion::spring_value(
+                ctx,
+                egui::Id::new(("mw_appear", &id)),
+                true,
+                crate::motion::WINDOW,
+            );
+            let expand = crate::motion::spring_value(
+                ctx,
+                egui::Id::new(("mw_expand", &id)),
+                !collapsed,
+                crate::motion::PANEL,
+            );
+            match preview {
+                FloatingPreview::Entrance => assert!(
+                    (0.4..0.95).contains(&appear),
+                    "entrance shutter must catch partial clip, got {appear}"
+                ),
+                FloatingPreview::Collapse => assert!(
+                    (0.15..0.85).contains(&expand),
+                    "collapse shutter must catch partial clip, got {expand}"
+                ),
+                FloatingPreview::Settled => assert!(
+                    appear == 1.0 && expand == 1.0,
+                    "expanded shutter caught unsettled springs: appear={appear}, expand={expand}"
+                ),
+            }
+        }
+    }
+
+    /// `RUSTUDIO_BENCH_UI_MOTION=ribbon|settings|panels|floating`: keep a real UI transition
+    /// running throughout `--bench`'s measured window. A still Ruppy sheet or a
+    /// turning camera cannot measure the chrome-animation fast paths: the former
+    /// never animates and the latter changes the world signature every frame.
+    /// Combine with `RUSTUDIO_BENCH_STILL=1` to hold the world and camera fixed.
+    fn drive_bench_ui_motion(&mut self, ctx: &egui::Context) {
+        if self.ed.harness.run.bench.is_none() {
+            return;
+        }
+        let Ok(mode) = std::env::var("RUSTUDIO_BENCH_UI_MOTION") else { return };
+        if mode.is_empty() {
+            return;
+        }
+        let warmup = self.ed.harness.run.bench.as_ref().map_or(3.0, |b| b.warmup);
+        thread_local! {
+            static START: std::cell::Cell<Option<std::time::Instant>> = const { std::cell::Cell::new(None) };
+            static LAST_STEP: std::cell::Cell<u64> = const { std::cell::Cell::new(u64::MAX) };
+        }
+        let now = std::time::Instant::now();
+        let start = START.with(|s| match s.get() {
+            Some(at) => at,
+            None => {
+                s.set(Some(now));
+                now
+            }
+        });
+        let elapsed = now.duration_since(start).as_secs_f32();
+        if elapsed < warmup {
+            // Set up the real layout before measuring, so warm-up settles fonts,
+            // the world texture and the panels that remain on screen.
+            if mode == "panels" && LAST_STEP.with(|last| last.get() == u64::MAX) {
+                self.ed.ui.panel_requests.push((Tab::Output, Some(true)));
+                LAST_STEP.with(|last| last.set(u64::MAX - 1));
+                ctx.request_repaint();
+            } else if mode == "floating" && LAST_STEP.with(|last| last.get() == u64::MAX) {
+                self.stage_floating_harness_panels(ctx);
+                LAST_STEP.with(|last| last.set(u64::MAX - 1));
+                ctx.request_repaint();
+            }
+            return;
+        }
+        if LAST_STEP.with(|last| last.get() == u64::MAX - 1) {
+            LAST_STEP.with(|last| last.set(u64::MAX));
+        }
+        let active = elapsed - warmup;
+        let period = match mode.as_str() {
+            "ribbon" => 0.34,
+            "settings" => 0.42,
+            "panels" | "floating" => 0.52,
+            _ => return,
+        };
+        let step = (active / period) as u64;
+        if !LAST_STEP.with(|last| last.replace(step) != step) {
+            return;
+        }
+        match mode.as_str() {
+            "ribbon" => {
+                self.ed.ui.tab = if step % 2 == 0 {
+                    crate::studio_ui::RibbonTab::Avatar
+                } else {
+                    crate::studio_ui::RibbonTab::Ui
+                };
+            }
+            "settings" => {
+                let dialog = &mut self.ed.ui.studio_settings;
+                if step == 0 || !dialog.open {
+                    dialog.open_at("graphics", false);
+                } else {
+                    let page = if step % 2 == 0 {
+                        crate::studio_settings::SECTION_GRAPHICS
+                    } else {
+                        crate::studio_settings::SECTION_INTERFACE
+                    };
+                    dialog.set_section(page);
+                }
+            }
+            "panels" => {
+                self.ed.ui.panel_requests.push((Tab::Explorer, None));
+            }
+            "floating" => {
+                self.mobile_windows.toggle_collapse(Tab::Explorer.key());
+            }
+            _ => return,
+        }
+        ctx.request_repaint();
+        // The state changed before any animation driver has drawn this frame.
+        crate::motion::mark_ui_anim(ctx);
+    }
+
     /// One frame, in eframe's window or offscreen (src/offscreen.rs).
     pub fn frame(&mut self, ui: &mut egui::Ui) {
         // Settings > Interface > Setup wizard asked to run it again. One atomic
@@ -5393,6 +5614,8 @@ impl RustudioApp {
         let _frame_scope = rustudio_core::bench::scope("frame");
         rustudio_core::sim_clock::advance();
         let ctx = ui.ctx().clone();
+        self.drive_bench_ui_motion(&ctx);
+        self.drive_ui_shots_floating(&ctx);
         self.watchdog.begin(ctx.input(|i| !i.viewport().minimized.unwrap_or(false)) && (self.ed.game.play.is_some() || self.ed.harness.run.screenshot.is_some()));
         // The panels end above the soft keyboard while a field is typed in
         // — except a game's TextBox: the keyboard then lies over the
@@ -6650,7 +6873,9 @@ impl RustudioApp {
                 // target) instead of re-rendering and realloc every texture on
                 // the toggle frame — the one frame panel_fx's entrance marks
                 // cannot cover, because the panel was not drawn this frame.
-                crate::motion::mark_ui_anim(&ctx);
+                // Layout motion lasts only for this reflow (and the next frame),
+                // unlike the entrance fade that follows it.
+                crate::motion::mark_layout_anim(&ctx);
                 rustudio_core::dev_log::event(
                     rustudio_core::dev_log::Area::Ui,
                     format!("{} {}", if open { "opened" } else { "closed" }, tab.title()),

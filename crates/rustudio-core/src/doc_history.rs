@@ -60,6 +60,17 @@ struct Recording {
     changes: Vec<Change>,
 }
 
+/// Opaque native-edit checkpoint (see `Document::edit_checkpoint`).
+pub struct EditCheckpoint {
+    undo_len: usize,
+    redo: Vec<Command>,
+    /// Redo commands for Create/Remove point at instances in limbo. A new
+    /// tentative edit clears redo and GCs those instances, so commands alone
+    /// are not a complete checkpoint. Skip this clone when redo is empty.
+    limbo: Option<rbx_dom_weak::WeakDom>,
+    was_clean: bool,
+}
+
 #[derive(Debug, Default)]
 pub struct History {
     pending: Vec<Change>,
@@ -383,6 +394,50 @@ impl Document {
         self.push(label, changes, None);
     }
 
+    /// Folds editor commands made since `checkpoint` into one named undo step.
+    /// Used by native agent transactions after every operation has succeeded;
+    /// the changes and journal marks themselves are left untouched.
+    pub fn fold_undo_since(&mut self, checkpoint: usize, label: &str) {
+        if self.undo.len() <= checkpoint {
+            return;
+        }
+        let tail = self.undo.split_off(checkpoint);
+        let sel_before = tail.first().map(|c| c.sel_before.clone()).unwrap_or_else(|| self.selection.clone());
+        let changes = tail.into_iter().flat_map(|c| c.changes).collect();
+        self.push(label, changes, None);
+        if let Some(last) = self.undo.last_mut() {
+            last.sel_before = sel_before;
+        }
+    }
+
+    /// Captures enough history to make a native multi-operation edit atomic.
+    pub fn edit_checkpoint(&self) -> EditCheckpoint {
+        EditCheckpoint {
+            undo_len: self.undo.len(),
+            redo: self.redo.clone(),
+            limbo: (!self.redo.is_empty()).then(|| self.limbo.clone()),
+            was_clean: !self.dirty(),
+        }
+    }
+
+    /// Rolls back to `checkpoint`, restoring the redo stack that the first
+    /// tentative edit cleared and preserving whether the place was clean.
+    /// Journal revisions stay monotonic so renderer/cache invalidation is safe.
+    pub fn rollback_edit(&mut self, checkpoint: EditCheckpoint) {
+        while self.undo.len() > checkpoint.undo_len {
+            let _ = self.undo();
+        }
+        self.redo = checkpoint.redo;
+        if let Some(limbo) = checkpoint.limbo {
+            // Also drops tentative Creates that the undos above moved to limbo.
+            self.limbo = limbo;
+        }
+        self.gc_limbo();
+        if checkpoint.was_clean {
+            self.mark_saved_at(self.revision);
+        }
+    }
+
     /// Moves `r` under `parent` without recording it (a live drag; the
     /// step comes from `record_changes`). Returns its parent before.
     pub fn reparent_live(&mut self, r: Ref, parent: Ref) -> Option<Ref> {
@@ -603,5 +658,58 @@ impl Document {
     /// The step label the editor shows (a recording's display name).
     pub fn undo_display(&self) -> Option<&str> {
         self.undo.last().map(|c| c.display.as_deref().unwrap_or(&c.label))
+    }
+}
+
+#[cfg(test)]
+mod edit_checkpoint_tests {
+    use super::*;
+    use rbx_dom_weak::InstanceBuilder;
+
+    fn folder(doc: &mut Document, name: &str) -> Ref {
+        let root = doc.dom.root_ref();
+        let workspace = doc.find_child(root, "Workspace").unwrap();
+        doc.insert(workspace, InstanceBuilder::new("Folder").with_name(name))
+    }
+
+    #[test]
+    fn rollback_restores_clean_state_and_the_previous_redo_stack() {
+        let mut doc = Document::new_place();
+        let a = folder(&mut doc, "A");
+        let b = folder(&mut doc, "B");
+        assert!(doc.undo().is_some()); // B waits in redo; A remains live.
+        assert!(doc.dom.get_by_ref(b).is_none());
+        doc.mark_saved_at(doc.revision);
+        let before_revision = doc.revision;
+        let redo_label = doc.can_redo().map(str::to_string);
+        let checkpoint = doc.edit_checkpoint();
+        let tentative = folder(&mut doc, "TentativeFolder");
+        doc.rename(a, "Tentative");
+        assert!(doc.dirty());
+        assert!(doc.can_redo().is_none(), "a new edit normally clears redo");
+        doc.rollback_edit(checkpoint);
+        assert_eq!(doc.dom.get_by_ref(a).unwrap().name, "A");
+        assert!(doc.dom.get_by_ref(tentative).is_none());
+        assert!(doc.limbo.get_by_ref(tentative).is_none(), "aborted Creates must not leak into limbo");
+        assert!(!doc.dirty());
+        assert_eq!(doc.can_redo().map(str::to_string), redo_label);
+        assert!(doc.revision > before_revision, "cache invalidation revisions never move backwards");
+        assert!(doc.redo().is_some());
+        assert!(doc.dom.get_by_ref(b).is_some(), "the pre-transaction redo still works");
+    }
+
+    #[test]
+    fn rollback_keeps_an_already_dirty_document_dirty_and_preserves_earlier_undo() {
+        let mut doc = Document::new_place();
+        doc.mark_saved_at(doc.revision);
+        let a = folder(&mut doc, "A");
+        assert!(doc.dirty());
+        let earlier_undo = doc.can_undo().map(str::to_string);
+        let checkpoint = doc.edit_checkpoint();
+        doc.rename(a, "Tentative");
+        doc.rollback_edit(checkpoint);
+        assert_eq!(doc.dom.get_by_ref(a).unwrap().name, "A");
+        assert!(doc.dirty());
+        assert_eq!(doc.can_undo().map(str::to_string), earlier_undo);
     }
 }

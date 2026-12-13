@@ -156,7 +156,30 @@ pub fn ui_anim_marked(ctx: &Context) -> bool {
 /// Either slot: the frame is animating, whether the mark landed before or after
 /// the viewport drew. Order-independent, and inclusive at both ends.
 pub fn ui_anim_now(ctx: &Context) -> bool {
-    ui_anim_frame(ctx) || ui_anim_marked(ctx)
+    ui_anim_frame(ctx) || ui_anim_marked(ctx) || ctx.rforge_ui_anim_now()
+}
+
+/// Mark motion that continuously changes panel layout geometry (the ribbon
+/// height chase, a panel toggle's one-frame reflow, a dock separator or a
+/// floating resize grip). This is deliberately narrower than [`mark_ui_anim`]:
+/// a hover, drag or fixed-size floating spring can rigid-replay its snapshot.
+pub(crate) fn mark_layout_anim(ctx: &Context) {
+    mark_ui_anim(ctx);
+    if !enabled() {
+        return;
+    }
+    ctx.data_mut(|d| d.insert_temp(Id::new("rforge_layout_anim_next"), true));
+}
+
+/// Either slot of the dock-layout motion signal. Unlike `ui_anim_now`, unrelated
+/// chrome motion must not put the panel cache into its no-capture resize path.
+pub(crate) fn layout_anim_now(ctx: &Context) -> bool {
+    ctx.data(|d| {
+        d.get_temp::<bool>(Id::new("rforge_layout_anim_current")).unwrap_or(false)
+            || d.get_temp::<bool>(Id::new("rforge_layout_anim_next")).unwrap_or(false)
+            || d.get_temp::<bool>(Id::new("egui_dock_separator_dragged_this_frame")).unwrap_or(false)
+            || d.get_temp::<bool>(Id::new("egui_dock_separator_dragged")).unwrap_or(false)
+    })
 }
 
 /// End-of-frame swap: this frame's marks become the next frame's signal, and the
@@ -166,6 +189,9 @@ pub fn end_ui_anim_frame(ctx: &Context) {
         let next = d.get_temp::<bool>(Id::new("rforge_ui_anim_next")).unwrap_or(false);
         d.insert_temp(Id::new("rforge_ui_anim_current"), next);
         d.insert_temp(Id::new("rforge_ui_anim_next"), false);
+        let layout = d.get_temp::<bool>(Id::new("rforge_layout_anim_next")).unwrap_or(false);
+        d.insert_temp(Id::new("rforge_layout_anim_current"), layout);
+        d.insert_temp(Id::new("rforge_layout_anim_next"), false);
     });
 }
 
@@ -703,6 +729,58 @@ mod tests {
         mark_ui_anim(&c2);
         let before = ui_anim_now(&c2);
         assert!(after && before, "either slot means the frame is animating");
+    }
+
+    #[test]
+    fn dock_layout_motion_is_distinct_from_general_ui_motion() {
+        let _pin = test_support::pin(true);
+        let c = Context::default();
+        mark_ui_anim(&c);
+        assert!(ui_anim_now(&c));
+        assert!(!layout_anim_now(&c), "a hover or fade does not resize the dock");
+
+        let c = Context::default();
+        mark_layout_anim(&c);
+        assert!(ui_anim_now(&c), "layout motion also rests the 3D viewport");
+        assert!(layout_anim_now(&c));
+        end_ui_anim_frame(&c);
+        assert!(layout_anim_now(&c), "the reflow reaches panels drawn next frame");
+        end_ui_anim_frame(&c);
+        assert!(!layout_anim_now(&c), "a one-shot reflow does not stick");
+    }
+
+    #[test]
+    fn native_egui_animations_publish_ui_only_motion() {
+        let _pin = test_support::pin(true);
+        let c = Context::default();
+        let bool_id = Id::new("native_scrollbar_test");
+        let value_id = Id::new("native_value_test");
+        let first = c.run_ui(egui::RawInput { time: Some(0.0), ..Default::default() }, |_| {
+            assert_eq!(c.animate_bool_with_time(bool_id, true, 0.2), 1.0);
+            assert_eq!(c.animate_value_with_time(value_id, 0.0, 0.2), 0.0);
+        });
+        first.drop_without_applying_deltas();
+        end_ui_anim_frame(&c);
+
+        let moving = c.run_ui(egui::RawInput { time: Some(0.02), ..Default::default() }, |_| {
+            let b = c.animate_bool_with_time(bool_id, false, 0.2);
+            assert!(0.0 < b && b < 1.0, "the native bool must be in flight: {b}");
+            assert_ne!(c.animate_value_with_time(value_id, 1.0, 0.2), 1.0);
+            assert!(ui_anim_now(&c), "egui's own repaint must carry the UI-only signal");
+            assert!(!layout_anim_now(&c), "widget animation is not dock reflow");
+        });
+        moving.drop_without_applying_deltas();
+
+        // No editor `end_ui_anim_frame` hook here (the standalone Player does
+        // not have one): the pass stamp carries once, then expires by itself.
+        let carry = c.run_ui(egui::RawInput { time: Some(0.04), ..Default::default() }, |_| {
+            assert!(ui_anim_now(&c), "the following pass still sees the native animation");
+        });
+        carry.drop_without_applying_deltas();
+        let quiet = c.run_ui(egui::RawInput { time: Some(0.06), ..Default::default() }, |_| {
+            assert!(!ui_anim_now(&c), "a native animation mark must never stick on");
+        });
+        quiet.drop_without_applying_deltas();
     }
 
     #[test]

@@ -82,6 +82,7 @@ Use `cargo check --workspace --all-targets` and `cargo test --workspace` to chec
 | `crates/rustudio-engine/src/runtime.rs`, `crates/rustudio-engine/src/ltypes.rs` | Luau runtime: Instance API, signals, scheduler; Roblox datatypes |
 | `crates/rustudio-player/src/play.rs`, `crates/rustudio-physics/src/physics.rs` | Play / Run / Stop, character, rapier3d physics; `physics::move_humanoid` is Studio's Humanoid controller (floor rays, hip spring, body box; docs/MECHANICS.md "Round 22") |
 | `src/script_editor.rs` | script tabs: highlighting, line numbers, syntax check |
+| `src/ruppy.rs`, `src/ruppy_window.rs`, `src/ruppy_tools/` | Ruppy SSE/chat UI, Settings, tool protocol/state machine, native transactions and disposable Luau sandbox; see [RUPPY.md](RUPPY.md) |
 | `crates/rustudio-engine/src/replicate.rs` | server → client copy and per-frame replication |
 | `crates/rustudio-engine/src/rig.rs`, `crates/rustudio-engine/src/avatar.rs` | R15 / R6 rigs, posing from Motor6D.Transform, states; avatar loading and dressing |
 | `crates/rustudio-core/src/default_scripts.rs` | Roblox's default player / character scripts, read from the Studio install at Play |

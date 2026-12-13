@@ -3,6 +3,22 @@
 ## Unreleased
 
 ### Fixed
+- **UI animations could still re-render the stationary 3D world and reflow panel
+  text every frame.** egui's own animations (scroll bars, collapsing headers,
+  windows and direct `animate_bool` / `animate_value` callers) now publish a
+  self-expiring UI-motion pass stamp, including in the standalone Player, which
+  has no editor frame-swap hook. Manual backdrop/page drivers in Studio Settings,
+  Changelog and Language Picker mark their whole travel rather than only the
+  shorter window fade. Dock-panel capture deferral now uses a separate
+  `layout_anim` signal (ribbon chase, toggle reflow, separator drag) instead of
+  any UI animation, so a hover or unrelated fade no longer keeps old-geometry
+  panels redrawing after a single reflow. Android-style floating springs lay
+  their body out at its expanded size and animate clip + 2D translation + alpha;
+  the panel cache replays that rigid motion with live paint and hit-target
+  clipping (and never across dock/floating layers) instead of re-wrapping,
+  toggling scroll bars and double-tessellating the body at every spring size.
+  Real animated-UI bench loops (`RUSTUDIO_BENCH_UI_MOTION`) cover ribbon,
+  Settings, docked toggles and floating collapse/expand in the desktop harness.
 - **The colour pickers could not be moved.** Opening a Frame's BackgroundColor
   showed a Select Color dialog pinned to the centre of the screen, covering the
   very part you were trying to preview, with no way to shift it. The dialog now
@@ -53,6 +69,18 @@
   docs/PERF_AUDIT.md §H7.
 
 ### Added
+- **Ruppy can now work as a checked Studio agent.** Its 25 native tools inspect
+  Explorer, scripts, references, schemas and Output; create and patch Luau with
+  SHA-256 conflict checks; build or update transactional scene hierarchies; edit
+  properties, move, clone and delete with revision checks; navigate Studio; ask
+  structured questions; run Luau in a disposable offline sandbox; and verify
+  changes with bounded Play tests. Place edits ask first by default, Live Team
+  Create structural broadcasts require a separate permission, and Ruppy's undo
+  never consumes a person's later action. Turns are bound to the open document,
+  large tool payloads are compacted without losing patch hashes, and stopping a
+  turn cancels both local work and its HTTP stream. The chat, approvals,
+  questions, activity states and Settings are localized in all 10 languages;
+  see [docs/RUPPY.md](docs/RUPPY.md).
 - **The floating panels drag with a spring.** Dragging a floating window (or its
   release) integrates it with an underdamped spring instead of pinning it 1:1 to
   the pointer: the window trails the finger slightly and settles with a hint of

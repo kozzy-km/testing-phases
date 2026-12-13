@@ -367,6 +367,86 @@ pub fn with_main_identity<R>(lua: &Lua, id: u8, f: impl FnOnce() -> R) -> R {
     f()
 }
 
+// ------------------------------------------------------- disposable sandboxes
+
+/// Extra restrictions for Ruppy's disposable, game-identity VM. This lives in
+/// the engine security layer rather than in Lua globals: replacing or hiding a
+/// global alone would not stop a reached service from doing network or bulk
+/// native work, and Instance allocations live in Rust's Document, not the Lua
+/// heap.
+#[derive(Debug, Clone, Copy)]
+pub struct SandboxPolicy {
+    pub max_created_instances: usize,
+}
+
+impl SandboxPolicy {
+    pub fn install(lua: &Lua, max_created_instances: usize) {
+        lua.set_app_data(Self { max_created_instances });
+        lua.set_app_data(SandboxCreated(0));
+    }
+}
+
+struct SandboxCreated(usize);
+
+fn sandbox(lua: &Lua) -> Option<SandboxPolicy> {
+    lua.app_data_ref::<SandboxPolicy>().map(|p| *p)
+}
+
+pub fn sandbox_enabled(lua: &Lua) -> bool {
+    sandbox(lua).is_some()
+}
+
+fn sandbox_denied_method(class: &str, name: &str) -> bool {
+    // Any Async API may yield or enter an uninterruptible network / native
+    // operation. Synchronous pure checks belong here; scheduled behaviour
+    // belongs in bounded Play. WaitForChild gets a non-yielding fast path in
+    // runtime::install_sandbox_guards instead.
+    if name.ends_with("Async") {
+        return true;
+    }
+    // Open-world services, remote asset stores and expensive native geometry /
+    // terrain calls do not belong in a synchronous, offline check. The real
+    // implementations remain available to normal Play and Studio plugins.
+    const SERVICES: &[&str] = &[
+        "HttpRbxApiService", "DataStoreService", "OrderedDataStore",
+        "GlobalDataStore", "MessagingService", "TeleportService", "MarketplaceService",
+        "InsertService", "AssetService", "ContentProvider", "AvatarEditorService",
+        "AvatarImportService", "CaptureService", "SocialService", "GroupService",
+        "BadgeService", "GeometryService", "PathfindingService", "WebStreamClient",
+        // Large native pixel/mesh buffers are outside the Luau heap ledger.
+        "EditableImage", "EditableMesh",
+    ];
+    if SERVICES.contains(&class) {
+        return true;
+    }
+    matches!((class, name),
+        ("HttpService", "RequestInternal" | "GetAsync" | "PostAsync" | "RequestAsync")
+        | ("Players", "GetHumanoidDescriptionFromUserId" | "GetUserThumbnailAsync" | "GetFriendsAsync")
+        | ("Player", "Kick" | "GetJoinData")
+        | ("SoundService", "PlayLocalSound")
+        | ("RemoteFunction", "InvokeServer" | "InvokeClient")
+        | ("BindableFunction", "Invoke")
+        | ("UnreliableRemoteEvent", "FireClient" | "FireAllClients" | "FireServer")
+        | ("RemoteEvent", "FireClient" | "FireAllClients" | "FireServer")
+    ) || (class == "Terrain" && matches!(name,
+        "ReadVoxels" | "WriteVoxels" | "FillBall" | "FillBlock" | "FillCylinder" |
+        "FillWedge" | "FillRegion" | "PasteRegion" | "CopyRegion" | "ReplaceMaterial" |
+        "Clear" | "SetCells" | "SetMaterialColor"
+    ))
+}
+
+/// Counts a cloned subtree against the same Rust-side allocation budget as
+/// `Instance.new`. Call before mutating the document.
+pub fn check_sandbox_clone(lua: &Lua, count: usize) -> mlua::Result<()> {
+    let Some(policy) = sandbox(lua) else { return Ok(()) };
+    let mut created = lua.app_data_mut::<SandboxCreated>().ok_or_else(|| rt_err("sandbox counter missing"))?;
+    if created.0.saturating_add(count) > policy.max_created_instances {
+        return Err(rt_err(format!("Ruppy sandbox instance budget exceeded ({})", policy.max_created_instances)));
+    }
+    created.0 += count;
+    Ok(())
+}
+
 // --------------------------------------------------------------- callers
 
 /// rustudio's own chunks (`=rustudio.*` and a few other engine names).
@@ -453,7 +533,15 @@ fn check_identity(lua: &Lua, verb: &str, name: &str, req: Req) -> mlua::Result<(
 }
 
 /// Check a method's capability at invocation, even through an internal Lua wrapper.
+pub fn check_sandbox_method(lua: &Lua, class: &str, name: &str) -> mlua::Result<()> {
+    if sandbox_enabled(lua) && sandbox_denied_method(class, name) {
+        return Err(rt_err(format!("{class}:{name} is unavailable in Ruppy's synchronous offline sandbox; use FindFirstChild/pure checks here or a bounded Play test for scheduled behaviour")));
+    }
+    Ok(())
+}
+
 pub fn check_method_identity(lua: &Lua, class: &str, name: &str) -> mlua::Result<()> {
+    check_sandbox_method(lua, class, name)?;
     if let Some(rule) = rule(class, name) {
         check_identity(lua, "call", name, rule.read)?;
     }
@@ -477,6 +565,9 @@ pub fn check_set_quality(lua: &Lua) -> mlua::Result<()> {
 /// Instance.new: a Player wants WritePlayer (`The current thread cannot
 /// create 'Player' (lacking capability WritePlayer)`).
 pub fn check_create(lua: &Lua, class: &str) -> mlua::Result<()> {
+    if sandbox(lua).is_some() {
+        check_sandbox_clone(lua, 1)?;
+    }
     // Identity only: rustudio's Lua wraps Instance.new (assets_cloud
     // gates), so the nearest frame says nothing; no engine Lua makes Players.
     if class == "Player" {
@@ -597,9 +688,13 @@ fn not_member(lua: &Lua, r: Ref, class: &str, key: &str) -> mlua::Error {
 /// (false, message).
 fn event_check(lua: &Lua, (inst, name, verb): (LInst, String, String)) -> mlua::Result<MultiValue> {
     let (class, _) = inst_class(lua, inst.0)?;
-    let r = match rule(class.as_str(), &name) {
-        Some(rule) if rule.kind == MKind::Event && !rule.not_scriptable => check(lua, &verb, &name, None, rule.read),
-        _ => Ok(()),
+    let r = if sandbox_enabled(lua) && verb == "wait" {
+        Err(rt_err("RBXScriptSignal:Wait is unavailable in Ruppy's synchronous sandbox; use bounded Play for scheduled behaviour"))
+    } else {
+        match rule(class.as_str(), &name) {
+            Some(rule) if rule.kind == MKind::Event && !rule.not_scriptable => check(lua, &verb, &name, None, rule.read),
+            _ => Ok(()),
+        }
     };
     checked(lua, r.map(|_| MultiValue::new()))
 }

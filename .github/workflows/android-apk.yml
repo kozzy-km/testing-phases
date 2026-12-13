@@ -442,6 +442,14 @@ jobs:
             python3 tools/ci/annotate-errors.py /tmp/cargo-motion.log
             exit 1
           fi
+          if ! cargo test --locked -p egui --lib replay_ui_snapshot 2>&1 | tee /tmp/egui-motion.log; then
+            python3 tools/ci/annotate-errors.py /tmp/egui-motion.log
+            exit 1
+          fi
+          if grep -q "test result: ok. 0 passed" /tmp/egui-motion.log; then
+            echo "::error::egui replay filter ran no tests: the filter is stale"
+            exit 1
+          fi
 
       # H1: the HUD must distinguish "the driver cannot time" from "nothing
       # asked it to" (I2 disarms the queries on a healthy viewport). The user's
@@ -573,6 +581,7 @@ jobs:
           # A moving / resizing / springing floating window publishes UI-only
           # motion, so its hosted panel is not re-tessellated every frame.
           cargo test --locked --lib mobile_windows::tests::chrome_springs 2>&1 | tee /tmp/mobile-windows-motion.log
+          cargo test --locked --lib mobile_windows::tests::spring_body 2>&1 | tee -a /tmp/mobile-windows-motion.log
           cargo test --locked --lib mobile_windows::tests::a_moving_floating_pass 2>&1 | tee -a /tmp/mobile-windows-motion.log
           # Diagnostic: force one test thread for this filter. Does not weaken
           # or change any assertion — it only serializes. Kept from fcb00a0:
@@ -592,6 +601,34 @@ jobs:
           for log in /tmp/panel-fx.log /tmp/panel-liveness.log /tmp/ui-profile.log /tmp/mobile-windows-motion.log; do
             if grep -q "test result: ok. 0 passed" "$log"; then
               echo "::error::$log matched no tests: the filter is stale"
+              exit 1
+            fi
+          done
+      # The integrated agent is host-testable too: protocol fragmentation,
+      # prompt-cage compaction, native scene validation, and the disposable
+      # Luau VM's time/heap/instance/security budgets.
+      - name: Ruppy agent tools and transactional rollback unit tests
+        timeout-minutes: 20
+        env:
+          CARGO_PROFILE_TEST_DEBUG: 0
+          CARGO_INCREMENTAL: 0
+        run: |
+          set -o pipefail
+          if ! cargo test --locked --lib ruppy_tools:: 2>&1 | tee /tmp/ruppy-tools.log; then
+            python3 tools/ci/annotate-errors.py /tmp/ruppy-tools.log
+            exit 1
+          fi
+          if ! cargo test --locked -p rustudio-core --lib edit_checkpoint_tests:: 2>&1 | tee /tmp/ruppy-rollback.log; then
+            python3 tools/ci/annotate-errors.py /tmp/ruppy-rollback.log
+            exit 1
+          fi
+          if ! cargo test --locked -p rustudio-player --lib play_worker::tests::edit_document_id_survives_play_copies_in_both_modes 2>&1 | tee /tmp/ruppy-play-identity.log; then
+            python3 tools/ci/annotate-errors.py /tmp/ruppy-play-identity.log
+            exit 1
+          fi
+          for log in /tmp/ruppy-tools.log /tmp/ruppy-rollback.log /tmp/ruppy-play-identity.log; do
+            if ! grep -q "test result: ok. [1-9][0-9]* passed" "$log"; then
+              echo "::error::$log ran no tests: the agent test filter is stale"
               exit 1
             fi
           done
@@ -616,6 +653,26 @@ jobs:
           for log in /tmp/ruppy-window.log /tmp/ruppy-markdown.log; do
             if ! grep -q "test result: ok. [1-9][0-9]* passed" "$log"; then
               echo "::error::$log ran no tests: the Ruppy filter is stale"
+              exit 1
+            fi
+          done
+      # Persisted 503 state, neutral panel-snapshot fades and the three-column
+      # Shells row all have focused host-side regressions too.
+      - name: Ruppy state, panel cache and Shells layout unit tests
+        timeout-minutes: 20
+        env:
+          CARGO_PROFILE_TEST_DEBUG: 0
+          CARGO_INCREMENTAL: 0
+        run: |
+          set -o pipefail
+          for filter in ruppy::tests:: panel_cache::tests:: usage_screen::tests::; do
+            log="/tmp/${filter//:/-}.log"
+            if ! cargo test --locked --lib "$filter" 2>&1 | tee "$log"; then
+              python3 tools/ci/annotate-errors.py "$log"
+              exit 1
+            fi
+            if ! grep -q "test result: ok. [1-9][0-9]* passed" "$log"; then
+              echo "::error::$filter ran no tests: the filter is stale"
               exit 1
             fi
           done
@@ -676,6 +733,366 @@ jobs:
             python3 tools/ci/annotate-errors.py /tmp/cargo-welcome.log
             exit 1
           fi
+
+  ruppy-harness:
+    name: Ruppy desktop harness
+    # Opt-in: normal APK pushes keep their existing cost. Put [harness] in a
+    # commit message (or dispatch the workflow) to build the desktop binary,
+    # capture Ruppy, run its real-Editor regression and measure its UI cost.
+    if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[harness]')
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      CARGO_PROFILE_DEV_DEBUG: 0
+      CARGO_INCREMENTAL: 0
+      LIBGL_ALWAYS_SOFTWARE: "1"
+      RUSTUDIO_NO_SESSION: "1"
+      RUSTUDIO_NO_AUDIO: "1"
+      # gamescope 3.16 requires VK_EXT_physical_device_drm, which Ubuntu's
+      # llvmpipe lacks even with --backend headless. Xvfb supplies the X11
+      # window/surface instead; this opt-out skips lib.rs's gamescope wrapper.
+      RUSTUDIO_VISIBLE_TESTS: "1"
+      XDG_CONFIG_HOME: /tmp/ruppy-harness-config
+      XDG_DATA_HOME: /tmp/ruppy-harness-data
+      XDG_CACHE_HOME: /tmp/ruppy-harness-cache
+      XDG_RUNTIME_DIR: /tmp/ruppy-harness-runtime
+      RUSTUDIO_CACHE_DIR: /tmp/ruppy-harness-asset-cache
+      RUSTUDIO_CONTENT_DIR: /tmp/ruppy-harness-content
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: android-unit-checks
+          cache-on-failure: true
+
+      - name: Install desktop audio/input and headless Vulkan harness
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config libasound2-dev libudev-dev \
+            mesa-vulkan-drivers vulkan-tools xvfb xauth libxkbcommon-x11-0
+          mkdir -p harness "$XDG_RUNTIME_DIR"
+          chmod 700 "$XDG_RUNTIME_DIR"
+
+      # A hosted runner has no login seat/compositor. Fail here in seconds if
+      # Mesa or Xvfb cannot open and render a real Vulkan client window.
+      - name: Preflight Xvfb and Vulkan window rendering
+        run: |
+          set -euo pipefail
+          vulkaninfo --summary 2>&1 | tee harness/vulkaninfo.log
+          timeout 45s xvfb-run -a -e harness/xvfb-preflight.log \
+            -s "-screen 0 1600x1000x24" \
+            vkcube --c 10 2>&1 | tee harness/vulkan-preflight.log
+
+      - name: Build desktop harness binary
+        run: cargo build --locked --bin rustudio
+
+      - name: Capture Ruppy chat, approval, question and Settings
+        run: |
+          set -euo pipefail
+          mkdir -p harness/shots
+          timeout 240s xvfb-run -a -s "-screen 0 1600x1000x24" \
+            env RUSTUDIO_UI_SHOTS=ruppy \
+            target/debug/rustudio --ui-shots harness/shots --window 1265x900 \
+            2>&1 | tee harness/ui-shots.log
+
+      - name: Capture floating panel entrance, collapse and settled states
+        run: |
+          set -euo pipefail
+          mkdir -p harness/floating-shots
+          timeout 240s xvfb-run -a -s "-screen 0 1600x1000x24" \
+            env RUSTUDIO_UI_SHOTS=floating \
+            target/debug/rustudio --demo --ui-shots harness/floating-shots --window 1265x900 \
+            2>&1 | tee harness/floating-ui-shots.log
+
+      - name: Run real-Editor Ruppy transaction, sandbox and Play regression
+        run: |
+          set -euo pipefail
+          timeout 240s xvfb-run -a -s "-screen 0 1600x1000x24" \
+            env RUSTUDIO_RUPPY_REGRESSION=1 \
+            target/debug/rustudio --self-test harness/self-test.json \
+            2>&1 | tee harness/self-test.log
+
+      - name: Benchmark editor baseline and open Ruppy panel
+        run: |
+          set -euo pipefail
+          timeout 240s xvfb-run -a -s "-screen 0 1600x1000x24" \
+            target/debug/rustudio --demo \
+            --bench harness/bench-baseline.json --seconds 5 \
+            2>&1 | tee harness/bench-baseline.log
+          timeout 240s xvfb-run -a -s "-screen 0 1600x1000x24" \
+            env RUSTUDIO_BENCH_RUPPY=1 target/debug/rustudio --demo \
+            --bench harness/bench-open.json --seconds 5 \
+            2>&1 | tee harness/bench-open.log
+
+      - name: Benchmark real UI motion with a stationary 3D world
+        run: |
+          set -euo pipefail
+          for scene in still ribbon settings panels floating; do
+            motion=""
+            if [ "$scene" != "still" ]; then motion="$scene"; fi
+            timeout 240s xvfb-run -a -s "-screen 0 1600x1000x24" \
+              env RUSTUDIO_BENCH_STILL=1 RUSTUDIO_GPU_TIMING=1 \
+              RUSTUDIO_BENCH_UI_MOTION="$motion" \
+              RUSTUDIO_BENCH_TIMELINE="harness/timeline-$scene.json" \
+              target/debug/rustudio --demo \
+              --bench "harness/bench-$scene.json" --seconds 6 \
+              2>&1 | tee "harness/bench-$scene.log"
+          done
+
+      - name: Validate screenshots, self-test and benchmark reports
+        run: |
+          set -euo pipefail
+          python3 - <<'PYEOF' 2>&1 | tee harness/validation.log
+          import hashlib, json, struct
+          from pathlib import Path
+
+          root = Path("harness")
+          shots = root / "shots"
+          names = ["ruppy-chat", "ruppy-approval", "ruppy-question", "ruppy-settings"]
+          rects = json.loads((shots / "rects.json").read_text())
+          dimensions = {}
+          seen_shots = set()
+          for name in names:
+              data = (shots / f"{name}.png").read_bytes()
+              assert data[:8] == b"\x89PNG\r\n\x1a\n", f"{name}: not a PNG"
+              assert len(data) >= 20_000, f"{name}: suspiciously small/blank PNG ({len(data)} bytes)"
+              digest = hashlib.sha256(data).hexdigest()
+              assert digest not in seen_shots, f"{name}: duplicate scene capture"
+              seen_shots.add(digest)
+              w, h = struct.unpack(">II", data[16:24])
+              assert w >= 1000 and h >= 700, f"{name}: unexpected window {w}x{h}"
+              panel = rects[name].get("ruppy.window")
+              assert panel and panel[2] - panel[0] >= 400 and panel[3] - panel[1] >= 400, f"{name}: missing/clipped panel {panel}"
+              assert panel[0] >= 0 and panel[1] >= 0 and panel[2] <= w and panel[3] <= h, f"{name}: panel outside window {panel}"
+              dimensions[name] = {"window": [w, h], "panel": panel, "png_bytes": len(data), "sha256": digest}
+
+              def contained(outer, inner, label):
+                  assert outer[0] - 1 <= inner[0] and outer[1] - 1 <= inner[1], f"{name}: {label} starts outside {outer}: {inner}"
+                  assert inner[2] <= outer[2] + 1 and inner[3] <= outer[3] + 1, f"{name}: {label} overflows {outer}: {inner}"
+
+              interaction = {
+                  "ruppy-approval": ["ruppy.approval.card", "ruppy.approval.summary", "ruppy.approval.actions"],
+                  "ruppy-question": ["ruppy.question.card", "ruppy.question.prompt", "ruppy.question.option"],
+              }.get(name, [])
+              if interaction:
+                  card = rects[name].get(interaction[0])
+                  assert card, f"{name}: missing interaction card rect"
+                  contained(panel, card, "interaction card")
+                  assert card[2] - card[0] >= 320 and card[3] - card[1] >= 80, f"{name}: collapsed interaction card {card}"
+                  for key in interaction[1:]:
+                      child = rects[name].get(key)
+                      assert child and child[2] - child[0] >= 40 and child[3] - child[1] >= 10, f"{name}: missing/collapsed {key} {child}"
+                      contained(card, child, key)
+                  if name == "ruppy-question":
+                      prompt = rects[name]["ruppy.question.prompt"]
+                      assert prompt[2] - prompt[0] >= 180 and prompt[3] - prompt[1] <= 80, f"{name}: prompt wrapped into a narrow column {prompt}"
+                  dimensions[name]["interaction"] = {key: rects[name][key] for key in interaction}
+
+          floating_shots = root / "floating-shots"
+          for name in ["floating-entrance", "floating-collapse", "floating-expanded"]:
+              data = (floating_shots / f"{name}.png").read_bytes()
+              assert data[:8] == b"\x89PNG\r\n\x1a\n" and len(data) >= 20_000, f"{name}: missing or blank floating PNG"
+              digest = hashlib.sha256(data).hexdigest()
+              assert digest not in seen_shots, f"{name}: duplicate scene capture"
+              seen_shots.add(digest)
+              w, h = struct.unpack(">II", data[16:24])
+              assert (w, h) == (1265, 900), f"{name}: unexpected window {w}x{h}"
+              dimensions[name] = {"window": [w, h], "png_bytes": len(data), "sha256": digest}
+
+          report = json.loads((root / "self-test.json").read_text())
+          assert report.get("passed") is True, json.dumps(report, indent=2)
+          assert len(report.get("steps", [])) == 12
+
+          def bench(name):
+              b = json.loads((root / name).read_text())
+              assert b.get("frames", 0) > 0 and b.get("avg_fps", 0) > 0, f"{name}: no measured frames"
+              sections = {s["name"]: s["ms_per_frame"] for s in b.get("sections", [])}
+              assert "ruppy_panel" in sections, f"{name}: ruppy_panel scope missing"
+              return {
+                  "frames": b["frames"], "avg_fps": round(b["avg_fps"], 2),
+                  "low1_fps": round(b["low1_fps"], 2),
+                  "avg_work_ms": round(b["avg_work_ms"], 4),
+                  "avg_cpu_ms": round(b.get("avg_cpu_ms", 0.0), 4),
+                  "ruppy_panel_ms_per_frame": round(sections["ruppy_panel"], 4),
+              }
+
+          def motion_bench(name, expected_motion):
+              b = json.loads((root / name).read_text())
+              assert b.get("frames", 0) > 0 and b.get("avg_fps", 0) > 0, f"{name}: no measured frames"
+              assert b.get("ui_motion") == expected_motion, f"{name}: wrong motion driver {b.get('ui_motion')}"
+              raw = {s["name"]: s for s in b.get("sections", [])}
+              wanted = [
+                  "vp_render", "vp_sync_draws", "lighting", "studio_settings",
+                  "panel_replay", "panel_replay_moved", "panel_capture", "panel_anim_draw",
+                  "panel_fx_ghosts", "ui_floating_windows", "ui_floating_body", "ui_floating_exit",
+                  "count: vp_scene_reuse", "count: vp_scene_render",
+              ]
+              sections = {
+                  key: {"ms_per_frame": round(raw[key]["ms_per_frame"], 4),
+                        "calls_per_frame": round(raw[key]["calls"] / b["frames"], 4)}
+                  for key in wanted if key in raw
+              }
+              def call_rate(key):
+                  return raw.get(key, {}).get("calls", 0) / b["frames"]
+
+              if expected_motion:
+                  assert "count: vp_scene_reuse" in sections, f"{name}: UI motion never reused the stationary scene"
+              # Structural regressions, independent of llvmpipe wall-clock FPS:
+              # animated chrome must rest the stationary world and must not go
+              # back to capture + visible redraw (or per-frame anim draws).
+              if expected_motion == "settings":
+                  rate = call_rate("count: vp_scene_render")
+                  assert rate < 0.15, f"{name}: stationary world rendered on {rate:.3f} calls/frame"
+              if expected_motion == "panels":
+                  assert "panel_replay" in sections and "panel_fx_ghosts" in sections, f"{name}: docked toggle path did not run"
+                  animated = call_rate("panel_anim_draw")
+                  replayed = call_rate("panel_replay")
+                  assert animated < 0.25 and replayed > 1.8, (
+                      f"{name}: panel cache bypassed (anim={animated:.3f}, replay={replayed:.3f} calls/frame)"
+                  )
+              if expected_motion == "floating":
+                  assert "ui_floating_body" in sections and "ui_floating_exit" in sections, f"{name}: floating toggle path did not run"
+                  captured = call_rate("panel_capture")
+                  animated = call_rate("panel_anim_draw")
+                  moved = call_rate("panel_replay_moved")
+                  assert captured < 0.05 and animated < 0.05 and moved > 0.10, (
+                      f"{name}: floating body did not rigid-replay "
+                      f"(capture={captured:.3f}, anim={animated:.3f}, moved={moved:.3f} calls/frame)"
+                  )
+              return {
+                  "frames": b["frames"], "avg_fps": round(b["avg_fps"], 2),
+                  "low1_fps": round(b["low1_fps"], 2),
+                  "avg_work_ms": round(b["avg_work_ms"], 4),
+                  "avg_cpu_ms": round(b.get("avg_cpu_ms", 0.0), 4),
+                  "gpu": b.get("gpu_frame_ms", {}),
+                  "sections": sections,
+              }
+
+          baseline = bench("bench-baseline.json")
+          opened = bench("bench-open.json")
+          motion = {
+              "still": motion_bench("bench-still.json", None),
+              "ribbon": motion_bench("bench-ribbon.json", "ribbon"),
+              "settings": motion_bench("bench-settings.json", "settings"),
+              "panels": motion_bench("bench-panels.json", "panels"),
+              "floating": motion_bench("bench-floating.json", "floating"),
+          }
+          summary = {
+              "screenshots": dimensions,
+              "self_test": {"passed": True, "steps": len(report["steps"]), "elapsed_ms": report["elapsed_ms"]},
+              "bench": {"baseline": baseline, "ruppy_open": opened,
+                        "delta_avg_work_ms": round(opened["avg_work_ms"] - baseline["avg_work_ms"], 4),
+                        "delta_ruppy_panel_ms_per_frame": round(opened["ruppy_panel_ms_per_frame"] - baseline["ruppy_panel_ms_per_frame"], 4)},
+              "ui_motion": motion,
+          }
+          (root / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
+          print(json.dumps(summary, indent=2))
+          PYEOF
+
+      - name: Publish API-readable harness metrics
+        if: success()
+        run: |
+          python3 - <<'PYEOF'
+          import json, os
+          from pathlib import Path
+          summary = json.loads(Path("harness/summary.json").read_text())
+          compact = json.dumps({k: v for k, v in summary.items() if k != "ui_motion"}, separators=(",", ":"))
+          esc = lambda s: s.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+          st = summary["self_test"]
+          b = summary["bench"]
+          text = (f"Ruppy self-test: {st['steps']}/{st['steps']} passed in {st['elapsed_ms']} ms; "
+                  f"avg work {b['baseline']['avg_work_ms']} -> {b['ruppy_open']['avg_work_ms']} ms "
+                  f"(delta {b['delta_avg_work_ms']} ms)\nRUPPY_SUMMARY_JSON={compact}")
+          print(f"::notice title=Ruppy harness report::{esc(text)}")
+          for scene, data in summary["ui_motion"].items():
+              payload = json.dumps({scene: data}, separators=(",", ":"))
+              assert len(payload) < 4000, f"{scene}: motion annotation too large ({len(payload)})"
+              print(f"::notice title=UI motion {scene}::MOTION_SUMMARY_JSON={esc(payload)}")
+          if os.environ.get("GITHUB_STEP_SUMMARY"):
+              with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as out:
+                  out.write("\n### Ruppy desktop harness\n\n```json\n")
+                  out.write(json.dumps(summary, indent=2))
+                  out.write("\n```\n")
+          PYEOF
+
+      - name: Annotate harness failures without requiring artifact downloads
+        if: failure()
+        run: |
+          python3 - <<'PYEOF'
+          import json, re
+          from pathlib import Path
+          ansi = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+          root = Path("harness")
+          report = root / "self-test.json"
+          if report.exists():
+              try:
+                  data = json.loads(report.read_text())
+                  for step in data.get("steps", []):
+                      if not step.get("passed"):
+                          print(f"::error::Ruppy self-test {step.get('step')}: {json.dumps(step.get('detail'))[:4000]}")
+              except Exception as e:
+                  print(f"::error::Unreadable Ruppy self-test report: {e}")
+          def esc(text):
+              return text.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+          for log in sorted(root.glob("*.log")):
+              lines = [ansi.sub("", line) for line in log.read_text(errors="replace").splitlines()]
+              if not lines:
+                  continue
+              tail = "\n".join(line[:1000] for line in lines[-40:])
+              # One multiline annotation per log: GitHub keeps only ten error
+              # annotations per step, so line-by-line tails lose the real end.
+              print(f"::error::{esc(f'--- {log} (last {min(40, len(lines))} lines) ---')}%0A{esc(tail)}")
+          PYEOF
+
+      - name: Upload Ruppy harness evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ruppy-desktop-harness
+          path: harness/
+          if-no-files-found: warn
+          retention-days: 7
+
+  ruppy-shot-export:
+    name: Export ${{ matrix.shot }} PNG
+    # API-only coding agents cannot follow artifact redirects to Azure. Opt in
+    # with "[harness] [export-shots]" to transport the original PNGs in
+    # isolated check runs, without committing generated images to Git.
+    if: always() && github.event_name == 'push' && contains(github.event.head_commit.message, '[export-shots]')
+    needs: ruppy-harness
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      checks: write
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        shot: [ruppy-chat, ruppy-approval, ruppy-question, ruppy-settings, floating-entrance, floating-collapse, floating-expanded]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: ruppy-desktop-harness
+          path: harness
+      - name: Publish original PNG through the Checks API
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EXPORT_CHECK_NAME: Export ${{ matrix.shot }} PNG
+        run: |
+          set -euo pipefail
+          shots_dir=harness/shots
+          case "${{ matrix.shot }}" in
+            floating-*) shots_dir=harness/floating-shots ;;
+          esac
+          python3 tools/ci/export-png-annotations.py "$shots_dir" "${{ matrix.shot }}"
 
   build-arch:
     name: Build Native Lib (${{ matrix.arch }})

@@ -1400,6 +1400,9 @@ impl Dialog {
         let open_elapsed = self.opened_at.elapsed().as_secs_f32();
         if anim && open_elapsed < 1.15 {
             ctx.request_repaint();
+            // The backdrop keeps travelling after window_fx's shorter opacity
+            // ramp. It covers the viewport but does not change the 3D world.
+            crate::motion::mark_ui_anim(ctx);
         }
         // Sized against the keyboard-free rect, so opening the search field's
         // keyboard cannot shrink the page and leave it shrunk. Full-screen by
@@ -1466,6 +1469,7 @@ impl Dialog {
         let page_dy = (1.0 - page_enter) * 22.0;
         if anim && page_elapsed < page_dur + 0.02 {
             ui.ctx().request_repaint();
+            crate::motion::mark_ui_anim(ui.ctx());
         }
 
         let p = ui.painter().clone();
@@ -1661,7 +1665,7 @@ impl Dialog {
     }
 
     /// Switches to another section (resets the per-page fade clock).
-    fn set_section(&mut self, page: usize) {
+    pub(crate) fn set_section(&mut self, page: usize) {
         if self.page != page {
             self.page = page;
             self.page_at = Instant::now();

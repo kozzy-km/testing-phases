@@ -266,6 +266,11 @@ pub struct UiSnapshotStart {
 /// placement, styling, or fonts change.
 pub struct UiSnapshot {
     layer: LayerId,
+    /// Neutral source paint for faded or translated replays. Keeping galleys
+    /// and rects at this level avoids cloning every retained mesh vertex just
+    /// to change alpha or position during an animation.
+    source: Vec<ClippedShape>,
+    /// Pre-tessellated neutral paint for an exact, stationary replay.
     shapes: Vec<ClippedShape>,
     widgets: Vec<WidgetRect>,
 }
@@ -283,6 +288,12 @@ impl UiSnapshot {
     /// The group's paint, in draw order.
     pub fn shapes(&self) -> &[ClippedShape] {
         &self.shapes
+    }
+
+    /// Neutral, untessellated paint for a closing or moving surface. Galleys
+    /// remain `Arc`-shared; normal frame tessellation applies alpha and moves.
+    pub fn source_shapes(&self) -> &[ClippedShape] {
+        &self.source
     }
 }
 
@@ -412,6 +423,10 @@ struct ContextImpl {
 
     memory: Memory,
     animation_manager: AnimationManager,
+    /// rustudio: latest native-animation pass per viewport. Unlike a boolean
+    /// in `Context::data`, this expires without an editor-side hook (the
+    /// standalone player shares the viewport renderer).
+    rforge_ui_anim_passes: ViewportIdMap<u64>,
 
     plugins: plugin::Plugins,
     safe_area: SafeAreaInsets,
@@ -1106,26 +1121,31 @@ impl Context {
     /// Capture the widgets in this group if they did not request a repaint.
     /// The group's paint and hit targets must all be on the indicated layer.
     pub fn end_ui_snapshot(&self, start: UiSnapshotStart) -> Option<UiSnapshot> {
-        let mut snapshot = self.write(|ctx| {
+        let snapshot = self.write(|ctx| {
             let vp = ctx.viewport();
             if vp.repaint.causes.len() != start.repaint_requests {
                 return None;
             }
             Some(UiSnapshot {
                 layer: start.layer,
-                shapes: vp.graphics.get(start.layer)?.all_entries().skip(start.shapes).cloned().collect(),
+                source: vp.graphics.get(start.layer)?.all_entries().skip(start.shapes).cloned().collect(),
+                shapes: Vec::new(),
                 widgets: vp.this_pass.widgets.get_layer(start.layer).skip(start.widgets).copied().collect(),
             })
         })?;
-        let shapes = std::mem::take(&mut snapshot.shapes);
-        snapshot.shapes = self.tessellate(shapes, self.pixels_per_point()).into_iter().map(|primitive| {
+        Some(self.tessellate_ui_snapshot(snapshot))
+    }
+
+    fn tessellate_ui_snapshot(&self, mut snapshot: UiSnapshot) -> UiSnapshot {
+        let source = snapshot.source.clone();
+        snapshot.shapes = self.tessellate(source, self.pixels_per_point()).into_iter().map(|primitive| {
             let shape = match primitive.primitive {
                 epaint::Primitive::Mesh(mesh) => epaint::Shape::mesh(mesh),
                 epaint::Primitive::Callback(callback) => epaint::Shape::Callback(callback),
             };
             ClippedShape { clip_rect: primitive.clip_rect, shape }
         }).collect();
-        Some(snapshot)
+        snapshot
     }
 
     /// Reuse an inactive group's paint and keep its hit targets registered.
@@ -2945,6 +2965,8 @@ impl ContextImpl {
             );
             self.viewport_parents
                 .retain(|id, _| all_viewport_ids.contains(id));
+            self.rforge_ui_anim_passes
+                .retain(|id, _| all_viewport_ids.contains(id));
         } else {
             let viewport_id = self.viewport_id();
             self.memory.set_viewport_id(viewport_id);
@@ -3290,6 +3312,35 @@ impl Context {
 
 /// ## Animation
 impl Context {
+    /// rustudio: native egui animations (scroll bars, collapsing headers,
+    /// windows, and direct `animate_*` callers) request repaints just like
+    /// `src/motion.rs` animations. Stamp their viewport's pass so its 3D view
+    /// does not mistake those frames for a changed world.
+    fn mark_rforge_ui_anim(&self) {
+        self.write(|ctx| {
+            let id = ctx.viewport_id();
+            let pass = ctx.viewports.get(&id).map_or(0, |vp| vp.repaint.cumulative_pass_nr);
+            ctx.rforge_ui_anim_passes.insert(id, pass);
+        });
+    }
+
+    /// rustudio: true during a native-animation pass and this viewport's
+    /// immediately following pass. Reading both passes keeps the signal
+    /// independent of whether the widget draws before or after the 3D view.
+    /// It expires on the second quiet pass even in apps that never call the
+    /// editor's `motion::end_ui_anim_frame` hook, and another viewport's passes
+    /// cannot expire it early.
+    #[doc(hidden)]
+    pub fn rforge_ui_anim_now(&self) -> bool {
+        self.read(|ctx| {
+            let id = ctx.viewport_id();
+            let now = ctx.viewports.get(&id).map_or(0, |vp| vp.repaint.cumulative_pass_nr);
+            ctx.rforge_ui_anim_passes
+                .get(&id)
+                .is_some_and(|&pass| now.wrapping_sub(pass) <= 1)
+        })
+    }
+
     /// Returns a value in the range [0, 1], to indicate "how on" this thing is.
     ///
     /// The first time called it will return `if value { 1.0 } else { 0.0 }`
@@ -3358,6 +3409,7 @@ impl Context {
 
         let animation_in_progress = 0.0 < animated_value && animated_value < 1.0;
         if animation_in_progress {
+            self.mark_rforge_ui_anim();
             self.request_repaint();
         }
 
@@ -3384,6 +3436,7 @@ impl Context {
         });
         let animation_in_progress = animated_value != target_value;
         if animation_in_progress {
+            self.mark_rforge_ui_anim();
             self.request_repaint();
         }
 
@@ -3392,7 +3445,10 @@ impl Context {
 
     /// Clear memory of any animations.
     pub fn clear_animations(&self) {
-        self.write(|ctx| ctx.animation_manager = Default::default());
+        self.write(|ctx| {
+            ctx.animation_manager = Default::default();
+            ctx.rforge_ui_anim_passes.clear();
+        });
     }
 }
 
@@ -4489,30 +4545,96 @@ fn warn_if_rect_changes_id(
     }
 }
 
-// rustudio: replay a captured snapshot moved by `delta`, clipped to `clip`.
-// For chrome that moves without changing its content (the ribbon height chase,
-// a horizontal separator drag): the captured paint is still correct, it is
-// just no longer where the panel is. Clones every shape translated by `delta`
-// and every widget rectangle likewise, so a moving panel costs the same as
-// [`Context::replay_ui_snapshot`] instead of a full re-tessellation. Shapes
-// are clipped to `clip` (the panel's new max rect) so content that falls
-// outside the resized panel cannot bleed into whatever is painted beside it.
+fn multiply_snapshot_opacity(shape: &mut epaint::Shape, opacity: f32) {
+    epaint::shape_transform::multiply_opacity(shape, opacity);
+}
+
+fn snapshot_opacity(opacity: f32) -> f32 {
+    if opacity.is_finite() { opacity.clamp(0.0, 1.0) } else { 1.0 }
+}
+
+// rustudio: snapshot replay/capture helpers for docked panel entrances. The
+// retained meshes stay at full opacity; each frame fades only the clones it
+// paints (src/panel_cache.rs), so an entrance never rebuilds or re-tessellates
+// Explorer / Properties / Output merely to advance its opacity ramp.
 impl Context {
-    /// Replay [`UiSnapshot`] shapes and hit-test data translated by `delta`,
-    /// clipped to `clip`. See the note above.
+    /// Replay a neutral snapshot at `opacity`, preserving all widget hit targets.
+    pub fn replay_ui_snapshot_faded(&self, snapshot: &UiSnapshot, opacity: f32) {
+        let opacity = snapshot_opacity(opacity);
+        if opacity >= 0.999 {
+            self.replay_ui_snapshot(snapshot);
+            return;
+        }
+        self.write(|ctx| {
+            let vp = ctx.viewport();
+            let list = vp.graphics.entry(snapshot.layer);
+            for clipped in &snapshot.source {
+                let mut shape = clipped.shape.clone();
+                multiply_snapshot_opacity(&mut shape, opacity);
+                list.add(clipped.clip_rect, shape);
+            }
+            for &w in &snapshot.widgets {
+                vp.this_pass.widgets.insert(w.layer_id, w, crate::InteractOptions::default());
+                if w.sense.interactive() || w.sense.is_focusable() {
+                    vp.this_pass.used_ids.insert(w.id, w.rect);
+                }
+            }
+        });
+    }
+
+    /// Capture neutral paint for reuse, but fade the shapes emitted this frame.
+    pub fn end_ui_snapshot_faded(&self, start: UiSnapshotStart, opacity: f32) -> Option<UiSnapshot> {
+        let opacity = snapshot_opacity(opacity);
+        if opacity >= 0.999 {
+            return self.end_ui_snapshot(start);
+        }
+        let snapshot = self.write(|ctx| {
+            let vp = ctx.viewport();
+            if vp.repaint.causes.len() != start.repaint_requests {
+                return None;
+            }
+            let source = vp.graphics.get(start.layer)?.all_entries().skip(start.shapes).cloned().collect();
+            for clipped in vp.graphics.entry(start.layer).entries_mut_from(start.shapes) {
+                multiply_snapshot_opacity(&mut clipped.shape, opacity);
+            }
+            Some(UiSnapshot {
+                layer: start.layer,
+                source,
+                shapes: Vec::new(),
+                widgets: vp.this_pass.widgets.get_layer(start.layer).skip(start.widgets).copied().collect(),
+            })
+        })?;
+        Some(self.tessellate_ui_snapshot(snapshot))
+    }
+
+    /// Replay a captured snapshot moved by `delta` and clipped to `clip`.
     pub fn replay_ui_snapshot_offset(&self, snapshot: &UiSnapshot, delta: Vec2, clip: Rect) {
+        self.replay_ui_snapshot_offset_faded(snapshot, delta, clip, 1.0);
+    }
+
+    /// Moved replay plus an entrance opacity multiplier. Widget rectangles
+    /// travel with the shapes, so hit targets remain aligned with the paint.
+    pub fn replay_ui_snapshot_offset_faded(&self, snapshot: &UiSnapshot, delta: Vec2, clip: Rect, opacity: f32) {
+        let opacity = snapshot_opacity(opacity);
         self.write(|ctx| {
             let vp = ctx.viewport();
             let list = vp.graphics.entry(snapshot.layer);
             let t = TSTransform::from_translation(delta);
-            for shape in &snapshot.shapes {
+            for shape in &snapshot.source {
                 let mut shape = shape.clone();
                 shape.transform(t);
                 shape.clip_rect = shape.clip_rect.intersect(clip);
+                if opacity < 0.999 {
+                    multiply_snapshot_opacity(&mut shape.shape, opacity);
+                }
                 list.add(shape.clip_rect, shape.shape);
             }
             for &w in &snapshot.widgets {
-                let w = w.transform(t);
+                let mut w = w.transform(t);
+                // Match `Ui::interact`: a spring may retain the expanded body
+                // while its live clip is collapsed. Keep the full widget rect
+                // for identity/debugging, but never leave hidden hit targets.
+                w.interact_rect = clip.intersect(w.interact_rect);
                 vp.this_pass.widgets.insert(w.layer_id, w, crate::InteractOptions::default());
                 if w.sense.interactive() || w.sense.is_focusable() {
                     vp.this_pass.used_ids.insert(w.id, w.rect);
@@ -4547,12 +4669,14 @@ mod test {
         };
         let snapshot = UiSnapshot {
             layer,
+            source: vec![shape.clone()],
             shapes: vec![shape],
             widgets: vec![widget],
         };
 
         let ctx = Context::default();
-        let clip = Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 400.0));
+        // Cuts the moved widget (y=38..50) at y=44, like a collapsing body.
+        let clip = Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 44.0));
         let output = ctx.run_ui(Default::default(), |ui| {
             ui.ctx().replay_ui_snapshot_offset(&snapshot, Vec2::new(3.0, 30.0), clip);
         });
@@ -4566,6 +4690,52 @@ mod test {
             output.shapes.iter().all(|cs| clip.contains_rect(cs.clip_rect)),
             "the replayed clips stay inside the panel's new bounds"
         );
+        let response = ctx.read_response(widget.id).expect("replayed hit target");
+        assert_eq!(response.rect, Rect::from_min_max(Pos2::new(8.0, 38.0), Pos2::new(48.0, 50.0)));
+        assert_eq!(
+            response.interact_rect,
+            Rect::from_min_max(Pos2::new(8.0, 38.0), Pos2::new(48.0, 44.0)),
+            "the hidden part of a collapsing body must not remain clickable"
+        );
+        output.drop_without_applying_deltas();
+    }
+
+    #[test]
+    fn faded_text_shares_its_cached_galley_and_applies_alpha_once() {
+        use super::{Color32, Pos2};
+        use crate::FontId;
+        use std::sync::Arc;
+
+        let ctx = Context::default();
+        let mut cached = None;
+        let output = ctx.run_ui(Default::default(), |ui| {
+            let galley = ui.painter().layout_no_wrap(
+                "Explorer and Properties text".into(),
+                FontId::proportional(14.0),
+                Color32::PLACEHOLDER,
+            );
+            cached = Some(galley.clone());
+            let mut painter = ui.painter().clone();
+            painter.multiply_opacity(0.5);
+            painter.galley(Pos2::ZERO, galley, Color32::WHITE);
+        });
+        let cached = cached.expect("galley laid out");
+        let text = output.shapes.iter().find_map(|cs| match &cs.shape {
+            epaint::Shape::Text(text) => Some(text),
+            _ => None,
+        }).expect("text shape emitted");
+        assert!(Arc::ptr_eq(&cached, &text.galley), "a fade must not clone cached glyph meshes");
+        assert_eq!(text.opacity_factor, 0.5);
+        assert_eq!(text.fallback_color, Color32::WHITE, "fallback alpha is applied by opacity_factor, not twice");
+
+        let primitives = ctx.tessellate(output.shapes.clone(), output.pixels_per_point);
+        let vertices: Vec<_> = primitives.iter().filter_map(|p| match &p.primitive {
+            epaint::Primitive::Mesh(mesh) => Some(mesh.vertices.iter()),
+            _ => None,
+        }).flatten().collect();
+        assert!(!vertices.is_empty());
+        assert!(vertices.iter().all(|v| v.color.a() == 128), "placeholder text must fade exactly once");
+        output.drop_without_applying_deltas();
     }
 
     #[test]
