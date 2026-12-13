@@ -5764,18 +5764,23 @@ impl RustudioApp {
         // The CPU governor's frame hint (src/android/perf_hint.rs): the
         // last frame's time on the CPU (eframe's, without the wait for the
         // display) against this frame's budget, the display's period.
-        // (Performance > Editor frame limit is native_loop.rs's pacing,
-        // which the activity's eframe loop hasn't: vsync sets the rate on
-        // a phone.)
+        // Performance > Editor frame limit is enforced by native_loop.rs on
+        // Android too. Give the CPU hint the slower of that cap and the panel
+        // refresh (Unlimited uses the panel's period).
         #[cfg(target_os = "android")]
         if let Some(cpu) = self.cpu_usage {
-            let hz = if self.refresh_hz > 1.0 { self.refresh_hz } else { 60.0 };
+            let display_hz = if self.refresh_hz > 1.0 { self.refresh_hz } else { 60.0 };
+            let hz = rustudio_core::rustudio_settings::fps_limit().unwrap_or(display_hz).min(display_hz);
             crate::android::perf_hint::frame(
                 std::time::Duration::from_secs_f32(cpu.max(0.0)),
-                std::time::Duration::from_secs_f32(1.0 / hz),
+                std::time::Duration::from_secs_f32(1.0 / hz.max(1.0)),
             );
         }
-        let _causes = ctx.repaint_causes();
+        let causes = ctx.repaint_causes();
+        rustudio_core::dev_log::note_repaint_causes(
+            causes.iter().map(|c| (c.file, c.line, c.reason.as_ref())),
+            ctx.requested_repaint_last_pass(),
+        );
         let now = Instant::now();
         let dt = now.duration_since(ed.last_frame).as_secs_f32();
         ed.last_frame = now;

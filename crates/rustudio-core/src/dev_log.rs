@@ -383,6 +383,151 @@ pub fn attributed_bytes() -> u64 {
 }
 
 // ---------------------------------------------------------------------------
+// Repaint attribution (a bounded tumbling window, independent of egui)
+// ---------------------------------------------------------------------------
+
+const REPAINT_WINDOW: std::time::Duration = std::time::Duration::from_secs(10);
+const REPAINT_SITES_MAX: usize = 96;
+
+struct RepaintSite {
+    file: &'static str,
+    line: u32,
+    reason: String,
+    count: u64,
+}
+
+#[derive(Default)]
+struct RepaintTracker {
+    since: Option<std::time::Instant>,
+    passes: u64,
+    immediate_passes: u64,
+    requests: u64,
+    sites: Vec<RepaintSite>,
+    other_sites: u64,
+}
+
+impl RepaintTracker {
+    fn record<'a>(
+        &mut self,
+        causes: impl IntoIterator<Item = (&'static str, u32, &'a str)>,
+        immediate: bool,
+        now: std::time::Instant,
+    ) {
+        if self.since.is_none_or(|start| now.duration_since(start) >= REPAINT_WINDOW) {
+            *self = Self { since: Some(now), ..Self::default() };
+        }
+        self.passes += 1;
+        self.immediate_passes += if immediate { 1 } else { 0 };
+        for (file, line, reason) in causes {
+            self.requests += 1;
+            // Linear over at most 96 entries: repeated requests allocate no
+            // String merely to look up a map key on the frame hot path.
+            if let Some(site) = self.sites.iter_mut().find(|s| {
+                s.line == line
+                    && (std::ptr::eq(s.file, file) || s.file == file)
+                    && s.reason.as_str() == reason
+            }) {
+                site.count += 1;
+            } else if self.sites.len() < REPAINT_SITES_MAX {
+                // Dynamic reasons must not create an unbounded key set.
+                let reason = if reason.chars().count() > 120 {
+                    format!("{}…", reason.chars().take(119).collect::<String>())
+                } else {
+                    reason.to_owned()
+                };
+                self.sites.push(RepaintSite { file, line, reason, count: 1 });
+            } else {
+                self.other_sites += 1;
+            }
+        }
+    }
+
+    fn rows(&self, now: std::time::Instant) -> RepaintSnapshot {
+        let elapsed = self.since.map_or(0.0, |start| now.duration_since(start).as_secs_f64());
+        let mut sites: Vec<_> = self
+            .sites
+            .iter()
+            .map(|s| {
+                let site = if s.reason.is_empty() {
+                    format!("{}:{}", s.file, s.line)
+                } else {
+                    format!("{}:{} {}", s.file, s.line, s.reason)
+                };
+                (site, s.count)
+            })
+            .collect();
+        if self.other_sites > 0 {
+            sites.push(("(other call sites)".into(), self.other_sites));
+        }
+        sites.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        sites.truncate(32);
+        RepaintSnapshot {
+            elapsed_s: elapsed,
+            passes: self.passes,
+            immediate_passes: self.immediate_passes,
+            requests: self.requests,
+            sites,
+        }
+    }
+}
+
+static REPAINTS: Mutex<RepaintTracker> = Mutex::new(RepaintTracker {
+    since: None,
+    passes: 0,
+    immediate_passes: 0,
+    requests: 0,
+    sites: Vec::new(),
+    other_sites: 0,
+});
+
+#[derive(Clone, Debug)]
+pub struct RepaintSnapshot {
+    pub elapsed_s: f64,
+    pub passes: u64,
+    /// Passes whose predecessor requested another pass with effective delay 0.
+    pub immediate_passes: u64,
+    pub requests: u64,
+    pub sites: Vec<(String, u64)>,
+}
+
+/// Attribute one UI pass's previous-pass repaint requests. `Context` already
+/// collects these causes; this adds only aggregation, never another egui
+/// repaint callback (eframe owns the sole callback used to wake winit).
+pub fn note_repaint_causes<'a>(
+    causes: impl IntoIterator<Item = (&'static str, u32, &'a str)>,
+    immediate: bool,
+) {
+    if let Ok(mut r) = REPAINTS.lock() {
+        r.record(causes, immediate, std::time::Instant::now());
+    }
+}
+
+pub fn repaint_snapshot() -> RepaintSnapshot {
+    REPAINTS.lock().map(|r| r.rows(std::time::Instant::now())).unwrap_or(RepaintSnapshot {
+        elapsed_s: 0.0,
+        passes: 0,
+        immediate_passes: 0,
+        requests: 0,
+        sites: Vec::new(),
+    })
+}
+
+fn append_repaint_report(out: &mut String) {
+    let r = repaint_snapshot();
+    out.push_str(&format!(
+        "\n-- Repaint attribution ({:.1} s window; {} UI passes, {} after an immediate request, {} requests) --\n",
+        r.elapsed_s, r.passes, r.immediate_passes, r.requests
+    ));
+    if r.sites.is_empty() {
+        out.push_str("(no repaint requests in this window)\n");
+    } else {
+        for (site, count) in r.sites {
+            out.push_str(&format!("{count:>7}  {site}\n"));
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Device / build facts, and the copyable report
 // ---------------------------------------------------------------------------
 
@@ -466,12 +611,13 @@ pub fn report_text() -> String {
         out.push_str("(none: section timing is off unless the Dev Log page is open)\n");
     }
     if !counters.is_empty() {
-        out.push_str("\n-- Counters (mean reading, not milliseconds) --\n");
+        out.push_str("\n-- Gauges (mean reading) and events (total; not milliseconds) --\n");
         for (name, total, calls) in &counters {
             out.push_str(&crate::bench::format_total(name, *total, *calls));
             out.push('\n');
         }
     }
+    append_repaint_report(&mut out);
     out.push_str("\n-- Console --\n");
     for e in entries() {
         out.push_str(&e.line());
@@ -793,6 +939,43 @@ mod ledger_tests {
         let r = rows.iter().find(|r| r.name == "Some new pool").unwrap();
         assert_eq!(r.kind, MemKind::Cpu);
         set_bytes("Some new pool", 0);
+    }
+}
+
+#[cfg(test)]
+mod repaint_tests {
+    use super::{RepaintTracker, REPAINT_WINDOW};
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn repaint_sites_are_counted_sorted_and_windowed() {
+        let t0 = Instant::now();
+        let mut r = RepaintTracker::default();
+        r.record([("src/a.rs", 10, "grass")], true, t0);
+        r.record([("src/a.rs", 10, "grass"), ("src/b.rs", 20, "")], false, t0 + Duration::from_secs(1));
+        let s = r.rows(t0 + Duration::from_secs(2));
+        assert_eq!((s.passes, s.immediate_passes, s.requests), (2, 1, 3));
+        assert_eq!(s.sites[0], ("src/a.rs:10 grass".into(), 2));
+        assert_eq!(s.sites[1], ("src/b.rs:20".into(), 1));
+
+        r.record([("src/c.rs", 30, "fresh")], false, t0 + REPAINT_WINDOW);
+        let s = r.rows(t0 + REPAINT_WINDOW);
+        assert_eq!((s.passes, s.requests), (1, 1));
+        assert_eq!(s.sites, vec![("src/c.rs:30 fresh".into(), 1)]);
+    }
+
+    #[test]
+    fn dynamic_reasons_and_site_count_stay_bounded() {
+        let t0 = Instant::now();
+        let mut r = RepaintTracker::default();
+        for i in 0..200 {
+            let reason = "x".repeat(200);
+            r.record([("src/leak.rs", i, reason.as_str())], false, t0);
+        }
+        assert!(r.sites.len() <= super::REPAINT_SITES_MAX);
+        assert!(r.sites.iter().all(|site| site.reason.chars().count() <= 120));
+        assert!(r.other_sites > 0);
+        assert_eq!(r.requests, 200);
     }
 }
 

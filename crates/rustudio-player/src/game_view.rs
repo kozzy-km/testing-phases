@@ -43,6 +43,18 @@ fn ui_anim_now(ctx: &egui::Context) -> bool {
         })
 }
 
+/// An opaque full-screen surface hides the 3D view, independently of whether
+/// UI motion is enabled. Settings writes this every pass (it is drawn after
+/// the dock); the viewport reads the previous pass's value and reuses its last
+/// scene texture without feeding hidden frames to the quality governors.
+pub fn set_viewport_occluded(ctx: &egui::Context, occluded: bool) {
+    ctx.data_mut(|d| d.insert_temp(egui::Id::new("rforge_viewport_occluded"), occluded));
+}
+
+pub fn viewport_occluded(ctx: &egui::Context) -> bool {
+    ctx.data(|d| d.get_temp::<bool>(egui::Id::new("rforge_viewport_occluded")).unwrap_or(false))
+}
+
 /// A true radial glow: a triangle-fan mesh whose vertex alpha falls off
 /// quadratically from a bright core to a transparent rim (the layered-circle
 /// look was a visible stack of discs instead of one gradient).
@@ -2511,6 +2523,7 @@ impl Game {
     /// The part (resolved to its top-level Model unless Alt is held) under a point.
 
     pub fn sync_view_draws(&mut self, ctx: &egui::Context) {
+        let occluded = viewport_occluded(ctx) && !self.is_playing();
         // A1: a frame that will reuse the cached scene texture reads none of
         // these uploads. The condition mirrors `draw_world`'s `cached_drag_tex`
         // exactly — same animation flags, same scene signature, and a texture
@@ -2522,7 +2535,7 @@ impl Game {
             let sep_dragged = ctx.data(|d| {
                 d.get_temp::<bool>(egui::Id::new("egui_dock_separator_dragged")).unwrap_or(false)
             });
-            if (ui_anim || sep_dragged)
+            if (occluded || ui_anim || sep_dragged)
                 && self.renderer.as_ref().and_then(|r| r.texture_id).is_some()
                 && self.ui_anim_sig
                     == Some((self.doc.journal_end(), self.cam.pos, self.cam.forward()))
@@ -2539,8 +2552,17 @@ impl Game {
         }
         self.sync_terrain_params();
         self.sync_terrain_grass();
-        // Decoration sways in Edit mode too, even when input is idle.
-        if !self.terrain_grass_built.is_empty() && (rustudio_core::rustudio_settings::performance_choice("idle") == 0 || self.is_playing()) {
+        // Decoration sways in Edit mode too, even when input is idle — but only
+        // when blades were actually generated. `terrain_grass_built` also
+        // records empty attempts (e.g. non-grass terrain); using it here kept a
+        // 16 ms repaint chain alive with Grass (GPU) = 0. egui subtracts its
+        // predicted frame time from this delay, so at ~60 Hz 16 ms is already
+        // an immediate repaint; the native loop supplies the actual frame cap.
+        let has_blades = self.renderer.as_ref().is_some_and(|r| r.has_terrain_grass_geometry());
+        if !occluded
+            && has_blades
+            && (rustudio_core::rustudio_settings::performance_choice("idle") == 0 || self.is_playing())
+        {
             ctx.request_repaint_after(std::time::Duration::from_millis(16));
         }
     }
@@ -2581,15 +2603,16 @@ impl Game {
         started: std::time::Instant,
     ) {
         let playing = self.is_playing();
+        let occluded = viewport_occluded(ctx) && !playing;
         // A probe frame (the editor arms one when the idle edit viewport goes
         // quiet): the world really renders, and the governor treats the frame
         // as a controlled measurement on the *next* pass, when its cost is
-        // known. Never mid-Play — Play paints at the display's cadence.
-        let probe = std::mem::take(&mut self.pending_probe) && !playing;
+        // known. Never mid-Play or under an opaque page.
+        let probe = std::mem::take(&mut self.pending_probe) && !playing && !occluded;
         // A frame that reused the cached scene texture, or drew at a size held
         // for an animation, did not render the world: it is not a sample of the
         // viewport's cost (src/motion.rs, and `hold_size` below).
-        let ui_only_frame = ui_anim_now(ctx) || ctx.data(|d| {
+        let ui_only_frame = occluded || ui_anim_now(ctx) || ctx.data(|d| {
             d.get_temp::<bool>(egui::Id::new("egui_dock_separator_dragged")).unwrap_or(false)
         });
         // The world state this frame depicts. Same shape as `ui_anim_sig`;
@@ -2627,21 +2650,30 @@ impl Game {
         // the previous frame produced and hand it out stale later. A probe
         // frame arms them unconditionally: the whole point of the probe is the
         // GPU span, and a cheap steady-state scene never trips `wants_gpu`.
-        rustudio_render::gpu_timing::set_scene_wanted(self.adaptive_scale.wants_gpu() || probe);
-        let sample = match self.quality_frame_at.replace((now, playing)) {
-            Some((last, was_playing)) if playing == was_playing => {
-                let ms = now.duration_since(last).as_secs_f32() * 1_000.0;
-                Some((
-                    if playing { ms.min(500.0) } else { ms },
-                    gpu_ms.map(|gpu| gpu.max(self.quality_cpu_ms)),
-                ))
-            }
-            // The probe's measurement window was broken (the very first frame,
-            // or Play started mid-gap): drop the pending override rather than
-            // charge the probe's cost to a different frame.
-            _ => {
-                self.last_frame_probe = false;
-                None
+        rustudio_render::gpu_timing::set_scene_wanted(!occluded && (self.adaptive_scale.wants_gpu() || probe));
+        // Hidden UI time is not a rendered-frame interval. Break the sampling
+        // window so reopening Settings cannot hand the governors a multi-second
+        // wall-clock gap (nor a probe result for a scene nobody saw).
+        let sample = if occluded {
+            self.quality_frame_at = None;
+            self.last_frame_probe = false;
+            None
+        } else {
+            match self.quality_frame_at.replace((now, playing)) {
+                Some((last, was_playing)) if playing == was_playing => {
+                    let ms = now.duration_since(last).as_secs_f32() * 1_000.0;
+                    Some((
+                        if playing { ms.min(500.0) } else { ms },
+                        gpu_ms.map(|gpu| gpu.max(self.quality_cpu_ms)),
+                    ))
+                }
+                // The probe's measurement window was broken (the very first frame,
+                // or Play started mid-gap): drop the pending override rather than
+                // charge the probe's cost to a different frame.
+                _ => {
+                    self.last_frame_probe = false;
+                    None
+                }
             }
         };
         if let Some((ms, render_ms)) = sample {
@@ -2806,7 +2838,7 @@ impl Game {
         // GPU uploads, the environment probe's CPU raycasts, the whole render —
         // is work whose result nothing reads. Those are exactly the frames
         // where the chrome is animating and the frame budget is tightest.
-        let cached_drag_tex = if (sep_dragged || reuse_ui_anim) && !playing {
+        let cached_drag_tex = if (occluded || sep_dragged || reuse_ui_anim) && !playing {
             self.renderer.as_ref().and_then(|r| r.texture_id)
         } else {
             None
@@ -2816,10 +2848,12 @@ impl Game {
         // measured cost in place of its wall-clock gap.
         self.last_frame_probe = probe && cached_drag_tex.is_none();
         let tex = if let Some(cached) = cached_drag_tex {
-            rustudio_core::bench::add("count: vp_scene_reuse", 0.0, 1);
+            rustudio_core::bench::add("count: vp_scene_reuse", 1.0, 1);
+            rustudio_core::bench::add("count: vp_scene_render", 0.0, 1);
             Some(cached)
         } else {
-            rustudio_core::bench::add("count: vp_scene_render", 0.0, 1);
+            rustudio_core::bench::add("count: vp_scene_reuse", 0.0, 1);
+            rustudio_core::bench::add("count: vp_scene_render", 1.0, 1);
             let (globals, postfx, lights, shadows, sun_cascades) = {
                 let _l = rustudio_core::bench::scope("lighting");
                 self.frame_lighting(rrect)

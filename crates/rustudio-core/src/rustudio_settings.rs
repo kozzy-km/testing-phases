@@ -1189,6 +1189,11 @@ fn choice_default_for(key: &str, weak: bool, android: bool) -> Option<&'static s
         // keep native unless asked, so nothing changes for them by default.
         "adaptive_res" => Some(if android { "on" } else { "off" }),
         "present" => Some(if android { "novsync" } else { "mailbox" }),
+        // Uncapped presentation needs a deadline cap too: without one, an
+        // Adreno phone keeps submitting frames until thermal throttling pulls
+        // its frame rate down. Users can still explicitly choose Unlimited
+        // (or a 90/120 Hz cap on a high-refresh display); desktop is unchanged.
+        "fps" => Some(if android { "60" } else { "unlimited" }),
         "virtual_mouse_sensitivity" => Some("1.0x"),
         "virtual_mouse_scroll_speed" => Some("1.0x"),
         // Full bleed by default: the editor draws edge to edge and pads only
@@ -1830,9 +1835,12 @@ pub const FPS_PRESETS: &[(&str, &str)] = &[
 ];
 
 /// The Editor frame limit in frames per second (None: Unlimited). A preset
-/// or a typed number, from RUSTUDIO_PERF_FPS or the saved setting.
+/// or a typed number, from RUSTUDIO_PERF_FPS, the saved setting, or the
+/// platform default (60 on Android, Unlimited on desktop).
 pub fn fps_limit() -> Option<f32> {
-    let v = env("RUSTUDIO_PERF_FPS").or_else(|| saved("fps")?.as_str().map(str::to_owned))?;
+    let v = env("RUSTUDIO_PERF_FPS")
+        .or_else(|| saved("fps")?.as_str().map(str::to_owned))
+        .or_else(|| choice_default("fps").map(str::to_owned))?;
     parse_fps(&v)
 }
 
@@ -2243,6 +2251,10 @@ mod tests {
                 choice_default_for("present", weak, android),
                 Some(if android { "novsync" } else { "mailbox" })
             );
+            assert_eq!(
+                choice_default_for("fps", weak, android),
+                Some(if android { "60" } else { "unlimited" })
+            );
             // Adaptive 3D resolution is a phone measure: pixel-bound hardware
             // gets it, desktops keep native unless they ask for it.
             assert_eq!(
@@ -2251,7 +2263,7 @@ mod tests {
             );
         }
         // Every default is one of its row's choices.
-        for key in ["quality", "resolution", "view_distance", "aa", "texture_quality", "present", "adaptive_res"] {
+        for key in ["quality", "resolution", "view_distance", "aa", "texture_quality", "present", "adaptive_res", "fps"] {
             let OptKind::Choice(items) = opt(key).kind else { panic!("{key} is a choice") };
             for (weak, android) in [(false, false), (true, false), (false, true), (true, true)] {
                 if let Some(d) = choice_default_for(key, weak, android) {

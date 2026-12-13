@@ -390,6 +390,28 @@ jobs:
             exit 1
           fi
 
+      # Adaptive atlas startup, world-GUI-only mip prewarm and generation-based
+      # cancellation are all host-testable; no GPU adapter is required.
+      - name: Atlas lifecycle and frame pacing unit tests
+        env:
+          CARGO_PROFILE_TEST_DEBUG: 0
+          CARGO_INCREMENTAL: 0
+        run: |
+          set -o pipefail
+          cargo test --locked -p epaint --lib initial_atlas_is_small_and_bounded_by_texture_width 2>&1 | tee /tmp/epaint-atlas-start.log
+          cargo test --locked -p epaint --lib vertical_growth_keeps_galley_texel_uvs 2>&1 | tee /tmp/epaint-atlas-grow.log
+          cargo test --locked -p egui-wgpu --lib prewarm::tests 2>&1 | tee /tmp/egui-prewarm.log
+          cargo test --locked -p rustudio-engine --lib atlas_prewarm_tests 2>&1 | tee /tmp/engine-prewarm.log
+          cargo test --locked --lib native_loop::tests 2>&1 | tee /tmp/native-loop.log
+          python3 tools/sim_c3.py | tee /tmp/sim-c3.log
+          for log in /tmp/epaint-atlas-start.log /tmp/epaint-atlas-grow.log /tmp/egui-prewarm.log /tmp/engine-prewarm.log /tmp/native-loop.log; do
+            if grep -qE 'test result: ok\. 0 passed' "$log"; then
+              echo "::error::stale atlas/pacing test filter in $log"
+              exit 1
+            fi
+          done
+          grep -q '18/18' /tmp/sim-c3.log
+
       # A3: WireframeHandleAdornment geometry is cached across frames; the cache
       # must not survive a document switch.
       - name: Viewport geometry cache unit tests

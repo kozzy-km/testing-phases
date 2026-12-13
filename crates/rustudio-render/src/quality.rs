@@ -656,7 +656,7 @@ impl Automatic {
             && average > targets[row] + 2.0
             && render_bound
         {
-            note_gate("count: q steps down");
+            note_gate("event: q steps down");
             self.step(false, false);
             return;
         }
@@ -708,9 +708,9 @@ impl Automatic {
             // plateau — never across the boundary where the next feature
             // switches on.
             target = target.min(next_feature_cliff(self.level));
-            note_gate("count: q steps up");
+            note_gate("event: q steps up");
             if target > self.level + 1 {
-                note_gate("count: q big steps up");
+                note_gate("event: q big steps up");
             }
             self.step_by(i8::try_from(target - self.level).unwrap_or(1), false);
             return;

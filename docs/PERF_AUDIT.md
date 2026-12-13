@@ -2016,3 +2016,125 @@ por la firma `ui_anim_sig`.
 Pendiente de device: medir el 1% low con el preset del usuario (si sigue
 cayendo, el overlay lo dirá — hay que mirar `Frame` vs `CPU` en la caída: CPU
 alto = chrome; CPU bajo y frame alto = GPU/driver o governor).
+
+---
+
+## 21. Adreno 619: cadencia sin freno, Settings opaco y el segundo ajuste del atlas
+
+### Diagnóstico del reporte de 119,97 s
+
+El reporte Android aarch64 / Adreno 619 Vulkan (2314 instancias) tomó una
+ventana de ~31,3 s con Dev Log abierto: `frame x1501`, `viewport x1502`,
+`vp_render x1340` y `vp_scene_reuse x162`. El coste por llamada incluía
+`dock_panels 4,094 ms`, `viewport 3,728 ms`, `vp_render 2,673 ms` y
+`studio_settings 1,119 ms`. RSS llegó a **385,6 MB** (`heap anon 210,3`,
+`mapped files 173,6`, `shared/dma 1,4`), con 119,5 MB atribuidos a GPU. Un RSS
+alto aislado no demuestra una fuga; hace falta la serie temporal y ciclos
+Play→Stop.
+
+La auditoría descartó como loops idle permanentes la cámara (`advance_view`),
+el fade del joystick y el Heartbeat de plugins sin listeners. `plugin_ui_sync`
+además está gobernado por revisiones y no reconstruye el DOM en cada tick.
+`crates/rustudio-render/src/render_thread.rs` no está declarado en
+`rustudio-render/src/lib.rs`: su llamada a un inexistente
+`prewarm::set_before_paint` pertenece a un archivo huérfano, no al binario que
+compila CI.
+
+Quedaron tres mecanismos directos:
+
+1. **Android no ejecutaba `NativeLoop`.** Escritorio entra por
+   `native_loop::run`; `src/android/mod.rs` llamaba a `eframe::run_native`.
+   Por tanto el pacing por deadlines de `Editor frame limit` no existía en la
+   Activity. A la vez, el default móvil era `fps = Unlimited` y
+   `present = novsync` (`AutoNoVsync`: Immediate→Mailbox→Fifo). En una GPU
+   móvil esto permite trabajo sostenido por encima del refresh y explica de
+   forma plausible «empieza bien y luego baja» por throttling; la temperatura
+   y la frecuencia sostenida aún deben medirse en el teléfono.
+2. **Un timer `request_repaint_after(16 ms)` no garantiza 16 ms de espera.**
+   `egui::ContextImpl::request_repaint_after` hace
+   `delay.saturating_sub(predicted_dt)`. A ~60 Hz queda en cero y el siguiente
+   pass cuenta como inmediato. El timer de grass usaba
+   `terrain_grass_built`, que incluye chunks intentados aunque su geometría
+   esté vacía; por eso `Grass (GPU) = 0` no impedía la cadena. Además,
+   Settings deja de marcar `ui_anim` tras 1,15 s aunque su página sea opaca,
+   y los probes seguían pidiendo renders que nadie veía.
+3. **El atlas reservaba el peor caso antes de conocer la demanda.** Tras C3 ya
+   no se precalentaba el siguiente doble hasta 55 % de fill, pero el inicio
+   seguía siendo 8192×1024 (**32 MiB CPU + 32 MiB GPU**) y se precalentaba la
+   copia mip actual (**42,7 MiB GPU**) incluso sin world GUI. El viejo
+   comentario sobre relayout estaba desactualizado: los galleys guardan UV en
+   texels, `Tessellator` normaliza con la altura actual, `gui_input` reescala
+   meshes retenidos y `egui-wgpu` copia las filas GPU existentes.
+
+### Cambios aplicados
+
+- **Scheduler compartido y default móvil seguro.** Android ahora entra por
+  `native_loop::run`, con `AndroidApp` en el builder, forwarding de
+  `save`/suspend y sin ticks hidden mientras la Activity está en background.
+  El default Android es **60 FPS**; desktop sigue Unlimited. Unlimited y
+  90/120/… siguen disponibles como elección explícita. El scheduler mueve el
+  `UserEvent::RequestRepaint.when` al grid; no duerme el hilo de input y no
+  retrasa el primer frame. ADPF recibe el período efectivo (el más lento entre
+  cap y panel) y retargeta la sesión si cambia.
+- **Oclusión independiente de motion.** Una Settings completamente opaca
+  publica `rforge_viewport_occluded`. En Edit, con una textura previa válida,
+  se reutiliza esa textura, se inhiben probes y timestamps, se rompe la
+  ventana de muestreo y no se alimenta el governor con tiempo oculto. El fade
+  translúcido de entrada/salida y Play no se ocultan. No se reutiliza
+  `ui_anim`, así que desactivar motion no desactiva la oclusión.
+- **Grass condicionado a geometría real.** El repaint de sway consulta
+  `Renderer::has_terrain_grass_geometry` (los chunks vacíos no están en el mapa
+  GPU) y se suprime bajo oclusión. El pacing real pertenece al scheduler, no a
+  la falsa precisión de «16 ms» de egui.
+- **Atlas de 128 filas y prewarm por demanda.** 8192×128 = 1M texels =
+  **4 MiB** por copia RGBA (16384×128 = 8 MiB en desktop). Crece verticalmente
+  en potencias de dos; C3 conserva su umbral de 55 %. El siguiente atlas de
+  fuentes se prepara para editor+juego, pero la copia mip actual/siguiente solo
+  se prepara si el walk encontró un world GUI visible que usa ese pase.
+- **Ciclo de vida del pool.** Cada trabajo tiene `(Key, serial)`. `drop_except`
+  invalida generaciones `ready` y `making`; una terminación tardía se descarta
+  en el drop thread y no bloquea una generación nueva. Las claves excluidas
+  salen también de `served`, de modo que `prewarm_once` funciona tras un reset.
+  Los trabajos cancelados siguen contando en `pool_bytes` hasta que su worker
+  termina, porque su asignación GPU todavía existe durante ese intervalo.
+- **Telemetría que no mezcla unidades.** El Dev Log agrega 10 s de
+  `repaint_causes()` (archivo:línea/motivo, requests, passes inmediatos) sin
+  tocar el callback único de eframe. Los `count:` son gauges con media;
+  `event:` imprime ocurrencias totales. `vp_scene_render` y `vp_scene_reuse`
+  registran 1/0, y el nivel del governor publica el rango real `0..=21`, no
+  `min(3)`.
+
+### Aritmética esperada (no confundir con RSS medido)
+
+`python3 tools/sim_c3.py` pasa **18/18**. En un atlas de 8192 de ancho:
+
+| Estado | Atlas CPU | Atlas GPU + pool frío |
+|---|---:|---:|
+| Anterior (8M, C3, mip actual incondicional) | 32,0 MiB | 74,7 MiB |
+| Nuevo, sin world GUI visible (128 filas) | **4,0 MiB** | **4,0 MiB** |
+| Nuevo, con world GUI visible y atlas frío | **4,0 MiB** | **9,3 MiB** |
+
+Son −28,0 MiB de la copia CPU y −70,7 MiB de atlas+pool GPU sin world GUI, o
+−65,3 MiB GPU si existe demanda de mip copy. Si los glyphs realmente ocupan
+más de 128 filas, el atlas crecerá al tamaño necesario: el ahorro definitivo se
+lee en `Device → Font atlas` y `Memory → Atlas prewarm pool`, no se presume.
+
+### A/B físico pendiente
+
+1. **Pacing/temperatura, mismo APK y mismo lugar/cámara:** alternar períodos de
+   10 min con `Editor frame limit = 60` y `Unlimited`, partiendo de equipo
+   frío y repitiendo con orden invertido para separar deriva térmica. El cambio
+   no exige reiniciar. Registrar FPS/1 % low, `frame`, `vp_render`,
+   `loop_sleep_deadline`, temperatura (`dumpsys thermalservice` / batería) y,
+   si el dispositivo lo expone, frecuencia/throttling Adreno. No comparar con
+   FPS de llvmpipe.
+2. **Oclusión:** con Settings ya opaco y sin cambiar el documento, comprobar
+   que `vp_scene_reuse` se acerca a 1,00, `vp_scene_render` a 0,00 y no crecen
+   `vp_render`/env probes. Al cerrar, el primer frame visible nuevo debe
+   re-renderizar si cambió la firma. La nueva tabla de repaint causes decide el
+   siguiente emisor dominante a partir de datos.
+3. **Memoria y lifecycle:** medir atlas/pool al abrir un lugar sin world GUI y
+   al mostrar uno; forzar crecimiento de atlas y comprobar texto/glyphs; hacer
+   ≥20 ciclos Play→Stop y comparar series tras estabilizar, no un único RSS.
+   Verificar también suspender/reanudar Activity, cambio 60↔Unlimited y
+   rotación/teclado.

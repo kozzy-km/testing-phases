@@ -710,20 +710,22 @@ Settings > RForge, and the MicroProfiler). What a phone gets from it:
   cap is 128 MB instead of 768. The place's 154,682 instances are read,
   copied for the server and replicated to the client at every Play; the
   trace tells which of these a phone spends its time in.
-- **3D resolution 75 % by default on Android** (the same
-  `choice_default`): the first phone measurements fell well under the
-  display's rate at full resolution, and at a phone's pixel density three
-  quarters reads as sharp. The dialog's choice (100 / 75 / 50 / 33 / 25 %)
-  is saved as on a desktop.
+- **Adaptive 3D resolution on Android** (the same `choice_default`):
+  the user's 3D resolution choice remains the ceiling (100 % unless changed),
+  while the governor may lower the actual render-target scale on pixel-bound
+  hardware and restore it when there is headroom. The 2D UI stays native.
 - **The rest of the Performance page** — Shading detail, Ambient
   occlusion, Shadow quality, Grass detail, Glow effects, Idle grass
   animation — works as on a desktop and is saved in the settings file
-  (`files/config/…`). Presentation and Editor frame limit don't apply:
-  both are `src/native_loop.rs`'s (the desktop window's own event loop,
-  which paces Mailbox frames to the refresh or the limit), and the
-  activity runs eframe's loop; the swapchain is vsync (`AutoVsync`:
-  `offscreen::present_mode`, as the standalone player's) and the display
-  sets the rate. Each row has an
+  (`files/config/…`). Presentation selects the swapchain mode at startup
+  (`offscreen::present_mode`; changing it asks for a restart). Editor frame
+  limit is enforced by `src/native_loop.rs`, shared by desktop and the Android
+  activity: it postpones requested repaint deadlines without sleeping the
+  input thread, while touch and window changes can still redraw immediately.
+  Android defaults to **Uncapped (Max FPS) presentation + a 60 FPS editor
+  limit**, so uncapped swapchain submission does not become an unbounded
+  thermal load. Choosing Unlimited explicitly removes that software cap.
+  Each row has an
   environment switch (`RUSTUDIO_PERF_QUALITY`, `RUSTUDIO_PERF_RESOLUTION`,
   `RUSTUDIO_PERF_DETAIL`, `RUSTUDIO_PERF_SSAO`, `RUSTUDIO_PERF_SHADOWS`,
   `RUSTUDIO_PERF_GRASS`, `RUSTUDIO_PERF_BLOOM`, `RUSTUDIO_PERF_FPS`,
@@ -778,16 +780,18 @@ immersive mode).
   moved or not (egui notes the same halving on iOS and leaves the default
   there). With a third image the next frame starts while the last one is
   still queued, and the CPU's work overlaps the GPU's.
-- **Vsync** (`offscreen::present_mode`): `AutoVsync` on Android whatever
-  Performance > Presentation says — a desktop's Mailbox ("Low latency")
-  is paced to the refresh by `src/native_loop.rs`, which the activity's
-  eframe loop hasn't, and an unpaced Mailbox loop on a phone draws as
-  fast as the GPU allows, heat and battery for frames the display never
-  shows (the standalone player keeps vsync for the same reason).
-  `RUSTUDIO_PRESENT_MODE=mailbox` for a measurement. The display's
-  refresh rate (`Display.getRefreshRate`, `app.rs display_refresh_hz`: a
-  phone that switches between 60 and 120 Hz says which it is on) is the
-  governor hint's budget.
+- **Presentation and frame pacing** (`offscreen::present_mode` and
+  `src/native_loop.rs`): Performance > Presentation is honored on Android.
+  The default `novsync` maps to `AutoNoVsync` (Immediate → Mailbox → Fifo,
+  according to surface support); PowerVR GLES stays on Fifo.
+  `RUSTUDIO_PRESENT_MODE` overrides it for a measurement. The activity runs
+  the same `NativeLoop` scheduler as desktop, including Activity suspend/save
+  forwarding. Its default 60 FPS deadline cap paces continuous internal
+  repaints even when the swapchain is Immediate/Mailbox; an explicit
+  Unlimited frame limit opts out. With Fifo, presentation can additionally
+  block at display refresh. The CPU governor hint uses the slower of the
+  selected cap and `Display.getRefreshRate` (`app.rs`), so a 30 FPS cap gets
+  a 33.3 ms target and a 120 FPS cap on a 60 Hz panel still gets 16.7 ms.
 - **The CPU governor told the frame budget** (`src/android/perf_hint.rs`;
   `RUSTUDIO_NO_PERF_HINT` turns it off): Android's performance hints
   (ADPF, `PerformanceHintManager`, API 31+). A frame loop that works for
@@ -795,9 +799,9 @@ immersive mode).
   which keeps the big core at its lowest clock — the 8 ms become 15, the
   frame misses its vsync and waits for the next, and looks idler still.
   The session is opened for eframe's thread (the editor, egui and the
-  renderer's encoding all run on it) with the display's period as the
-  target, and every frame
-  reports the last frame's CPU time (eframe's, without the wait for the
+  renderer's encoding all run on it) with the effective frame-cap period as
+  the target (`updateTargetWorkDuration` when that choice changes), and every
+  frame reports the last frame's CPU time (eframe's, without the wait for the
   display); the governor raises the clocks when the work runs close to the
   budget and lowers them when it has slack. This is what Android's games
   get through the Frame Pacing library and Unity / Unreal through their

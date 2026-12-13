@@ -1010,19 +1010,25 @@ pub struct FontsImpl {
     shape_buffer: Option<harfrust::UnicodeBuffer>,
 }
 
+fn initial_atlas_height(texture_width: usize) -> usize {
+    // Never taller than wide; very small test/offscreen limits still get the
+    // upstream 32-row minimum. Powers of two keep vertical growth exact.
+    128usize.clamp(32, texture_width.max(32))
+}
+
 impl FontsImpl {
     /// Create a new [`FontsImpl`] for text layout.
     /// This call is expensive, so only create one [`FontsImpl`] and then reuse it.
     pub fn new(options: TextOptions, definitions: FontDefinitions) -> Self {
         let texture_width = options.max_texture_side.at_most(16 * 1024);
-        // rustudio: start with about 8M texels (a power-of-two height, so
-        // glyph UVs and their texel footprint are exactly what a doubled
-        // small atlas gives). Each doubling changes every glyph's normalized
-        // UV, so rustudio re-lays out every GUI it keeps: a game's signs
-        // doubled the atlas 32 -> 2048 six times in a Play session.
-        let initial_height = (8 * 1024 * 1024 / texture_width.max(1))
-            .next_power_of_two()
-            .clamp(32, texture_width.max(32));
+        // rustudio: grow vertically on demand instead of reserving 8M texels
+        // (32 MiB CPU + 32 MiB GPU on an 8192-wide phone atlas) before the
+        // first glyph is known. Galleys keep texel UVs and Tessellator
+        // normalizes against the current height; retained world-GUI meshes
+        // rescale V in `gui_input`, and egui-wgpu copies existing GPU rows.
+        // 128 rows avoids a startup doubling burst while starting at 1M texels
+        // on Adreno-class 8192-wide devices (4 MiB per RGBA copy).
+        let initial_height = initial_atlas_height(texture_width);
         // (RUSTUDIO_ATLAS_START_ROWS: a test switch that starts it shorter,
         // so captures go through the atlas growing taller)
         #[cfg(not(target_arch = "wasm32"))]
@@ -1571,6 +1577,35 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn initial_atlas_is_small_and_bounded_by_texture_width() {
+        assert_eq!(initial_atlas_height(16 * 1024), 128);
+        assert_eq!(initial_atlas_height(8192), 128);
+        assert_eq!(initial_atlas_height(64), 64);
+        assert_eq!(initial_atlas_height(16), 32);
+        let fonts = FontsImpl::new(
+            TextOptions { max_texture_side: 8192, ..TextOptions::default() },
+            FontDefinitions::default(),
+        );
+        assert_eq!(fonts.atlas.size(), [8192, 128]);
+        assert_eq!(fonts.atlas.image().pixels.len() * 4, 4 * 1024 * 1024);
+    }
+
+    #[test]
+    fn vertical_growth_keeps_galley_texel_uvs() {
+        let options = TextOptions { max_texture_side: 8192, ..TextOptions::default() };
+        let mut fonts = Fonts::new(options, FontDefinitions::default());
+        let job = LayoutJob::simple("atlas growth".into(), FontId::proportional(18.0), Color32::WHITE, 200.0);
+        let before = fonts.with_pixels_per_point(1.0).layout_job(job.clone());
+        let uv_before: Vec<_> = before.rows.iter().flat_map(|r| r.visuals.mesh.vertices.iter().map(|v| v.uv)).collect();
+        fonts.fonts.atlas.allocate((32, 300));
+        assert!(fonts.font_image_size()[1] > 128);
+        let after = fonts.with_pixels_per_point(1.0).layout_job(job);
+        assert!(std::sync::Arc::ptr_eq(&before, &after), "growth needs no galley re-layout");
+        let uv_after: Vec<_> = after.rows.iter().flat_map(|r| r.visuals.mesh.vertices.iter().map(|v| v.uv)).collect();
+        assert_eq!(uv_before, uv_after, "stored UVs are texels; normalization happens at tessellation");
     }
 
     #[test]

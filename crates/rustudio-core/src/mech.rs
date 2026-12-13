@@ -1403,11 +1403,12 @@ pub const CHROME_HEIGHT_STEP: f32 = 16.0;
 /// C3: how full the glyph atlas must be before the GPU textures for its *next*
 /// doubling are made ahead of time.
 ///
-/// `gui_input::cache_check` prewarms two textures for the size the atlas would
-/// grow into. At the starting 8M-texel atlas those are 64 MB + 85 MB = **149 MB
-/// of GPU memory held for a doubling that may never happen**, on top of the
-/// 43 MB mip copy of the current size. On a phone that is the difference
-/// between fitting and being killed by `lmkd`.
+/// `gui_input::sync_atlas_prewarm` prepares the next font atlas at this fill.
+/// At the former 8M-texel startup its two world-GUI textures were 64 MB + 85 MB
+/// = **149 MB of GPU memory held for a doubling that might never happen**, on
+/// top of a 43 MB current mip copy. The atlas now starts at 128 rows (4 MB per
+/// RGBA copy at 8192 wide), and mip copies are prewarmed only when a visible
+/// world GUI will consume them.
 ///
 /// Prewarming exists to avoid the driver's first-use clear stalling the
 /// submitting thread. That only matters if the doubling is actually coming, so
