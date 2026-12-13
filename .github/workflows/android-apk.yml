@@ -839,6 +839,28 @@ jobs:
               assert panel[0] >= 0 and panel[1] >= 0 and panel[2] <= w and panel[3] <= h, f"{name}: panel outside window {panel}"
               dimensions[name] = {"window": [w, h], "panel": panel, "png_bytes": len(data), "sha256": digest}
 
+              def contained(outer, inner, label):
+                  assert outer[0] - 1 <= inner[0] and outer[1] - 1 <= inner[1], f"{name}: {label} starts outside {outer}: {inner}"
+                  assert inner[2] <= outer[2] + 1 and inner[3] <= outer[3] + 1, f"{name}: {label} overflows {outer}: {inner}"
+
+              interaction = {
+                  "ruppy-approval": ["ruppy.approval.card", "ruppy.approval.summary", "ruppy.approval.actions"],
+                  "ruppy-question": ["ruppy.question.card", "ruppy.question.prompt", "ruppy.question.option"],
+              }.get(name, [])
+              if interaction:
+                  card = rects[name].get(interaction[0])
+                  assert card, f"{name}: missing interaction card rect"
+                  contained(panel, card, "interaction card")
+                  assert card[2] - card[0] >= 320 and card[3] - card[1] >= 80, f"{name}: collapsed interaction card {card}"
+                  for key in interaction[1:]:
+                      child = rects[name].get(key)
+                      assert child and child[2] - child[0] >= 40 and child[3] - child[1] >= 10, f"{name}: missing/collapsed {key} {child}"
+                      contained(card, child, key)
+                  if name == "ruppy-question":
+                      prompt = rects[name]["ruppy.question.prompt"]
+                      assert prompt[2] - prompt[0] >= 180 and prompt[3] - prompt[1] <= 80, f"{name}: prompt wrapped into a narrow column {prompt}"
+                  dimensions[name]["interaction"] = {key: rects[name][key] for key in interaction}
+
           report = json.loads((root / "self-test.json").read_text())
           assert report.get("passed") is True, json.dumps(report, indent=2)
           assert len(report.get("steps", [])) == 12

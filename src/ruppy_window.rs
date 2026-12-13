@@ -592,6 +592,11 @@ impl State {
     pub(crate) fn begin_ui_preview(&mut self, tab: Tab) {
         *self = Self { tab, data_loaded: true, show_thread: true, ..Self::default() };
     }
+
+    /// Mirror `send_draft`'s in-memory history update for offline UI shots.
+    pub(crate) fn sync_ui_preview(&mut self, ruppy: &crate::ruppy::Ruppy) {
+        sync_current(self, ruppy);
+    }
 }
 
 impl Default for State {
@@ -3126,144 +3131,184 @@ fn permission_row(
     dirty
 }
 
+/// Agent cards live in a horizontal row only to reserve their assistant avatar
+/// indent. `egui::Frame` inherits its parent's layout, so the card itself must
+/// be allocated with an explicit top-down layout and width; otherwise its
+/// children form one unbounded horizontal row inside the vertical ScrollArea.
+fn agent_card<R>(
+    ui: &mut egui::Ui,
+    width: f32,
+    margin: f32,
+    frame: egui::Frame,
+    add_contents: impl FnOnce(&mut egui::Ui) -> R,
+) -> (Rect, R) {
+    let indent = if width > 430.0 { 30.0 } else { 0.0 };
+    let card_width = (width - indent).max(1.0);
+    // One additional point on each side accounts for the cards' 1 px stroke.
+    let content_width = (card_width - 2.0 * (margin + 1.0)).max(1.0);
+    ui.horizontal_top(|ui| {
+        ui.add_space(indent);
+        ui.allocate_ui_with_layout(
+            Vec2::new(card_width, 0.0),
+            egui::Layout::top_down(egui::Align::LEFT),
+            |ui| {
+                ui.set_width(card_width);
+                let shown = frame.show(ui, |ui| {
+                    ui.set_width(content_width);
+                    add_contents(ui)
+                });
+                (shown.response.rect, shown.inner)
+            },
+        )
+        .inner
+    })
+    .inner
+}
+
 fn paint_agent_activity(ui: &mut egui::Ui, agent: &crate::ruppy_tools::Agent, width: f32) {
     use crate::ruppy_tools::ActivityStatus;
-    if agent.activities.is_empty() && !ed_has_question_or_approval(agent) {
+    if agent.activities.is_empty() {
         return;
     }
     ui.add_space(12.0);
-    let indent = if width > 430.0 { 30.0 } else { 0.0 };
-    ui.horizontal_top(|ui| {
-        ui.add_space(indent);
-        egui::Frame::default()
-            .fill(CARD_LO)
-            .stroke(Stroke::new(1.0, LINE_HI))
-            .corner_radius(12.0)
-            .inner_margin(egui::Margin::symmetric(12, 9))
-            .show(ui, |ui| {
-                ui.set_max_width((width - indent - 24.0).max(220.0));
-                for activity in agent.activities.iter().rev().take(8).rev() {
-                    let (color, label) = match activity.status {
-                        ActivityStatus::WaitingApproval => (ACCENT_HI, "Permission needed"),
-                        ActivityStatus::WaitingUser => (ACCENT_HI, "Waiting for you"),
-                        ActivityStatus::Running => (ACCENT, "Working"),
-                        ActivityStatus::Succeeded => (GREEN, "Done"),
-                        ActivityStatus::Failed => (RED, "Failed"),
-                        ActivityStatus::Denied => (FAINT, "Denied"),
-                        ActivityStatus::Cancelled => (FAINT, "Stopped"),
-                    };
-                    ui.horizontal_wrapped(|ui| {
-                        ui.painter().circle_filled(ui.cursor().min + Vec2::new(4.0, 7.0), 3.0, color);
-                        ui.add_space(12.0);
-                        ui.label(RichText::new(&activity.summary).font(crate::display::medium(10.0)).color(TEXT));
-                        ui.label(RichText::new(tr(label)).font(crate::display::regular(9.0)).color(color));
-                        if let Some(ms) = activity.elapsed_ms {
-                            ui.label(RichText::new(if ms >= 1_000 { format!("{:.1}s", ms as f64 / 1_000.0) } else { format!("{ms}ms") }).font(crate::display::regular(8.5)).color(FAINT));
-                        }
-                    });
-                    if !activity.detail.is_empty() && matches!(activity.status, ActivityStatus::Failed | ActivityStatus::Denied) {
-                        ui.label(RichText::new(crate::ruppy_tools::executor::bounded(&activity.detail, 300)).font(crate::display::regular(9.0)).color(FAINT));
-                    }
-                    ui.add_space(4.0);
+    let frame = egui::Frame::default()
+        .fill(CARD_LO)
+        .stroke(Stroke::new(1.0, LINE_HI))
+        .corner_radius(12.0)
+        .inner_margin(egui::Margin::symmetric(12, 9));
+    agent_card(ui, width, 12.0, frame, |ui| {
+        for activity in agent.activities.iter().rev().take(8).rev() {
+            let (color, label) = match activity.status {
+                ActivityStatus::WaitingApproval => (ACCENT_HI, "Permission needed"),
+                ActivityStatus::WaitingUser => (ACCENT_HI, "Waiting for you"),
+                ActivityStatus::Running => (ACCENT, "Working"),
+                ActivityStatus::Succeeded => (GREEN, "Done"),
+                ActivityStatus::Failed => (RED, "Failed"),
+                ActivityStatus::Denied => (FAINT, "Denied"),
+                ActivityStatus::Cancelled => (FAINT, "Stopped"),
+            };
+            ui.horizontal_wrapped(|ui| {
+                ui.painter().circle_filled(ui.cursor().min + Vec2::new(4.0, 7.0), 3.0, color);
+                ui.add_space(12.0);
+                ui.label(RichText::new(&activity.summary).font(crate::display::medium(10.0)).color(TEXT));
+                ui.label(RichText::new(tr(label)).font(crate::display::regular(9.0)).color(color));
+                if let Some(ms) = activity.elapsed_ms {
+                    ui.label(RichText::new(if ms >= 1_000 { format!("{:.1}s", ms as f64 / 1_000.0) } else { format!("{ms}ms") }).font(crate::display::regular(8.5)).color(FAINT));
                 }
             });
+            if !activity.detail.is_empty() && matches!(activity.status, ActivityStatus::Failed | ActivityStatus::Denied) {
+                ui.label(RichText::new(crate::ruppy_tools::executor::bounded(&activity.detail, 300)).font(crate::display::regular(9.0)).color(FAINT));
+            }
+            ui.add_space(4.0);
+        }
     });
-}
-
-fn ed_has_question_or_approval(agent: &crate::ruppy_tools::Agent) -> bool {
-    agent.approval.is_some() || agent.question.is_some()
 }
 
 fn paint_agent_interaction(ui: &mut egui::Ui, ed: &mut crate::app::Editor, width: f32) {
     use crate::ruppy_tools::ApprovalDecision;
-    let indent = if width > 430.0 { 30.0 } else { 0.0 };
+    for key in [
+        "ruppy.approval.card", "ruppy.approval.summary", "ruppy.approval.actions",
+        "ruppy.question.card", "ruppy.question.prompt", "ruppy.question.option",
+    ] {
+        ed.ui_rects.remove(key);
+    }
+    if ed.ruppy.agent.approval.is_none() && ed.ruppy.agent.question.is_none() {
+        return;
+    }
+    ui.add_space(12.0);
     if let Some(approval) = ed.ruppy.agent.approval.clone() {
         let mut decision = None;
-        ui.horizontal_top(|ui| {
-            ui.add_space(indent);
-            egui::Frame::default()
-                .fill(ACCENT_DEEP.gamma_multiply(0.22))
-                .stroke(Stroke::new(1.0, if approval.live_warning { RED.gamma_multiply(0.65) } else { ACCENT.gamma_multiply(0.55) }))
-                .corner_radius(13.0)
-                .inner_margin(egui::Margin::symmetric(13, 11))
-                .show(ui, |ui| {
-                    ui.set_max_width((width - indent - 26.0).max(230.0));
-                    ui.label(RichText::new(tr(if approval.live_warning { "LIVE TEAM CREATE PERMISSION" } else { "PERMISSION REQUEST" })).font(crate::display::extrabold(9.0)).color(if approval.live_warning { RED } else { ACCENT_HI }));
-                    ui.add_space(3.0);
-                    ui.label(RichText::new(&approval.summary).font(crate::display::semibold(12.0)).color(TEXT));
-                    if !approval.detail.is_empty() {
-                        ui.add_space(6.0);
-                        egui::ScrollArea::vertical()
-                            .id_salt("ruppy.approval.preview")
-                            .max_height(230.0)
-                            .show(ui, |ui| {
-                                egui::Frame::default().fill(Color32::from_rgb(0x10, 0x0f, 0x20)).corner_radius(7.0).inner_margin(egui::Margin::symmetric(8, 7)).show(ui, |ui| {
-                                    ui.label(RichText::new(&approval.detail).monospace().size(9.5).color(Color32::from_rgb(0xd8, 0xd5, 0xf2)));
-                                });
-                            });
-                    }
-                    if approval.destructive {
-                        ui.label(RichText::new(tr("This changes instances or deletes data. Review the paths before allowing.")).font(crate::display::regular(9.5)).color(MUTED));
-                    }
-                    ui.add_space(7.0);
-                    ui.horizontal_wrapped(|ui| {
-                        if ui.add(egui::Button::new(RichText::new(tr("Allow once")).color(Color32::WHITE)).fill(ACCENT_DEEP).corner_radius(9.0)).clicked() {
-                            decision = Some(ApprovalDecision::Once);
-                        }
-                        if ui.button(tr("Allow for this chat")).clicked() { decision = Some(ApprovalDecision::Session); }
-                        if ui.button(tr("Always allow")).on_hover_text(tr("Saved on this device in Ruppy Settings")).clicked() { decision = Some(ApprovalDecision::Always); }
-                        if ui.add(egui::Button::new(RichText::new(tr("Deny")).color(RED)).corner_radius(9.0)).clicked() { decision = Some(ApprovalDecision::Deny); }
+        let frame = egui::Frame::default()
+            .fill(ACCENT_DEEP.gamma_multiply(0.22))
+            .stroke(Stroke::new(1.0, if approval.live_warning { RED.gamma_multiply(0.65) } else { ACCENT.gamma_multiply(0.55) }))
+            .corner_radius(13.0)
+            .inner_margin(egui::Margin::symmetric(13, 11));
+        let (card, (summary, actions)) = agent_card(ui, width, 13.0, frame, |ui| {
+            ui.label(RichText::new(tr(if approval.live_warning { "LIVE TEAM CREATE PERMISSION" } else { "PERMISSION REQUEST" })).font(crate::display::extrabold(9.0)).color(if approval.live_warning { RED } else { ACCENT_HI }));
+            ui.add_space(3.0);
+            let summary = ui.label(RichText::new(&approval.summary).font(crate::display::semibold(12.0)).color(TEXT)).rect;
+            if !approval.detail.is_empty() {
+                ui.add_space(6.0);
+                egui::ScrollArea::vertical()
+                    .id_salt("ruppy.approval.preview")
+                    .max_height(230.0)
+                    .show(ui, |ui| {
+                        egui::Frame::default().fill(Color32::from_rgb(0x10, 0x0f, 0x20)).corner_radius(7.0).inner_margin(egui::Margin::symmetric(8, 7)).show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.label(RichText::new(&approval.detail).monospace().size(9.5).color(Color32::from_rgb(0xd8, 0xd5, 0xf2)));
+                        });
                     });
-                });
+            }
+            if approval.destructive {
+                ui.label(RichText::new(tr("This changes instances or deletes data. Review the paths before allowing.")).font(crate::display::regular(9.5)).color(MUTED));
+            }
+            ui.add_space(7.0);
+            let actions = ui.horizontal_wrapped(|ui| {
+                if ui.add(egui::Button::new(RichText::new(tr("Allow once")).color(Color32::WHITE)).fill(ACCENT_DEEP).corner_radius(9.0)).clicked() {
+                    decision = Some(ApprovalDecision::Once);
+                }
+                if ui.button(tr("Allow for this chat")).clicked() { decision = Some(ApprovalDecision::Session); }
+                if ui.button(tr("Always allow")).on_hover_text(tr("Saved on this device in Ruppy Settings")).clicked() { decision = Some(ApprovalDecision::Always); }
+                if ui.add(egui::Button::new(RichText::new(tr("Deny")).color(RED)).corner_radius(9.0)).clicked() { decision = Some(ApprovalDecision::Deny); }
+            }).response.rect;
+            (summary, actions)
         });
+        ed.ui_rects.insert("ruppy.approval.card", card);
+        ed.ui_rects.insert("ruppy.approval.summary", summary);
+        ed.ui_rects.insert("ruppy.approval.actions", actions);
         if let Some(decision) = decision {
             ed.ruppy.answer_approval(decision, &mut ed.ruppy_window.settings);
             ed.ruppy_pump_agent(ui.ctx());
         }
     } else if let Some(question) = ed.ruppy.agent.question.clone() {
         let mut answer: Option<(Option<String>, String)> = None;
-        ui.horizontal_top(|ui| {
-            ui.add_space(indent);
-            egui::Frame::default()
-                .fill(CARD_LO)
-                .stroke(Stroke::new(1.0, ACCENT.gamma_multiply(0.45)))
-                .corner_radius(13.0)
-                .inner_margin(egui::Margin::symmetric(13, 11))
-                .show(ui, |ui| {
-                    ui.set_max_width((width - indent - 26.0).max(230.0));
-                    ui.label(RichText::new(tr("RUPPY ASKS")).font(crate::display::extrabold(9.0)).color(ACCENT_HI));
-                    ui.add_space(4.0);
-                    ui.label(RichText::new(&question.question).font(crate::display::semibold(11.5)).color(TEXT));
-                    ui.add_space(7.0);
-                    for option in &question.options {
-                        let response = egui::Frame::default()
-                            .fill(CARD_HI)
-                            .stroke(Stroke::new(1.0, LINE_HI))
-                            .corner_radius(9.0)
-                            .inner_margin(egui::Margin::symmetric(10, 8))
-                            .show(ui, |ui| {
-                                ui.set_width(ui.available_width());
-                                ui.horizontal_wrapped(|ui| {
-                                    ui.label(RichText::new(&option.label).font(crate::display::semibold(10.5)).color(TEXT));
-                                    if !option.description.is_empty() {
-                                        ui.label(RichText::new(&option.description).font(crate::display::regular(9.5)).color(MUTED));
-                                    }
-                                });
-                            }).response.interact(egui::Sense::click());
-                        let clicked = response.clicked();
-                        response.on_hover_cursor(egui::CursorIcon::PointingHand);
-                        if clicked { answer = Some((Some(option.id.clone()), option.label.clone())); }
-                        ui.add_space(5.0);
-                    }
-                    if question.allow_custom {
-                        let edit = ui.add(egui::TextEdit::singleline(&mut ed.ruppy.agent.question_draft).hint_text(tr("Or write a different answer…")).desired_width(f32::INFINITY));
-                        let enter = edit.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                        if ui.button(tr("Send answer")).clicked() || enter {
-                            answer = Some((None, ed.ruppy.agent.question_draft.clone()));
-                        }
-                    }
-                });
+        let frame = egui::Frame::default()
+            .fill(CARD_LO)
+            .stroke(Stroke::new(1.0, ACCENT.gamma_multiply(0.45)))
+            .corner_radius(13.0)
+            .inner_margin(egui::Margin::symmetric(13, 11));
+        let (card, (prompt, first_option)) = agent_card(ui, width, 13.0, frame, |ui| {
+            ui.label(RichText::new(tr("RUPPY ASKS")).font(crate::display::extrabold(9.0)).color(ACCENT_HI));
+            ui.add_space(4.0);
+            let prompt = ui.label(RichText::new(&question.question).font(crate::display::semibold(11.5)).color(TEXT)).rect;
+            ui.add_space(7.0);
+            let mut first_option = prompt;
+            for (index, option) in question.options.iter().enumerate() {
+                let shown = egui::Frame::default()
+                    .fill(CARD_HI)
+                    .stroke(Stroke::new(1.0, LINE_HI))
+                    .corner_radius(9.0)
+                    .inner_margin(egui::Margin::symmetric(10, 8))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(RichText::new(&option.label).font(crate::display::semibold(10.5)).color(TEXT));
+                            if !option.description.is_empty() {
+                                ui.label(RichText::new(&option.description).font(crate::display::regular(9.5)).color(MUTED));
+                            }
+                        });
+                    });
+                if index == 0 {
+                    first_option = shown.response.rect;
+                }
+                let response = shown.response.interact(egui::Sense::click());
+                let clicked = response.clicked();
+                response.on_hover_cursor(egui::CursorIcon::PointingHand);
+                if clicked { answer = Some((Some(option.id.clone()), option.label.clone())); }
+                ui.add_space(5.0);
+            }
+            if question.allow_custom {
+                let edit = ui.add(egui::TextEdit::singleline(&mut ed.ruppy.agent.question_draft).hint_text(tr("Or write a different answer…")).desired_width(f32::INFINITY));
+                let enter = edit.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                if ui.button(tr("Send answer")).clicked() || enter {
+                    answer = Some((None, ed.ruppy.agent.question_draft.clone()));
+                }
+            }
+            (prompt, first_option)
         });
+        ed.ui_rects.insert("ruppy.question.card", card);
+        ed.ui_rects.insert("ruppy.question.prompt", prompt);
+        ed.ui_rects.insert("ruppy.question.option", first_option);
         if let Some((selected, text)) = answer {
             ed.ruppy.answer_question(selected.as_deref(), text);
             ed.ruppy_pump_agent(ui.ctx());
@@ -3963,6 +4008,56 @@ mod tests {
 
     fn close_vec(a: Vec2, b: Vec2) {
         assert!((a.x - b.x).abs() < 0.1 && (a.y - b.y).abs() < 0.1, "{a:?} != {b:?}");
+    }
+
+    #[test]
+    fn agent_cards_stay_top_down_and_inside_the_reading_column() {
+        let ctx = egui::Context::default();
+        rustudio_engine::ti::install(&ctx);
+        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1_000.0, 800.0));
+        let column = Rect::from_min_size(pos2(180.0, 80.0), Vec2::new(640.0, 600.0));
+        let mut measured = None;
+        ctx.run_ui(RawInput { screen_rect: Some(screen), ..Default::default() }, |root| {
+            root.scope_builder(
+                egui::UiBuilder::new().max_rect(column).layout(egui::Layout::top_down(egui::Align::LEFT)),
+                |ui| {
+                    egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                        ui.set_width(column.width());
+                        let frame = egui::Frame::default()
+                            .fill(CARD_LO)
+                            .stroke(Stroke::new(1.0, LINE_HI))
+                            .inner_margin(egui::Margin::symmetric(13, 11));
+                        measured = Some(agent_card(ui, column.width(), 13.0, frame, |ui| {
+                            let heading = ui.label("RUPPY ASKS").rect;
+                            ui.add_space(4.0);
+                            let prompt = ui.label("What should touching the checkpoint award when a player reaches it during the bounded Play test?").rect;
+                            ui.add_space(7.0);
+                            let option = egui::Frame::default()
+                                .stroke(Stroke::new(1.0, LINE_HI))
+                                .inner_margin(egui::Margin::symmetric(10, 8))
+                                .show(ui, |ui| {
+                                    ui.set_width(ui.available_width());
+                                    ui.horizontal_wrapped(|ui| {
+                                        ui.label("Temporary speed");
+                                        ui.label("Boost WalkSpeed for 5 seconds.");
+                                    });
+                                })
+                                .response
+                                .rect;
+                            (heading, prompt, option)
+                        }));
+                    });
+                },
+            );
+        })
+        .drop_without_applying_deltas();
+        let (card, (heading, prompt, option)) = measured.expect("card was laid out");
+        assert!(card.min.x >= column.min.x && card.max.x <= column.max.x + 0.1, "card overflow: {card:?}");
+        assert!(heading.max.y <= prompt.min.y && prompt.max.y <= option.min.y, "children inherited a horizontal layout: {heading:?} {prompt:?} {option:?}");
+        assert!(prompt.height() > 20.0, "long prompt did not wrap: {prompt:?}");
+        for child in [heading, prompt, option] {
+            assert!(child.min.x >= card.min.x && child.max.x <= card.max.x - 12.0, "child escaped card: {child:?} vs {card:?}");
+        }
     }
 
     #[test]

@@ -338,6 +338,9 @@ impl Editor {
                     }
                     RuppyPreview::Settings => {}
                 }
+                if !matches!(preview, RuppyPreview::Settings) {
+                    self.ruppy_window.sync_ui_preview(&self.ruppy);
+                }
             },
             (0, Show::Props(which)) => {
                 let target = self.ui_shots_reference(which);
@@ -475,6 +478,16 @@ impl Editor {
             for k in ["test.type", "account", "explorer.search", "props.panel", "output.panel", "brick.popup", "color.dialog", "props.slider", "props.spin", "ruppy.window"] {
                 if let Some(r) = self.ui_rects.get(k) {
                     info.insert(k.into(), rect_json(*r));
+                }
+            }
+            let interaction_keys: &[&str] = match show {
+                Show::Ruppy(RuppyPreview::Approval) => &["ruppy.approval.card", "ruppy.approval.summary", "ruppy.approval.actions"],
+                Show::Ruppy(RuppyPreview::Question) => &["ruppy.question.card", "ruppy.question.prompt", "ruppy.question.option"],
+                _ => &[],
+            };
+            for k in interaction_keys {
+                if let Some(r) = self.ui_rects.get(*k) {
+                    info.insert((*k).into(), rect_json(*r));
                 }
             }
             info.insert("window".into(), serde_json::json!([image.size[0], image.size[1]]));

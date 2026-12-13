@@ -62,11 +62,12 @@ Luau, Play tests and focused user questions. Important editing guarantees:
 - **Undo cannot consume someone else's action.** `undo_ruppy_edit` runs only
   when the newest undo entry is still Ruppy's matching transaction in the same
   document and revision.
-- **A turn belongs to its place.** Opening another place or teleporting to one
+- **A turn belongs to its open Edit place.** Opening another place in Studio
   cancels the active turn before queued tools can run in the new document and
-  clears cross-document undo state. Entering/leaving Play or switching its
-  server/client view keeps the originating Edit document identity. Changing an
-  existing document invalidates stale context.
+  clears cross-document undo state. Entering/leaving Play, switching its
+  server/client view or following a Play teleport keeps the originating Edit
+  document identity (mutating tools remain blocked until Stop restores Edit).
+  Changing an existing document invalidates stale context.
 - **Team Create source edits remain drafts.** Ruppy edits `Source` in the local
   script buffer; commit those drafts through Studio when ready. Structural live
   edits require the separate Live permission above.
@@ -163,7 +164,7 @@ modes (built binary shown as `rustudio`):
 # Whole-window PNGs + rects.json: chat/Markdown, approval, question, Settings.
 RUSTUDIO_UI_SHOTS=ruppy rustudio --ui-shots /tmp/ruppy-shots --window 1265x900
 
-# Real Editor transactions, CAS/undo safety, disposable sandbox and bounded Run.
+# Real Editor transactions, CAS/undo safety, disposable sandbox and bounded Play.
 RUSTUDIO_RUPPY_REGRESSION=1 rustudio --self-test /tmp/ruppy-selftest.json
 
 # Same binary/place, editor baseline versus a settled Ruppy Markdown thread.
@@ -173,9 +174,12 @@ RUSTUDIO_BENCH_RUPPY=1 rustudio place.rbxl --bench /tmp/ruppy-open.json --second
 
 The bench reports a separate `ruppy_panel` section. Compare baseline/open runs on
 the same otherwise-idle machine and inspect all four PNGs, not only the JSON
-pass flags. All three preview/regression modes disable Ruppy network entry
-points. See [DEVELOPING.md](DEVELOPING.md) for the general headless gamescope
-setup.
+pass flags. `rects.json` also bounds the approval/question cards and their
+content so CI rejects horizontal overflow and collapsed prompt text. All three
+preview/regression modes disable Ruppy network entry points. The workflow uses
+Xvfb with Mesa/llvmpipe (gamescope's headless backend requires a DRM Vulkan
+extension that llvmpipe does not expose); see [DEVELOPING.md](DEVELOPING.md)
+for the general capture setup.
 
 A commit tagged `[harness] [export-shots]` additionally transports each original
 PNG through an isolated check run's notice annotations, written directly with

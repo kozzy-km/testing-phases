@@ -73,10 +73,12 @@ def gh_json(*args: str, input_json: dict | None = None) -> dict:
     result = subprocess.run(
         command,
         input=json.dumps(input_json) if input_json is not None else None,
-        check=True,
         capture_output=True,
         text=True,
     )
+    if result.returncode != 0:
+        detail = (result.stderr or result.stdout).strip()
+        raise RuntimeError(f"gh api exited {result.returncode}: {detail[-4000:]}")
     return json.loads(result.stdout)
 
 
@@ -140,7 +142,13 @@ def main() -> int:
         return 2
     name = sys.argv[2]
     path = Path(sys.argv[1]) / f"{name}.png"
-    print(json.dumps(publish(path.read_bytes(), name), indent=2))
+    try:
+        report = publish(path.read_bytes(), name)
+    except Exception as error:
+        text = str(error).replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+        print(f"::error::{text[:4000]}")
+        return 1
+    print(json.dumps(report, indent=2))
     return 0
 
 
