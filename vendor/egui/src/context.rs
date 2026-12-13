@@ -4697,6 +4697,7 @@ mod test {
             Rect::from_min_max(Pos2::new(8.0, 38.0), Pos2::new(48.0, 44.0)),
             "the hidden part of a collapsing body must not remain clickable"
         );
+        output.drop_without_applying_deltas();
     }
 
     #[test]

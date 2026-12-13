@@ -5409,7 +5409,7 @@ impl RustudioApp {
 
     /// Pre-dock half of `RUSTUDIO_UI_SHOTS=floating` (the other half schedules
     /// screenshots in `Editor::ui_shots_tick`). A virtual 60 Hz clock in
-    /// `UiShots::inject` makes eight frames the same point of the spring on
+    /// `UiShots::inject` makes each frame index the same point of the spring on
     /// hardware and llvmpipe alike.
     fn drive_ui_shots_floating(&mut self, ctx: &egui::Context) {
         use crate::ui_shots::FloatingPreview;
@@ -5422,16 +5422,13 @@ impl RustudioApp {
         else {
             return;
         };
-        if self.ed.game.frame_no < 30 {
-            return;
-        }
         match (t, preview) {
-            (0, FloatingPreview::Entrance) => {
+            (1, FloatingPreview::Entrance) => {
                 self.stage_floating_harness_panels(ctx);
                 let workspace = self.ed.game.doc.default_parent();
                 self.ed.select(vec![workspace]);
             }
-            (0, FloatingPreview::Collapse | FloatingPreview::Settled) => {
+            (1, FloatingPreview::Collapse | FloatingPreview::Settled) => {
                 self.stage_floating_harness_panels(ctx);
                 for tab in [Tab::Explorer, Tab::Properties] {
                     let id = tab.key().to_string();
@@ -5454,6 +5451,52 @@ impl RustudioApp {
                 crate::motion::mark_ui_anim(ctx);
             }
             _ => {}
+        }
+
+        if matches!(
+            (t, preview),
+            (5, FloatingPreview::Entrance)
+                | (14, FloatingPreview::Collapse)
+                | (13, FloatingPreview::Settled)
+        ) {
+            assert!(
+                self.mobile_windows.contains_tab(&Tab::Explorer)
+                    && self.mobile_windows.contains_tab(&Tab::Properties),
+                "floating capture {name:?} reached its shutter with docked panels",
+                name = match preview {
+                    FloatingPreview::Entrance => "entrance",
+                    FloatingPreview::Collapse => "collapse",
+                    FloatingPreview::Settled => "expanded",
+                },
+            );
+            let id = Tab::Explorer.key().to_string();
+            let collapsed = self.mobile_windows.get(&id).expect("floating Explorer").collapsed;
+            let appear = crate::motion::spring_value(
+                ctx,
+                egui::Id::new(("mw_appear", &id)),
+                true,
+                crate::motion::WINDOW,
+            );
+            let expand = crate::motion::spring_value(
+                ctx,
+                egui::Id::new(("mw_expand", &id)),
+                !collapsed,
+                crate::motion::PANEL,
+            );
+            match preview {
+                FloatingPreview::Entrance => assert!(
+                    (0.4..0.95).contains(&appear),
+                    "entrance shutter must catch partial clip, got {appear}"
+                ),
+                FloatingPreview::Collapse => assert!(
+                    (0.15..0.85).contains(&expand),
+                    "collapse shutter must catch partial clip, got {expand}"
+                ),
+                FloatingPreview::Settled => assert!(
+                    appear == 1.0 && expand == 1.0,
+                    "expanded shutter caught unsettled springs: appear={appear}, expand={expand}"
+                ),
+            }
         }
     }
 

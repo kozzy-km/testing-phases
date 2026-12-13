@@ -176,7 +176,10 @@ impl UiShots {
     }
 
     pub fn inject(&mut self, raw: &mut RawInput) {
-        if matches!(self.shots.get(self.i), Some((_, Show::Floating(_)))) {
+        // Check the set, not `shots.get(i)`: after the last PNG `i == len()` for
+        // one closing frame, and falling back to wall time there would move
+        // egui's clock backwards (emath's History asserts).
+        if matches!(self.shots.first(), Some((_, Show::Floating(_)))) {
             // A fixed 60 Hz timeline captures the same point of the spring on
             // a fast GPU and on llvmpipe. Ten virtual seconds between shots
             // flush any previous shot's native egui animations.
@@ -189,8 +192,10 @@ impl UiShots {
 
     /// Pre-dock action for `RustudioApp::frame`: floating tabs must leave the
     /// dock before `DockArea` paints, or their widget IDs cross layers in-pass.
+    /// `t == 0` is armed by `ui_shots_tick` at the end of warm-up frame 30;
+    /// pre-dock actions start on the following frame (`t == 1`).
     pub(crate) fn floating_tick(&self) -> Option<(u32, FloatingPreview)> {
-        if self.done {
+        if self.done || self.t == 0 {
             return None;
         }
         match self.shots.get(self.i) {
@@ -489,9 +494,9 @@ impl Editor {
             }
             (t, Show::Floating(preview)) if !s.asked
                 && t == (match *preview {
-                    FloatingPreview::Entrance => 8,
-                    FloatingPreview::Collapse => 20, // RustudioApp toggles at t=12
-                    FloatingPreview::Settled => 12,
+                    FloatingPreview::Entrance => 5,  // four frames after t=1 setup
+                    FloatingPreview::Collapse => 14, // two frames after t=12 toggle (~48%)
+                    FloatingPreview::Settled => 13,
                 }) =>
             {
                 s.asked = true;
