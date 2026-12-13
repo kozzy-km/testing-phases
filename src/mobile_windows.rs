@@ -141,16 +141,27 @@ pub(crate) fn chrome_springs_moving(
 }
 
 /// Body layout during an entrance/collapse spring. The visible rect grows and
-/// shrinks, but laying text out at every intermediate width re-wraps every
-/// galley and defeats the panel snapshot's rigid-move replay. Keep the final
-/// content width and reveal it through `clip_rect`; a manual resize passes
-/// `hold_width = false` and lays out at the real width as usual.
-fn spring_body_layout_rect(visible: Rect, expanded_size: Vec2, edge_in: f32, hold_width: bool) -> Rect {
-    if !hold_width {
+/// shrinks, but laying out at intermediate sizes re-wraps text and changes
+/// `ScrollArea`'s bar reservation, defeating rigid-move replay or freezing an
+/// early narrow layout. Keep the expanded body size and reveal it through
+/// `clip_rect`; a manual resize passes `hold_size = false` and lays out at the
+/// person's actual size as usual.
+fn spring_body_layout_rect(
+    visible: Rect,
+    expanded_size: Vec2,
+    title_h: f32,
+    edge_in: f32,
+    hold_size: bool,
+) -> Rect {
+    if !hold_size {
         return visible;
     }
-    let final_width = (expanded_size.x - 2.0 - edge_in).max(1.0);
-    Rect::from_min_max(visible.min, Pos2::new(visible.min.x + final_width, visible.max.y))
+    let final_size = Vec2::new(
+        expanded_size.x - 2.0 - edge_in,
+        expanded_size.y - title_h - 1.0 - edge_in,
+    )
+    .max(Vec2::splat(1.0));
+    Rect::from_min_size(visible.min, final_size)
 }
 
 /// Distinguishes a title-bar tap (toggle collapse) from a drag or a click on
@@ -1684,6 +1695,7 @@ impl MobileWindowManager {
                             let layout_rect = spring_body_layout_rect(
                                 body_rect,
                                 expanded_size,
+                                title_h,
                                 edge_in,
                                 size_springing,
                             );
@@ -2365,20 +2377,20 @@ mod tests {
     }
 
     #[test]
-    fn spring_body_keeps_final_text_width_but_not_manual_resize_width() {
+    fn spring_body_keeps_expanded_layout_size_but_not_manual_resize_size() {
         let expanded = Vec2::new(420.0, 520.0);
+        let title_h = 34.0;
         let early = Rect::from_min_size(Pos2::new(30.0, 90.0), Vec2::new(370.0, 180.0));
         let late = Rect::from_min_size(Pos2::new(24.0, 72.0), Vec2::new(414.0, 450.0));
-        let a = spring_body_layout_rect(early, expanded, 6.0, true);
-        let b = spring_body_layout_rect(late, expanded, 6.0, true);
-        assert_eq!(a.width(), 412.0);
-        assert_eq!(b.width(), 412.0, "intermediate spring widths must not re-wrap text");
-        assert_eq!(b.min, late.min);
-        assert_eq!(b.height(), late.height(), "the live vertical clip still follows the spring");
+        let a = spring_body_layout_rect(early, expanded, title_h, 6.0, true);
+        let b = spring_body_layout_rect(late, expanded, title_h, 6.0, true);
+        assert_eq!(a.size(), Vec2::new(412.0, 479.0));
+        assert_eq!(b.size(), a.size(), "intermediate sizes must not re-wrap text or toggle scroll bars");
+        assert_eq!(b.min, late.min, "the rigid body still travels with the title bar");
         assert_eq!(
-            spring_body_layout_rect(early, expanded, 6.0, false),
+            spring_body_layout_rect(early, expanded, title_h, 6.0, false),
             early,
-            "a drag-resize lays out at the person's actual width"
+            "a drag-resize lays out at the person's actual size"
         );
     }
 

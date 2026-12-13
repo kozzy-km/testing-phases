@@ -13,9 +13,10 @@
   `layout_anim` signal (ribbon chase, toggle reflow, separator drag) instead of
   any UI animation, so a hover or unrelated fade no longer keeps old-geometry
   panels redrawing after a single reflow. Android-style floating springs lay
-  their body out at the final width and animate clip + 2D translation + alpha;
-  the panel cache replays that rigid motion with live clipping instead of
-  re-wrapping and double-tessellating the body at every intermediate width.
+  their body out at its expanded size and animate clip + 2D translation + alpha;
+  the panel cache replays that rigid motion with live paint and hit-target
+  clipping (and never across dock/floating layers) instead of re-wrapping,
+  toggling scroll bars and double-tessellating the body at every spring size.
   Real animated-UI bench loops (`RUSTUDIO_BENCH_UI_MOTION`) cover ribbon,
   Settings, docked toggles and floating collapse/expand in the desktop harness.
 - **The colour pickers could not be moved.** Opening a Frame's BackgroundColor

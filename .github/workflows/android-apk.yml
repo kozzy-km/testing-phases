@@ -442,6 +442,14 @@ jobs:
             python3 tools/ci/annotate-errors.py /tmp/cargo-motion.log
             exit 1
           fi
+          if ! cargo test --locked -p egui --lib replay_ui_snapshot 2>&1 | tee /tmp/egui-motion.log; then
+            python3 tools/ci/annotate-errors.py /tmp/egui-motion.log
+            exit 1
+          fi
+          if grep -q "test result: ok. 0 passed" /tmp/egui-motion.log; then
+            echo "::error::egui replay filter ran no tests: the filter is stale"
+            exit 1
+          fi
 
       # H1: the HUD must distinguish "the driver cannot time" from "nothing
       # asked it to" (I2 disarms the queries on a healthy viewport). The user's
@@ -573,6 +581,7 @@ jobs:
           # A moving / resizing / springing floating window publishes UI-only
           # motion, so its hosted panel is not re-tessellated every frame.
           cargo test --locked --lib mobile_windows::tests::chrome_springs 2>&1 | tee /tmp/mobile-windows-motion.log
+          cargo test --locked --lib mobile_windows::tests::spring_body 2>&1 | tee -a /tmp/mobile-windows-motion.log
           cargo test --locked --lib mobile_windows::tests::a_moving_floating_pass 2>&1 | tee -a /tmp/mobile-windows-motion.log
           # Diagnostic: force one test thread for this filter. Does not weaken
           # or change any assertion — it only serializes. Kept from fcb00a0:
@@ -909,12 +918,33 @@ jobs:
                         "calls_per_frame": round(raw[key]["calls"] / b["frames"], 4)}
                   for key in wanted if key in raw
               }
+              def call_rate(key):
+                  return raw.get(key, {}).get("calls", 0) / b["frames"]
+
               if expected_motion:
                   assert "count: vp_scene_reuse" in sections, f"{name}: UI motion never reused the stationary scene"
+              # Structural regressions, independent of llvmpipe wall-clock FPS:
+              # animated chrome must rest the stationary world and must not go
+              # back to capture + visible redraw (or per-frame anim draws).
+              if expected_motion == "settings":
+                  rate = call_rate("count: vp_scene_render")
+                  assert rate < 0.15, f"{name}: stationary world rendered on {rate:.3f} calls/frame"
               if expected_motion == "panels":
                   assert "panel_replay" in sections and "panel_fx_ghosts" in sections, f"{name}: docked toggle path did not run"
+                  animated = call_rate("panel_anim_draw")
+                  replayed = call_rate("panel_replay")
+                  assert animated < 0.25 and replayed > 1.8, (
+                      f"{name}: panel cache bypassed (anim={animated:.3f}, replay={replayed:.3f} calls/frame)"
+                  )
               if expected_motion == "floating":
                   assert "ui_floating_body" in sections and "ui_floating_exit" in sections, f"{name}: floating toggle path did not run"
+                  captured = call_rate("panel_capture")
+                  animated = call_rate("panel_anim_draw")
+                  moved = call_rate("panel_replay_moved")
+                  assert captured < 0.05 and animated < 0.05 and moved > 0.10, (
+                      f"{name}: floating body did not rigid-replay "
+                      f"(capture={captured:.3f}, anim={animated:.3f}, moved={moved:.3f} calls/frame)"
+                  )
               return {
                   "frames": b["frames"], "avg_fps": round(b["avg_fps"], 2),
                   "low1_fps": round(b["low1_fps"], 2),

@@ -138,9 +138,20 @@ fn defer_capture_for_layout(ctx: &Context, paint_opacity: f32) -> bool {
     paint_opacity >= 0.999 && crate::motion::layout_anim_now(ctx)
 }
 
-fn rigid_panel_move(previous: Rect, current: Rect) -> Option<Vec2> {
-    let delta = current.min - previous.min;
-    ((current.width() - previous.width()).abs() < 0.5
+fn rigid_panel_move(previous: &Geometry, current: &Geometry) -> Option<Vec2> {
+    // Paint belongs to its captured layer and widget tree. In particular a
+    // docked → floating move crosses Background → Middle and must recapture;
+    // focus/enabled changes likewise need live widget styling. Only the clip
+    // and rect may travel on this path.
+    if previous.id != current.id
+        || previous.layer != current.layer
+        || previous.enabled != current.enabled
+        || previous.focus != current.focus
+    {
+        return None;
+    }
+    let delta = current.area.min - previous.area.min;
+    ((current.area.width() - previous.area.width()).abs() < 0.5
         && delta.x.abs() <= 4096.0
         && delta.y.abs() <= 4096.0)
         .then_some(delta)
@@ -206,7 +217,7 @@ impl Editor {
                 // A rigid move with the same layout width (the ribbon height
                 // chase, or a floating spring's centred X + rising Y) reuses
                 // the same paint and translates its hit targets too.
-                let rigid_move = rigid_panel_move(panel.geometry.area, area);
+                let rigid_move = rigid_panel_move(&panel.geometry, &geometry);
                 if rigid_move.is_some()
                     && panel.fonts.reusable(&fonts)
                     && (Arc::ptr_eq(&panel.style, ui.style()) || panel.style == *ui.style())
@@ -214,8 +225,8 @@ impl Editor {
                 {
                     let delta = rigid_move.unwrap();
                     let _p = rustudio_core::bench::scope("panel_replay_moved");
-                    // A floating spring keeps its final layout width while its
-                    // visible clip grows. Respect the live clip as well as the
+                    // A floating spring keeps its expanded layout size while
+                    // its visible clip grows. Respect the live clip as well as the
                     // layout rect so retained paint never spills past the frame.
                     let clip = geometry.clip.intersect(area);
                     ctx.replay_ui_snapshot_offset_faded(&panel.paint, delta, clip, paint_opacity);
@@ -459,13 +470,39 @@ impl Editor {
 mod tests {
     use super::*;
 
+    fn replay_geometry(order: egui::Order, area: Rect) -> Geometry {
+        Geometry {
+            id: Id::new("panel_body"),
+            layer: egui::LayerId::new(order, Id::new("panel_host")),
+            area,
+            clip: area,
+            enabled: true,
+            focus: None,
+        }
+    }
+
     #[test]
-    fn rigid_move_replay_accepts_diagonal_spring_motion_only_at_equal_width() {
-        let old = Rect::from_min_size(egui::pos2(20.0, 80.0), egui::vec2(412.0, 300.0));
-        let moved = Rect::from_min_size(egui::pos2(27.5, 65.0), egui::vec2(412.0, 410.0));
-        assert_eq!(rigid_panel_move(old, moved), Some(egui::vec2(7.5, -15.0)));
-        let resized = Rect::from_min_size(moved.min, egui::vec2(409.0, 410.0));
-        assert_eq!(rigid_panel_move(old, resized), None, "a real width change must relayout text");
+    fn rigid_move_replay_accepts_only_same_layer_diagonal_motion_at_equal_width() {
+        let old_rect = Rect::from_min_size(egui::pos2(20.0, 80.0), egui::vec2(412.0, 300.0));
+        let moved_rect = Rect::from_min_size(egui::pos2(27.5, 65.0), egui::vec2(412.0, 479.0));
+        let old = replay_geometry(egui::Order::Middle, old_rect);
+        let mut moved = replay_geometry(egui::Order::Middle, moved_rect);
+        moved.clip = Rect::from_min_size(moved_rect.min, egui::vec2(300.0, 120.0));
+        assert_eq!(rigid_panel_move(&old, &moved), Some(egui::vec2(7.5, -15.0)));
+
+        let resized = replay_geometry(
+            egui::Order::Middle,
+            Rect::from_min_size(moved_rect.min, egui::vec2(409.0, 479.0)),
+        );
+        assert_eq!(rigid_panel_move(&old, &resized), None, "a real width change must relayout text");
+        let docked = replay_geometry(egui::Order::Background, moved_rect);
+        assert_eq!(rigid_panel_move(&old, &docked), None, "Background paint cannot replay on Middle");
+        let mut disabled = replay_geometry(egui::Order::Middle, moved_rect);
+        disabled.enabled = false;
+        assert_eq!(rigid_panel_move(&old, &disabled), None);
+        let mut focused = replay_geometry(egui::Order::Middle, moved_rect);
+        focused.focus = Some(Id::new("focused_widget"));
+        assert_eq!(rigid_panel_move(&old, &focused), None);
     }
 
     #[test]

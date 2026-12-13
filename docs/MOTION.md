@@ -73,12 +73,16 @@ There are two related but distinct signals:
   panel captures its new geometry on the next frame and then replays.
 
 Rigid-move replay accepts translation in X and Y when the layout width is
-unchanged, transforms widget hit rects with the paint, and intersects the live
-clip. In-app floating windows use this too: during their entrance/collapse
-spring they lay out the body once at its **final width**, while the visible
-clip, position and alpha travel. Intermediate widths therefore neither re-wrap
-all text nor invalidate the snapshot every frame. A manual resize disables the
-held width and lays out normally.
+unchanged **and** the widget-tree id, layer, enabled state and focus still match;
+a docked ↔ floating transition crosses layers and must recapture. Replay
+transforms widget hit rects with the paint and intersects both shape clips and
+`interact_rect` with the live clip, so hidden rows are not clickable.
+
+In-app floating windows use this too: during their entrance/collapse spring they
+lay out the body once at its **expanded size**, while the visible clip, position
+and alpha travel. Intermediate sizes therefore neither re-wrap text, change
+`ScrollArea`'s bar reservation nor invalidate the snapshot every frame. A manual
+resize disables the held size and lays out normally.
 
 ## Modules
 

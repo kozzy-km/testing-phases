@@ -4630,7 +4630,11 @@ impl Context {
                 list.add(shape.clip_rect, shape.shape);
             }
             for &w in &snapshot.widgets {
-                let w = w.transform(t);
+                let mut w = w.transform(t);
+                // Match `Ui::interact`: a spring may retain the expanded body
+                // while its live clip is collapsed. Keep the full widget rect
+                // for identity/debugging, but never leave hidden hit targets.
+                w.interact_rect = clip.intersect(w.interact_rect);
                 vp.this_pass.widgets.insert(w.layer_id, w, crate::InteractOptions::default());
                 if w.sense.interactive() || w.sense.is_focusable() {
                     vp.this_pass.used_ids.insert(w.id, w.rect);
@@ -4671,7 +4675,8 @@ mod test {
         };
 
         let ctx = Context::default();
-        let clip = Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 400.0));
+        // Cuts the moved widget (y=38..50) at y=44, like a collapsing body.
+        let clip = Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 44.0));
         let output = ctx.run_ui(Default::default(), |ui| {
             ui.ctx().replay_ui_snapshot_offset(&snapshot, Vec2::new(3.0, 30.0), clip);
         });
@@ -4684,6 +4689,13 @@ mod test {
         assert!(
             output.shapes.iter().all(|cs| clip.contains_rect(cs.clip_rect)),
             "the replayed clips stay inside the panel's new bounds"
+        );
+        let response = ctx.read_response(widget.id).expect("replayed hit target");
+        assert_eq!(response.rect, Rect::from_min_max(Pos2::new(8.0, 38.0), Pos2::new(48.0, 50.0)));
+        assert_eq!(
+            response.interact_rect,
+            Rect::from_min_max(Pos2::new(8.0, 38.0), Pos2::new(48.0, 44.0)),
+            "the hidden part of a collapsing body must not remain clickable"
         );
     }
 
