@@ -5422,8 +5422,22 @@ impl RustudioApp {
             } else if mode == "floating" && LAST_STEP.with(|last| last.get() == u64::MAX) {
                 rustudio_core::rustudio_settings::set_mobile_floating_windows(true);
                 self.mobile_windows.set_touch_mode(true);
-                self.ed.ui.dock_moves.push(crate::panels::DockMove::Float(Tab::Explorer));
-                self.ed.ui.dock_moves.push(crate::panels::DockMove::Float(Tab::Properties));
+                crate::panels::record_homes(&self.dock, &mut self.panels.homes);
+                let screen = crate::ui_bounds::window_rect(ctx);
+                let bounds = egui::Rect::from_min_max(
+                    screen.min + egui::vec2(0.0, 140.0),
+                    screen.max - egui::vec2(0.0, 40.0),
+                );
+                // Move before DockArea draws: moving afterwards paints the same
+                // widget IDs on Background and Middle in one pass (egui asserts).
+                for tab in [Tab::Explorer, Tab::Properties] {
+                    if let Some(at) = self.dock.find_tab(&tab) {
+                        if let Some(tab) = self.dock.remove_tab(at) {
+                            let title = tab.title().to_string();
+                            self.mobile_windows.open_or_focus(tab, title, bounds);
+                        }
+                    }
+                }
                 LAST_STEP.with(|last| last.set(u64::MAX - 1));
                 ctx.request_repaint();
             }
@@ -5468,15 +5482,7 @@ impl RustudioApp {
                 self.ed.ui.panel_requests.push((Tab::Explorer, None));
             }
             "floating" => {
-                if step % 2 == 0 {
-                    self.mobile_windows.close(Tab::Explorer.key());
-                } else {
-                    self.mobile_windows.open_or_focus(
-                        Tab::Explorer,
-                        "Explorer".into(),
-                        crate::ui_bounds::window_rect(ctx),
-                    );
-                }
+                self.mobile_windows.toggle_collapse(Tab::Explorer.key());
             }
             _ => return,
         }
