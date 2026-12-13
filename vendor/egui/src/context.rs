@@ -423,10 +423,10 @@ struct ContextImpl {
 
     memory: Memory,
     animation_manager: AnimationManager,
-    /// rustudio: global pass serial of the latest native egui animation.
-    /// Unlike a boolean in `Context::data`, this expires without an editor-side
-    /// frame-swap hook (the standalone player shares the viewport renderer).
-    rforge_ui_anim_pass: Option<u64>,
+    /// rustudio: latest native-animation pass per viewport. Unlike a boolean
+    /// in `Context::data`, this expires without an editor-side hook (the
+    /// standalone player shares the viewport renderer).
+    rforge_ui_anim_passes: ViewportIdMap<u64>,
 
     plugins: plugin::Plugins,
     safe_area: SafeAreaInsets,
@@ -2965,6 +2965,8 @@ impl ContextImpl {
             );
             self.viewport_parents
                 .retain(|id, _| all_viewport_ids.contains(id));
+            self.rforge_ui_anim_passes
+                .retain(|id, _| all_viewport_ids.contains(id));
         } else {
             let viewport_id = self.viewport_id();
             self.memory.set_viewport_id(viewport_id);
@@ -3312,22 +3314,30 @@ impl Context {
 impl Context {
     /// rustudio: native egui animations (scroll bars, collapsing headers,
     /// windows, and direct `animate_*` callers) request repaints just like
-    /// `src/motion.rs` animations. Stamp their global pass so the shared 3D
-    /// viewport does not mistake those frames for a changed world.
+    /// `src/motion.rs` animations. Stamp their viewport's pass so its 3D view
+    /// does not mistake those frames for a changed world.
     fn mark_rforge_ui_anim(&self) {
-        self.write(|ctx| ctx.rforge_ui_anim_pass = Some(ctx.cumulative_pass_nr));
+        self.write(|ctx| {
+            let id = ctx.viewport_id();
+            let pass = ctx.viewports.get(&id).map_or(0, |vp| vp.repaint.cumulative_pass_nr);
+            ctx.rforge_ui_anim_passes.insert(id, pass);
+        });
     }
 
-    /// rustudio: true during a native-animation pass and the immediately
-    /// following pass. Reading both passes keeps the signal independent of
-    /// whether the widget draws before or after the 3D viewport. It expires on
-    /// the second quiet pass even in apps that never call the editor's
-    /// `motion::end_ui_anim_frame` hook.
+    /// rustudio: true during a native-animation pass and this viewport's
+    /// immediately following pass. Reading both passes keeps the signal
+    /// independent of whether the widget draws before or after the 3D view.
+    /// It expires on the second quiet pass even in apps that never call the
+    /// editor's `motion::end_ui_anim_frame` hook, and another viewport's passes
+    /// cannot expire it early.
     #[doc(hidden)]
     pub fn rforge_ui_anim_now(&self) -> bool {
         self.read(|ctx| {
-            ctx.rforge_ui_anim_pass
-                .is_some_and(|pass| ctx.cumulative_pass_nr.saturating_sub(pass) <= 1)
+            let id = ctx.viewport_id();
+            let now = ctx.viewports.get(&id).map_or(0, |vp| vp.repaint.cumulative_pass_nr);
+            ctx.rforge_ui_anim_passes
+                .get(&id)
+                .is_some_and(|&pass| now.wrapping_sub(pass) <= 1)
         })
     }
 
@@ -3435,7 +3445,10 @@ impl Context {
 
     /// Clear memory of any animations.
     pub fn clear_animations(&self) {
-        self.write(|ctx| ctx.animation_manager = Default::default());
+        self.write(|ctx| {
+            ctx.animation_manager = Default::default();
+            ctx.rforge_ui_anim_passes.clear();
+        });
     }
 }
 

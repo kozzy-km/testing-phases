@@ -50,9 +50,9 @@ what used to tank the frame rate on a phone. The animation drivers call
 rendered texture while the mark is set **and** a doc-journal + camera signature
 still matches. A moved camera or an edited document always forces a fresh render.
 This generalizes the cached-texture trick the dock separator drag already used.
-egui's own `Context::animate_bool*` / `animate_value*` stamp their global pass
-when they request an in-flight repaint; `ui_anim_now` treats that pass and the
-following one as animated and the stamp then expires on its own (the standalone
+egui's own `Context::animate_bool*` / `animate_value*` stamp their viewport's
+pass when they request an in-flight repaint; `ui_anim_now` treats that pass and
+the following one as animated and the stamp then expires on its own (the standalone
 Player has no editor swap hook). Native scroll bars, collapsing headers, windows
 and direct `animate_*` callers therefore cannot silently bypass the contract. A
 manual `Instant` driver that requests a repaint without marking still leaves the
