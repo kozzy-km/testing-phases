@@ -2238,3 +2238,116 @@ Comparar contra **`2ef0b6a`** con el mismo lugar y cámara:
    `RssFile`, Luau editor/Play y `Bytecode cache`. Si el RSS no baja con
    `mallopt = 1`, seguir owners/caches vivos; no atribuirlo automáticamente a
    Scudo ni sumar memoria GPU a RSS.
+
+## 23. Bypass de input en el cap de 60 FPS y atribución de stalls reales
+
+### Lo que mostró el teléfono después de §22
+
+La build `8e75722` funcionó en memoria (Stop→drop→purge bajó RSS de 593,7 a
+567,9 MB y anon de 415,3 a 389,5 MB), pero **no eliminó el lag físico**. En el
+mismo Adreno 619 / API 36, con Intelligent y cap de 60 FPS:
+
+- `android_pace_period=16,667 ms ×554`, pero hubo ventanas con p50 de
+  **14,4–14,9 ms**, una de **9,25 ms** y frames aislados de **8,27–11,73 ms**.
+- Aparecieron stalls de **148–361 ms** antes/después de Play pese a
+  `frame=3,492 ms` y `native_redraw=8,210 ms` de media.
+- `native_redraw − frame ≈ 4,72 ms` localizaba tiempo fuera de `app.frame`, pero
+  no distinguía tessellation, uploads, acquire, submit o present.
+- La ventana de Timings tenía Dev Log abierto (`vp_scene_reuse=1 ×554`,
+  `vp_scene_render=0`, `gpu timing idle skips=554`): medía chrome y textura de
+  viewport reutilizada, **no el coste 3D de Play**.
+- Repaint Attribution contó `tooltip.rs:262 ×57.321` en 9 s. El guard de egui
+  evitaba enviar cada deadline redundante al proxy, pero cada widget seguía
+  haciendo write-lock y push de causa; era ruido/trabajo redundante, no prueba
+  de la causa de los stalls de 300 ms.
+
+### Causa de cadencia confirmada en código
+
+`NativeLoop::user_event` sujetaba `UserEvent::RequestRepaint` al floor del cap,
+pero eframe convierte un evento de ventana con `event_response.repaint` en
+`EventResult::RepaintNext(window_id)`. `run.rs` guarda `Instant::now()` en
+`windows_next_repaint_times`; `check_redraw_requests` lo extrae y llama
+`window.request_redraw()`. El `RedrawRequested` resultante entraba directo por
+`NativeLoop::window_event`, actualizaba `pace_next = now + period` y permitía
+que input de alta frecuencia adelantara y reanclara cada frame.
+
+`check_redraw_requests` elimina el deadline vencido del mailbox al pedir el
+redraw (`retain(... false)`). Por tanto Android puede coalescer ese redraw sin
+dejar un timer vencido dentro de eframe:
+
+1. El evento de input se entrega a eframe inmediatamente; no se descarta ni se
+   duplica. Sólo se retiene el `RedrawRequested` anterior a `pace_next`.
+2. Varios redraws tempranos comparten **el deadline ya existente**; ninguno lo
+   empuja hacia adelante. Se contabilizan como `event: pace input coalesced`.
+3. `about_to_wait` restaura `ControlFlow::WaitUntil(pace_next)` después de
+   eframe. Si al vencer no llegó otro redraw, inyecta exactamente uno
+   (`event: pace input injected`), conservando el redraw final aunque el dedo
+   se haya detenido. Resize/exposure usan el mismo camino sin perderse.
+4. El primer frame y **Unlimited** no tienen floor y siguen inmediatos. Desktop
+   conserva su ruta inmediata de input/resize. La política Android de §22 se
+   mantiene: tras un overrun real espera un periodo completo, porque recuperar
+   fase sin compositor volvería a alternar 20 ms / 13,33 ms.
+
+### Tooltip: timer sólo para el widget que lo necesita
+
+`Tooltip::should_show_tooltip` comprobaba `time_since_last_scroll` antes de los
+fast-outs de hover. Durante un fling, todos los widgets con tooltip del panel
+pedían el mismo repaint. Ahora un widget cerrado y no hovered sale antes de
+programar timers; un tooltip interactivo ya abierto conserva sus comprobaciones
+(puntero sobre el área o yendo hacia ella), y el widget hovered conserva su
+timer. El fling mantiene su propio repaint en `touch_input.rs`.
+
+### Intelligent: knobs guardados ≠ perfil efectivo
+
+La cabecera antigua mezclaba `detail=high ssao=on bloom=on shadows=full` con
+`governor level=5`. `GameView::quality_profile()` sí selecciona el `Profile` del
+governor para `quality=automatic`; en Android, nivel 5 implica detalle 0, MSAA
+1, SSAO off, bloom off y divisor 4 de shadow tiles. No se bajó ciegas una tabla
+que ya estaba en nivel bajo. El reporte ahora dice `saved knobs:` y
+`effective governor level=` para no volver a confundirlos. Los demás presets
+fijos y sus knobs explícitos no cambian.
+
+### Desglose de stalls sin ocultar el viewport 3D
+
+`egui-wgpu` publica `PaintTimings` mediante un callback y un guard con `Drop`,
+de modo que también se informa un early-return tras acquire fallido. En Timings
+aparecen `egui_paint_prepare`, `egui_surface_acquire`, `egui_encode`,
+`egui_queue_submit`, `egui_present`, `egui_paint_total` y `eframe_other`.
+
+En Android los picos ≥50 ms quedan en el log aunque Dev Log esté cerrado (con
+presupuestos de una línea de detalle y una de breakdown cada 250 ms), así se
+puede jugar con el viewport libre y copiar el reporte después:
+
+- `frame breakdown (work|cadence|work+cadence)`: `cadence` es inicio→inicio;
+  `redraw` es trabajo del redraw aceptado; `gap` es fin anterior→inicio actual
+  (espera de evento/scheduler, no CPU); `ui` incluye editor y trabajo 3D de la
+  pass; `encode/submit/present` son el painter egui/wgpu; `eframe_other` cubre
+  input/logic de eframe, tessellation, platform output y viewports.
+- `cadence` sólo conecta dos frames que esperaban salida continua (Play o Dev
+  Log abierto), para no llamar stall al sueño idle anterior a Play/Dev Log.
+  `work` también captura el primer Play y el Stop aislado.
+- `section spike: nombre=... thread=...` identifica un scope ≥50 ms, incluidos
+  workers; `frame stage spike: fase=...` cubre huecos entre boundaries del
+  watchdog incluso fuera de Play.
+
+### Validación y aceptación física pendiente
+
+Hay tests unitarios para el floor de redraw directo, Unlimited/primer frame,
+rate-limit y el caso de 64 tooltips durante scroll (0 requests sin hover, 1 en
+el widget hovered); CI los ejecuta con guards contra filtros de cero tests.
+Esto valida el contrato, **no demuestra por sí solo que el lag físico desapareció**.
+
+Con el APK arm64 de esta iteración y el mismo lugar/cámara:
+
+1. Mantener **Intelligent + 60 FPS**, Dev Log **cerrado**. Hacer scroll/fling en
+   Settings, luego Play con WASD/cámara durante 30 s y Stop. Abrir Dev Log al
+   final y usar **Copy full report**.
+2. Comparar `HUD active cadence`: bajo carga dentro de presupuesto el p50 debe
+   acercarse a 16,67 ms y desaparecer las ventanas sostenidas de 9–15 ms. Los
+   contadores `pace input coalesced/injected` se ven al abrir Timings.
+3. Revisar las líneas `frame breakdown`, `section spike` y `frame stage spike`
+   alrededor de los picos. Sólo después de ver qué campo concentra los
+   148–361 ms se debe cambiar acquire/present, una fase de UI o un worker.
+4. Hacer una pasada corta con **Unlimited** y otra con un preset fijo para
+   comprobar que Unlimited sigue sin cap y que los otros perfiles no cambian de
+   calidad. La pantalla `Logged in` queda fuera de esta iteración, como se pidió.

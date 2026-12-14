@@ -2189,7 +2189,7 @@ pub fn graphics_report_line() -> String {
     let mut line = graphics_snapshot();
     if let Some((level, res)) = crate::bench::governor_gauges() {
         if level > 0 {
-            line.push_str(&format!(" | governor level={level}"));
+            line.push_str(&format!(" | effective governor level={level}"));
         }
         if res > 0 {
             line.push_str(&format!(" res_scale={res}%"));
@@ -2211,7 +2211,7 @@ pub fn graphics_snapshot() -> String {
         None => "Custom",
     };
     format!(
-        "Preset: {} | quality={} resolution={} adaptive_res={} detail={} ssao={} shadows={} grass={} bloom={} view_distance={} aa={} texture_quality={}",
+        "Preset: {} | saved knobs: quality={} resolution={} adaptive_res={} detail={} ssao={} shadows={} grass={} bloom={} view_distance={} aa={} texture_quality={}",
         preset,
         performance_value("quality"),
         performance_value("resolution"),
