@@ -13,6 +13,9 @@ type Job = Box<dyn FnOnce(&mut Game, &mut WorkerHost) + Send>;
 pub(crate) struct PlayWorker {
     jobs: Option<Sender<Job>>,
     thread: Option<JoinHandle<()>>,
+    /// Written only on the worker, read by diagnostic telemetry on the UI
+    /// thread. Shared from `PendingPlayStart` through `ThreadedPlay`.
+    pub(crate) heap_bytes: std::sync::Arc<std::sync::atomic::AtomicU64>,
 }
 
 impl PlayWorker {
@@ -21,6 +24,8 @@ impl PlayWorker {
         init: impl FnOnce(&mut Game, &mut WorkerHost) + Send + 'static,
     ) -> io::Result<Self> {
         let (jobs, queue) = mpsc::channel::<Job>();
+        let heap_bytes = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let worker_heap_bytes = heap_bytes.clone();
         let thread = thread::Builder::new()
             .name("rustudio-gameplay".into())
             .stack_size(8 * 1024 * 1024)
@@ -47,7 +52,7 @@ impl PlayWorker {
                 }
             };
             let mut game = Box::new(Game::new(None));
-            let mut host = WorkerHost { hooks, end_test: None };
+            let mut host = WorkerHost { hooks, end_test: None, heap_bytes: worker_heap_bytes };
             init(&mut game, &mut host);
             loop {
                 // While the world's physics batch runs, look in on it between
@@ -70,7 +75,18 @@ impl PlayWorker {
                 };
                 job(&mut game, &mut host);
             }
+            #[cfg(target_os = "android")]
+            let at_stop = (
+                rustudio_core::platform::resident_bytes(),
+                rustudio_core::platform::rss_split().map(|s| s.anon),
+            );
             game.stop_play(&mut host);
+            // stop_play clears active session state, but the Game, plugin
+            // host and queued closures are still owners until here. Drop all
+            // of them before asking Android's allocator to return pages.
+            drop(host);
+            drop(game);
+            drop(queue);
             #[cfg(unix)]
             if !alt_stack.0.is_null() {
                 unsafe {
@@ -79,8 +95,42 @@ impl PlayWorker {
                     libc::munmap(alt_stack.0, alt_stack.1);
                 }
             }
+            #[cfg(target_os = "android")]
+            {
+                use rustudio_core::dev_log::{self, Area};
+                let before = rustudio_core::platform::resident_bytes();
+                let anon_before = rustudio_core::platform::rss_split().map(|s| s.anon);
+                let started = std::time::Instant::now();
+                let purge = rustudio_core::heap::trim_deep();
+                let after = rustudio_core::platform::resident_bytes();
+                let anon_after = rustudio_core::platform::rss_split().map(|s| s.anon);
+                let mb = |bytes: Option<u64>| bytes.map_or_else(|| "n/a".into(), |b| format!("{:.1}", b as f64 / (1024.0 * 1024.0)));
+                let delta = |old: Option<u64>, new: Option<u64>| match (old, new) {
+                    (Some(a), Some(b)) => format!("{:+.1}", (b as f64 - a as f64) / (1024.0 * 1024.0)),
+                    _ => "n/a".into(),
+                };
+                dev_log::event(
+                    Area::Memory,
+                    format!(
+                        "play worker released: RSS {}→{}→{} MB (drop {}, purge {}) · anon {}→{}→{} MB (purge {}) · mallopt({})={} api={} in {:.1} ms",
+                        mb(at_stop.0),
+                        mb(before),
+                        mb(after),
+                        delta(at_stop.0, before),
+                        delta(before, after),
+                        mb(at_stop.1),
+                        mb(anon_before),
+                        mb(anon_after),
+                        delta(anon_before, anon_after),
+                        purge.option,
+                        purge.status,
+                        purge.api_level,
+                        started.elapsed().as_secs_f64() * 1000.0,
+                    ),
+                );
+            }
         })?;
-        Ok(Self { jobs: Some(jobs), thread: Some(thread) })
+        Ok(Self { jobs: Some(jobs), thread: Some(thread), heap_bytes })
     }
 
     /// Frame steps have one outstanding publication. UI commands share
@@ -148,6 +198,18 @@ mod tests {
             assert_eq!(game.doc.id, edit_id);
             assert_eq!(game.edit_document_id(), edit_id);
         }
+    }
+
+    #[test]
+    fn worker_heap_probe_survives_the_startup_handoff() {
+        let mut game = Game::new(None);
+        game.start_play_threaded(RunMode::Run, &mut (), false, None);
+        assert!(game.play_thread.is_some());
+        assert!(
+            game.play_heap_bytes() > 0,
+            "the committed ThreadedPlay must keep the worker's startup heap probe"
+        );
+        game.stop_play(&mut ());
     }
 
     #[test]
@@ -576,7 +638,7 @@ struct Publication {
 }
 
 pub(crate) struct PendingPlayStart {
-    worker: PlayWorker,
+    pub(crate) worker: PlayWorker,
     reply: mpsc::Receiver<(Publication, SnapshotSource)>,
     mode: RunMode,
     clear: bool,
@@ -600,6 +662,7 @@ pub(crate) struct ThreadedPlay {
 struct WorkerHost {
     hooks: Box<dyn GameHost + Send>,
     end_test: Option<String>,
+    heap_bytes: std::sync::Arc<std::sync::atomic::AtomicU64>,
 }
 
 impl GameHost for WorkerHost {
@@ -1028,10 +1091,11 @@ impl Game {
         self.play = Some(PlaySession::new(mode, saved_doc, self.cam.clone(), saved_sel));
         let mut receiver = SnapshotReceiver::default();
         startup.apply(self, &mut receiver, host);
+        let heap_bytes = worker.heap_bytes.clone();
         self.play_thread = Some(ThreadedPlay {
             worker, pending: None, source: Some(source), receiver, follow_local_input: false,
             deferred_dt: 0.0, queued_edits: None,
-            heap_bytes: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            heap_bytes,
         });
     }
 
@@ -1083,6 +1147,13 @@ impl Game {
             game.keep_game_settings = keep_game_settings;
             game.fixed_dt = fixed_dt;
             game.start_play(mode, worker_host, false, live_ids);
+            // Startup is asynchronous on Android. Publish the real worker VM
+            // reading before the first snapshot so PendingPlayStart and the
+            // committed session share one continuous heap series.
+            worker_host.heap_bytes.store(
+                game.lua_heap_bytes(),
+                std::sync::atomic::Ordering::Relaxed,
+            );
         }) {
             Ok(worker) => worker,
             Err(err) => {

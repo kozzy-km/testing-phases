@@ -270,6 +270,7 @@ pub const MEM_KEYS: &[(&str, &str, MemKind)] = &[
     ("Document (undo & journal)", "Undo/redo commands, the change journal and removed instances kept for undo (estimated).", MemKind::Cpu),
     ("Play DataModels", "The saved edit document and the side the editor is not showing; 0 while not playing.", MemKind::Cpu),
     ("Luau heaps", "Play VM heaps (server + client); 0 while not playing.", MemKind::Cpu),
+    ("Bytecode cache", "Compiled Luau bytecode payloads retained by source (32 MiB cap on Android); excludes small map overhead.", MemKind::Cpu),
     ("Output log", "The Output panel's retained lines.", MemKind::Cpu),
     ("Dev Log buffer", "This console's own capped text.", MemKind::Cpu),
 ];

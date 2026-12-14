@@ -320,6 +320,20 @@ jobs:
             echo "::error::the play_tests filter matched no tests (module renamed?)"
             exit 1
           fi
+          if ! cargo test --locked -p rustudio-core --lib heap::tests 2>&1 | tee /tmp/core-heap.log; then
+            python3 tools/ci/annotate-errors.py /tmp/core-heap.log
+            exit 1
+          fi
+          if ! cargo test --locked -p rustudio-core --lib core_scripts::tests::installs_the_patch_where_roblox_runs_it 2>&1 | tee /tmp/core-scripts-move.log; then
+            python3 tools/ci/annotate-errors.py /tmp/core-scripts-move.log
+            exit 1
+          fi
+          for log in /tmp/core-heap.log /tmp/core-scripts-move.log; do
+            if ! grep -q "test result: ok. [1-9][0-9]* passed" "$log"; then
+              echo "::error::$log ran no tests: the memory test filter is stale"
+              exit 1
+            fi
+          done
 
       # gpu_timing_end_frame polled the GPU and scanned the ring even on frames
       # that recorded no timestamps -- every frame of a chrome animation.
@@ -681,7 +695,11 @@ jobs:
             python3 tools/ci/annotate-errors.py /tmp/ruppy-play-identity.log
             exit 1
           fi
-          for log in /tmp/ruppy-tools.log /tmp/ruppy-rollback.log /tmp/ruppy-play-identity.log; do
+          if ! cargo test --locked -p rustudio-player --lib play_worker::tests::worker_heap_probe_survives_the_startup_handoff 2>&1 | tee /tmp/ruppy-play-heap.log; then
+            python3 tools/ci/annotate-errors.py /tmp/ruppy-play-heap.log
+            exit 1
+          fi
+          for log in /tmp/ruppy-tools.log /tmp/ruppy-rollback.log /tmp/ruppy-play-identity.log /tmp/ruppy-play-heap.log; do
             if ! grep -q "test result: ok. [1-9][0-9]* passed" "$log"; then
               echo "::error::$log ran no tests: the agent test filter is stale"
               exit 1

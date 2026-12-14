@@ -293,20 +293,75 @@ fn read_process_rss_mb() -> Option<f32> {
 #[derive(Debug, Clone, Default)]
 pub struct PerfOverlay {
     pub metrics: PerfMetrics,
+    /// Consecutive Play/input/animation frames form one cadence burst. Timer
+    /// and governor wakeups end it instead of entering its frame-time ring.
+    active_burst: bool,
+    last_activity: Option<Instant>,
 }
 
 impl PerfOverlay {
+    pub const IDLE_AFTER: Duration = Duration::from_millis(250);
+
     pub fn new() -> Self {
-        Self { metrics: PerfMetrics::default() }
+        Self::default()
     }
 
     pub fn with_capacity(capacity: usize) -> Self {
-        Self { metrics: PerfMetrics::new(capacity) }
+        Self { metrics: PerfMetrics::new(capacity), ..Self::default() }
     }
 
     /// Records a frame with explicit `gpu_ms` (`None` when unsupported).
     pub fn record_frame(&mut self, dt_ms: f32, cpu_ms: f32, gpu_ms: Option<f32>) {
+        self.active_burst = true;
+        self.last_activity = Some(Instant::now());
         self.metrics.push_frame(dt_ms, cpu_ms, gpu_ms);
+    }
+
+    /// Records only active cadence. The first frame after idle has a `dt`
+    /// spanning the sleep that preceded it, so it starts a fresh burst rather
+    /// than polluting FPS and 1% low. A slow frame *inside* the burst is kept.
+    pub fn record_activity(&mut self, active: bool, dt_ms: f32, cpu_ms: f32, gpu_ms: Option<f32>) {
+        self.metrics.maybe_refresh_memory();
+        if !active {
+            if self.active_burst {
+                self.log_active_burst();
+            }
+            self.active_burst = false;
+            return;
+        }
+        self.last_activity = Some(Instant::now());
+        if !self.active_burst {
+            self.active_burst = true;
+            self.metrics.clear();
+            return;
+        }
+        self.metrics.push_frame(dt_ms, cpu_ms, gpu_ms);
+    }
+
+    pub fn is_active(&self) -> bool {
+        self.active_burst
+            && self.last_activity.is_some_and(|at| at.elapsed() < Self::IDLE_AFTER)
+    }
+
+    fn log_active_burst(&self) {
+        let n = self.metrics.sample_count();
+        if n == 0 {
+            return;
+        }
+        let mut sorted: Vec<f32> = self.metrics.samples.iter().map(|s| s.dt_ms).collect();
+        sorted.sort_by(f32::total_cmp);
+        let p50 = sorted[(n - 1) / 2];
+        let p99 = sorted[(((n as f32) * 0.99).ceil() as usize).saturating_sub(1).min(n - 1)];
+        let worst = sorted[n - 1];
+        rustudio_core::dev_log::event(
+            rustudio_core::dev_log::Area::Ui,
+            format!(
+                "HUD active cadence: {n} frames · mean {:.2} ms ({:.1} FPS) · p50 {p50:.2} ms · p99 {p99:.2} ms ({:.1} FPS) · worst {worst:.2} ms",
+                self.metrics.avg_frame_ms(),
+                self.metrics.smoothed_fps(),
+                1000.0 / p99,
+            ),
+        );
     }
 
     pub fn set_render_target(&mut self, scale: f32, width: u32, height: u32) {
@@ -337,9 +392,13 @@ impl PerfOverlay {
         let muted = pal.text_muted;
         let bright = pal.text;
 
+        let active = self.is_active();
+        let has_samples = active && self.metrics.sample_count() > 0;
         let fps = self.metrics.smoothed_fps();
         let inst_fps = self.metrics.instant_fps();
-        let fps_color = if fps >= 55.0 {
+        let fps_color = if !has_samples {
+            muted
+        } else if fps >= 55.0 {
             pal.success
         } else if fps >= 30.0 {
             pal.output_warn
@@ -347,12 +406,28 @@ impl PerfOverlay {
             pal.danger
         };
 
-        let low_str = match self.metrics.one_percent_low_fps() {
-            Some(low) => format!("{low:.1}"),
-            None => "--".to_string(),
+        let fps_line = if has_samples {
+            let low_str = self
+                .metrics
+                .one_percent_low_fps()
+                .map_or_else(|| "--".to_string(), |low| format!("{low:.1}"));
+            format!("FPS: {fps:.1} (inst {inst_fps:.1}) | 1% low: {low_str}")
+        } else if active {
+            "FPS: -- (starting) | 1% low: --".to_string()
+        } else {
+            "FPS: idle | 1% low: -- (active only)".to_string()
         };
-        let frame_ms = self.metrics.avg_frame_ms();
-        let cpu_ms = self.metrics.avg_cpu_ms();
+        let frame_line = if has_samples {
+            format!(
+                "Frame: {:.2} ms | CPU: {:.2} ms",
+                self.metrics.avg_frame_ms(),
+                self.metrics.avg_cpu_ms()
+            )
+        } else if active {
+            "Frame: waiting for next active frame".to_string()
+        } else {
+            "Frame: idle (Play / input / motion only)".to_string()
+        };
         let gpu_str = format_gpu_ms(self.metrics.avg_gpu_ms(), self.metrics.gpu_timing());
         let scale_str = format_render_scale(
             self.metrics.render_scale(),
@@ -376,21 +451,21 @@ impl PerfOverlay {
                     .show(ui, |ui| {
                         ui.spacing_mut().item_spacing = egui::vec2(4.0, 2.0);
                         ui.label(
-                            RichText::new(format!(
-                                "FPS: {fps:.1} (inst {inst_fps:.1}) | 1% low: {low_str}"
-                            ))
+                            RichText::new(fps_line)
                             .font(mono.clone())
                             .color(fps_color),
                         );
                         ui.label(
-                            RichText::new(format!(
-                                "Frame: {frame_ms:.2} ms | CPU: {cpu_ms:.2} ms"
-                            ))
+                            RichText::new(frame_line)
                             .font(mono.clone())
                             .color(bright),
                         );
                         ui.label(
-                            RichText::new(format!("GPU: {gpu_str}"))
+                            RichText::new(if has_samples {
+                                format!("GPU: {gpu_str}")
+                            } else {
+                                format!("GPU (last active): {gpu_str}")
+                            })
                                 .font(mono.clone())
                                 .color(if self.metrics.avg_gpu_ms().is_some() { bright } else { muted }),
                         );
@@ -553,6 +628,35 @@ mod tests {
         assert_eq!(m.sample_count(), 4);
         assert!((m.avg_frame_ms() - 10.0).abs() < 1e-4);
         assert_eq!(m.avg_gpu_ms(), None);
+    }
+
+    #[test]
+    fn active_cadence_excludes_idle_waits_but_keeps_real_active_spikes() {
+        let mut o = PerfOverlay::new();
+        o.record_activity(false, 100.0, 1.0, None);
+        assert_eq!(o.metrics.sample_count(), 0);
+        assert!(!o.is_active());
+
+        // The first input/animation frame includes the preceding sleep; it
+        // starts the burst but is not a display-cadence sample.
+        o.record_activity(true, 100.0, 2.0, None);
+        assert_eq!(o.metrics.sample_count(), 0);
+        assert!(o.is_active());
+        o.record_activity(true, 16.0, 4.0, None);
+        o.record_activity(true, 50.0, 12.0, None);
+        assert_eq!(o.metrics.sample_count(), 2);
+        assert!((o.metrics.avg_frame_ms() - 33.0).abs() < 1e-4);
+
+        // A 100 ms plugin/timer pass ends the burst. The next interaction
+        // starts with a clean ring instead of inheriting stale FPS.
+        o.record_activity(false, 100.0, 1.0, None);
+        assert!(!o.is_active());
+        o.record_activity(true, 100.0, 2.0, None);
+        assert_eq!(o.metrics.sample_count(), 0);
+        o.record_activity(true, 20.0, 5.0, None);
+        assert_eq!(o.metrics.sample_count(), 1);
+        assert!((o.metrics.smoothed_fps() - 50.0).abs() < 1e-3);
+        o.record_activity(false, 100.0, 1.0, None);
     }
 
     #[test]

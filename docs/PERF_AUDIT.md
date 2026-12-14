@@ -2148,3 +2148,93 @@ lee en `Device → Font atlas` y `Memory → Atlas prewarm pool`, no se presume.
    ≥20 ciclos Play→Stop y comparar series tras estabilizar, no un único RSS.
    Verificar también suspender/reanudar Activity, cambio 60↔Unlimited y
    rotación/teclado.
+
+---
+
+## 22. Cadencia activa real y pico de CoreScripts en Android
+
+### Qué medía —y qué no medía— el reporte físico posterior
+
+La captura con **26,8 FPS** (instantáneo 11,7, 1 % low 11,5, frame 37,32 ms,
+CPU 7,54 ms, GPU 11,40 ms) no era una medida pura de animación. `finish_frame`
+aceptaba todo `dt < 250 ms`, incluidos ticks de plugins a 100 ms y probes;
+además el primer frame tras dormir traía la espera en su `dt`. El stutter
+visible seguía siendo un síntoma válido, pero ese número no podía atribuirlo a
+Header/tabs/ventanas ni al viewport 3D.
+
+Tampoco la cifra `Unattributed 452,6 MB` era toda heap anónima del allocator:
+de los 514,9 MB de RSS del reporte, **179,1 MB eran `RssFile`**, 334,4 MB
+`RssAnon` y 1,4 MB shared/dma-buf. Con ~62,3 MB de filas CPU conocidas, la
+parte anónima aún no atribuida era aproximadamente **272 MB**. La secuencia
+166 → 250 → 550 MB cruzó carga/CoreScripts y un Play detenido a los 5,48 s;
+un salto durante startup y un RSS alto tras Stop no prueban por sí solos una
+fuga continua.
+
+### Defectos concretos corregidos
+
+1. **Un boundary de profiler duplicado al unificar `NativeLoop`.** Android
+   empezó a marcar `NATIVE_FRAMES`, pero `app.rs` conservaba el viejo
+   `cfg(android) native_frames = false`. Con captura activa llamaba dos veces
+   por display frame a `profiler::frame(Render)`, cuyo contrato exige una.
+   Ahora ambos loops nativos dejan el boundary al scheduler; offscreen lo sigue
+   marcando en `app.rs`. Con el profiler inactivo el viejo error salía temprano
+   por un atomic, así que no se presenta como causa única de los 26,8 FPS.
+2. **Recuperación de fase que acortaba el frame siguiente.** La grilla de
+   mailbox de desktop conserva fase tras un wakeup moderadamente tardío. En
+   Android (`AutoNoVsync`, sin fase de compositor que recuperar), un inicio a
+   20 ms con período 16,67 ms dejaba el siguiente a ~13,33 ms: alternancia
+   largo/corto aun con media cercana a 60. Android ahora reancla desde todo
+   inicio tardío; desktop conserva su política. Caps explícitos y Unlimited no
+   cambian. `android_pace_period` y `android_pace_reanchor` quedan en Timings.
+3. **Busy-spin sub-milisegundo del looper.** `android-activity 0.6.1` convierte
+   el timeout con `as_millis() as i32`. Tras despertar antes del `WaitUntil`,
+   winit emitía `WaitCancelled` y el resto `<1 ms` se volvía polls con timeout
+   cero. El backend Android de winit duerme ahora sólo ese resto positivo y
+   hace el poll final no bloqueante. No se redondean 60/90/120 Hz a milisegundos
+   enteros (lo que recortaría 120 Hz a ~111 FPS y 90 Hz a ~83 FPS).
+4. **Dos árboles de CoreScripts en un Play frío sin beneficio de cache.**
+   Android ya borraba `PATCH_CACHE` tras instalar y en Stop, pero llamaba a
+   `install_cached`: decodificaba ~49.000 módulos y clonaba todo el árbol antes
+   de soltar el original (estimado en el propio código en 80–120 MB). Android
+   ahora hace `read` + `install`, que transfiere los subárboles conservando los
+   `Ref` que indexan bytecode; desktop conserva `install_cached` y su hit
+   caliente. El ahorro de pico debe medirse, no darse por descontado.
+5. **Stop asíncrono invisible para `PLAY_TELEM`.** Un Stop durante
+   `PendingPlayStart` dejaba `play = None` y no producía muestras ni resumen.
+   El probe atómico de heaps nace con el worker y es el mismo en
+   `PendingPlayStart` y `ThreadedPlay` (antes se reemplazaba por cero al hacer
+   el handoff). El sampler cubre desde el clic y etiqueta `play starting:`.
+6. **Purga antes de soltar todos los owners.** `stop_play` llamaba a
+   `mallopt(M_PURGE)` mientras el `Game` y el `GameHost` del worker todavía
+   existían e ignoraba el retorno. Al salir el worker ahora hace
+   `game.stop_play`, destruye host/Game/cola y ejecuta en background
+   `trim_deep`: `M_PURGE_ALL` (-104) en API 34+, con fallback comprobado a
+   `M_PURGE` (-101). La purga normal de UI/carga conserva el camino barato.
+   `play worker released` informa RSS/anon en Stop → drop → purge, opción,
+   retorno, API y duración. `mallopt` despacha bajo el lock del allocator; no se
+   afirma que sea thread-unsafe.
+7. **Cadencia activa honesta y una fila nativa más.** El HUD sólo registra
+   Play/startup, input o motion marcado. Al terminar una ráfaga escribe `HUD
+   active cadence` con n, media, p50, p99 y peor frame; en reposo muestra
+   `idle`, no cifras viejas como actuales. `Bytecode cache` expone su contador
+   O(1) de payloads (cap 32 MiB en Android), fuera de `lua.used_memory()`, sin
+   borrar el cache caliente en cada Stop.
+
+### Protocolo de aceptación física (pendiente en dispositivo)
+
+Comparar contra **`2ef0b6a`** con el mismo lugar y cámara:
+
+1. Abrir/cerrar Header y cambiar tabs del ribbon ≥20 veces; arrastrar y abrir
+   ventanas móviles. Recoger varias líneas `HUD active cadence`: la cadencia
+   efectiva debe corresponder al cap, sin la vieja contaminación de 100 ms y
+   sin la alternancia sistemática largo/corto tras overrun. Revisar
+   `android_pace_period`/`android_pace_reanchor`, no sólo el FPS instantáneo.
+2. Hacer un Play frío y detenerlo a ~5 s (durante startup), luego otro ya
+   iniciado. Esperar `play worker released` antes de leer RSS. Comprobar
+   muestras/resumen de `PLAY_TELEM`, `mallopt(...) = 1` y cuánto baja en
+   **drop** frente a **purge**. En API 28–33 debe aparecer `-101`; en API 34+,
+   `-104` o el fallback explícito.
+3. Repetir ≥20 ciclos Play→Stop y comparar mesetas tras estabilizar, `RssAnon`,
+   `RssFile`, Luau editor/Play y `Bytecode cache`. Si el RSS no baja con
+   `mallopt = 1`, seguir owners/caches vivos; no atribuirlo automáticamente a
+   Scudo ni sumar memoria GPU a RSS.

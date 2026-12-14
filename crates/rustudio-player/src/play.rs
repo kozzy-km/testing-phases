@@ -5316,12 +5316,19 @@ fn load_core_scripts(cdoc: &mut Document) -> Result<(rustudio_core::core_scripts
         format!("CoreScripts: no {} in the Studio install", rustudio_core::core_scripts::PATCH)
     })?;
     let t0 = std::time::Instant::now();
+    #[cfg(not(target_os = "android"))]
     let (installed, cached) =
         rustudio_core::core_scripts::install_cached(cdoc, &path).map_err(|e| format!("CoreScripts: {e}"))?;
     #[cfg(target_os = "android")]
+    let (installed, cached) = rustudio_core::core_scripts::read(&path)
+        .and_then(|patch| rustudio_core::core_scripts::install(cdoc, patch))
+        .map(|installed| (installed, false))
+        .map_err(|e| format!("CoreScripts: {e}"))?;
+    #[cfg(target_os = "android")]
     {
-        // Release the 49k-module PATCH_CACHE (~80-120 MB) immediately after cloning into the Play
-        // DataModel so it doesn't stay dual-resident in unified RAM for the entire Play session.
+        // Android does not retain PATCH_CACHE between Plays. Consume the
+        // decoded 49k-module tree instead of cloning it into a second full
+        // tree and freeing the original only at the peak.
         rustudio_core::core_scripts::clear_patch_cache();
         rustudio_core::heap::trim();
     }
