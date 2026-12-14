@@ -106,6 +106,12 @@ pub fn clear_memory() {
     }
 }
 
+/// Retained compiled-bytecode payload bytes. O(1), for the memory ledger;
+/// the small key/Arc map overhead is not included.
+pub fn memory_bytes() -> u64 {
+    memory().lock().map_or(0, |m| m.bytes as u64)
+}
+
 fn dir() -> PathBuf {
     rustudio_core::assets::cache_dir().join("bytecode")
 }

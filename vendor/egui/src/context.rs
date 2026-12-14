@@ -2073,6 +2073,21 @@ impl Context {
         .unwrap_or_default()
     }
 
+    /// rustudio: inspect the previous pass's causes in place, without cloning
+    /// the `Vec` and its `Cow` reasons on every UI pass.
+    pub fn with_repaint_causes<R>(&self, reader: impl FnOnce(&[RepaintCause]) -> R) -> R {
+        let mut reader = Some(reader);
+        let read = self.read(|ctx| {
+            ctx.viewports.get(&ctx.viewport_id()).map(|v| {
+                (reader.take().expect("repaint cause reader"))(&v.repaint.prev_causes)
+            })
+        });
+        match read {
+            Some(value) => value,
+            None => (reader.take().expect("repaint cause reader"))(&[]),
+        }
+    }
+
     /// For integrations: this callback will be called when an egui user calls [`Self::request_repaint`] or [`Self::request_repaint_after`].
     ///
     /// This lets you wake up a sleeping UI thread.
@@ -4882,5 +4897,23 @@ mod test {
             output.drop_without_applying_deltas();
         }
     }
-}
 
+    #[test]
+    fn borrowed_repaint_causes_match_the_cloning_api() {
+        let ctx = Context::default();
+        let output = ctx.run_ui(Default::default(), |ui| ui.ctx().request_repaint());
+        output.drop_without_applying_deltas();
+        let output = ctx.run_ui(Default::default(), |_| {});
+        output.drop_without_applying_deltas();
+        let cloned = ctx.repaint_causes();
+        assert!(!cloned.is_empty());
+        let key = |causes: &[super::RepaintCause]| {
+            causes
+                .iter()
+                .map(|c| (c.file, c.line, c.reason.as_ref().to_owned()))
+                .collect::<Vec<_>>()
+        };
+        let borrowed = ctx.with_repaint_causes(|causes| key(causes));
+        assert_eq!(key(&cloned), borrowed);
+    }
+}

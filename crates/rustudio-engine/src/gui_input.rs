@@ -99,6 +99,37 @@ pub(super) struct CacheWith {
     ppp: f32,
 }
 
+const MAX_PREWARM_TEXELS: usize = 16 * 1024 * 1024;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct AtlasPrewarmPlan {
+    next_font: bool,
+    current_mip_copy: bool,
+    next_mip_copy: bool,
+}
+
+/// The next font atlas helps editor and game text alike. The mip-chain copy
+/// exists solely for the depth-tested world-GUI pass; a place with only
+/// ScreenGuis must never allocate it speculatively.
+fn world_font_atlas_demand(batches: &[rustudio_render::world_gui::GuiBatch]) -> bool {
+    batches.iter().any(|b| b.texture == Some(egui::TextureId::default()) && !b.indices.is_empty())
+}
+
+fn atlas_prewarm_plan(atlas: [usize; 2], allocated_fill: f32, world_gui: bool) -> AtlasPrewarmPlan {
+    let [width, height] = atlas;
+    let texels = width.saturating_mul(height);
+    let current_fits = texels > 0 && texels <= MAX_PREWARM_TEXELS;
+    let next_font = height > 0
+        && height < width
+        && texels <= MAX_PREWARM_TEXELS / 2
+        && allocated_fill >= rustudio_core::mech::ATLAS_PREWARM_FILL;
+    AtlasPrewarmPlan {
+        next_font,
+        current_mip_copy: world_gui && current_fits,
+        next_mip_copy: world_gui && next_font,
+    }
+}
+
 /// What a GUI root is drawn onto.
 #[derive(Clone, Copy)]
 pub(crate) enum Target {
@@ -761,7 +792,7 @@ impl Gui {
 
     /// The outside state cached GUIs were drawn with changed: drop those it
     /// touches (hover / press / focus / selection), or all (font atlas).
-    fn cache_check(&mut self, ctx: &egui::Context, d: &Document, render_state: Option<&egui_wgpu::RenderState>) {
+    fn cache_check(&mut self, ctx: &egui::Context, d: &Document) {
         let ppp = ctx.pixels_per_point();
         let (atlas, fill, fonts) = ctx.fonts(|f| {
             let defs = f.definitions();
@@ -790,39 +821,12 @@ impl Gui {
             ppp,
         };
         let was = std::mem::replace(&mut self.cache_with, now);
-        // C3 (docs/PERF_AUDIT.md): the textures for the atlas's *next* doubling
-        // are made ahead of time only once the atlas is actually filling. At the
-        // starting 8M-texel atlas they are 64 MB + 85 MB = 149 MB of GPU memory
-        // held for a doubling that may never come; on a phone that is the
-        // difference between fitting and being ended by lmkd. The mip copy of
-        // the *current* size is still prepared (the world GUI pass takes it),
-        // and the next size is still prepared well before the rows run out, so
-        // the first-use clear it exists to avoid is still avoided.
-        const MAX_PREWARM_TEXELS: usize = 16 * 1024 * 1024;
-        let [width, height] = atlas;
-        let texels = width * height;
-        let want_next = height > 0
-            && height < width
-            && texels <= MAX_PREWARM_TEXELS / 2
-            && fill >= rustudio_core::mech::ATLAS_PREWARM_FILL;
-        if let Some(rs) = render_state {
-            // Large first-use clears can hold wgpu's submission lock while
-            // the driver allocates backing pages, even on the prewarm worker.
-            if texels > 0 && texels <= MAX_PREWARM_TEXELS {
-                let key = rustudio_render::world_gui::mip_copy_key(width as u32, height as u32);
-                egui_wgpu::prewarm::prewarm_once(&rs.device, &rs.queue, key);
-            }
-            if want_next {
-                let (w, h) = (width as u32, height as u32 * 2);
-                let keys = [rustudio_render::world_gui::font_atlas_key(w, h), rustudio_render::world_gui::mip_copy_key(w, h)];
-                for key in keys {
-                    egui_wgpu::prewarm::prewarm(&rs.device, &rs.queue, key);
-                }
-            }
-        }
         // The pool is invisible from the outside: report it so Settings ->
-        // Dev Log -> Memory shows what the speculation is costing.
+        // Dev Log -> Memory shows what the speculation is costing. Scheduling
+        // itself happens at the end of `draw`, once visible world-GUI demand
+        // is known (`sync_atlas_prewarm`).
         rustudio_core::dev_log::set_bytes("Atlas prewarm pool", egui_wgpu::prewarm::pool_bytes());
+        let texels = atlas[0] * atlas[1];
         rustudio_core::dev_log::set_bytes("Font atlas (CPU)", (texels * 4) as u64);
         rustudio_core::dev_log::set_bytes("Font atlas (GPU)", (texels * 4) as u64);
         // Memos of objects that are gone (now and then).
@@ -857,32 +861,6 @@ impl Gui {
                 eprintln!("[atlas] grew {:?} -> {:?}: kept GUIs rescaled", was.atlas, atlas);
             }
             self.rescale_font_uvs(was.atlas[1] as f32 / atlas[1] as f32);
-        }
-        if atlas != was.atlas || want_next != self.prewarm_next {
-            // (textures made ahead for sizes the atlas has passed go; the
-            // current size's may still be waiting to be taken this frame.
-            // C3: the next size's go too when the atlas is not filling, so a
-            // place that never doubles does not hold them for the session.)
-            if want_next != self.prewarm_next {
-                rustudio_core::dev_log::event(
-                    rustudio_core::dev_log::Area::Memory,
-                    format!(
-                        "atlas prewarm {} (fill {:.0}%, pool {})",
-                        if want_next { "on: making the next doubling's textures" } else { "off: dropping the speculative textures" },
-                        fill * 100.0,
-                        rustudio_core::dev_log::fmt_bytes(egui_wgpu::prewarm::pool_bytes()),
-                    ),
-                );
-            }
-            self.prewarm_next = want_next;
-            let (w, h) = (atlas[0] as u32, atlas[1] as u32);
-            use rustudio_render::world_gui::{font_atlas_key, mip_copy_key};
-            let mut keep = vec![font_atlas_key(w, h), mip_copy_key(w, h)];
-            if want_next {
-                keep.push(font_atlas_key(w, h * 2));
-                keep.push(mip_copy_key(w, h * 2));
-            }
-            egui_wgpu::prewarm::drop_except(&keep);
         }
         // (egui's atlas grew wider, or started over: glyph UVs moved)
         if !grew && (atlas != was.atlas || fill < was.fill || fonts != was.fonts || ppp != was.ppp) {
@@ -946,6 +924,67 @@ impl Gui {
                 }
             }
         }
+    }
+
+    /// Schedule only textures that can still be consumed. Called after the GUI
+    /// root walk, when visible world-GUI demand is known. The current font key
+    /// stays in `keep` until egui-wgpu's later paint update has had a chance to
+    /// take a texture that was prewarmed as the previous frame's next size.
+    fn sync_atlas_prewarm(
+        &mut self,
+        ctx: &egui::Context,
+        render_state: Option<&egui_wgpu::RenderState>,
+        world_gui: bool,
+    ) {
+        let (atlas, allocated_fill) =
+            ctx.fonts(|f| (f.font_image_size(), f.font_atlas_allocated_fill_ratio()));
+        let plan = atlas_prewarm_plan(atlas, allocated_fill, world_gui);
+        if let Some(rs) = render_state {
+            use rustudio_render::world_gui::{font_atlas_key, mip_copy_key};
+            let (w, h) = (atlas[0] as u32, atlas[1] as u32);
+            if plan.current_mip_copy {
+                egui_wgpu::prewarm::prewarm_once(&rs.device, &rs.queue, mip_copy_key(w, h));
+            }
+            if plan.next_font {
+                egui_wgpu::prewarm::prewarm(&rs.device, &rs.queue, font_atlas_key(w, h * 2));
+            }
+            if plan.next_mip_copy {
+                egui_wgpu::prewarm::prewarm(&rs.device, &rs.queue, mip_copy_key(w, h * 2));
+            }
+        }
+        let state = (atlas, plan.next_font, world_gui);
+        if state != self.prewarm_state {
+            if self.prewarm_state.0[0] != 0 {
+                rustudio_core::dev_log::event(
+                    rustudio_core::dev_log::Area::Memory,
+                    format!(
+                        "atlas prewarm next={} world_copy={} (fill {:.0}%, pool {})",
+                        plan.next_font,
+                        world_gui,
+                        allocated_fill * 100.0,
+                        rustudio_core::dev_log::fmt_bytes(egui_wgpu::prewarm::pool_bytes()),
+                    ),
+                );
+            }
+            self.prewarm_state = state;
+            use rustudio_render::world_gui::{font_atlas_key, mip_copy_key};
+            let (w, h) = (atlas[0] as u32, atlas[1] as u32);
+            let mut keep = Vec::with_capacity(4);
+            if w > 0 && h > 0 {
+                keep.push(font_atlas_key(w, h));
+            }
+            if plan.current_mip_copy {
+                keep.push(mip_copy_key(w, h));
+            }
+            if plan.next_font {
+                keep.push(font_atlas_key(w, h * 2));
+            }
+            if plan.next_mip_copy {
+                keep.push(mip_copy_key(w, h * 2));
+            }
+            egui_wgpu::prewarm::drop_except(&keep);
+        }
+        rustudio_core::dev_log::set_bytes("Atlas prewarm pool", egui_wgpu::prewarm::pool_bytes());
     }
 
     /// Computes effective device safe insets relative to `rect` inside `win_rect`.
@@ -1330,7 +1369,7 @@ impl Gui {
         self.hits.clear();
         self.world_batches.clear();
         self.poll_images(ctx);
-        self.cache_check(ctx, inp.doc, inp.render_state);
+        self.cache_check(ctx, inp.doc);
         let verify = debug_env(DebugEnv::Verify);
         self.text_fit.begin_frame(ctx, !verify && !inp.fixed_step);
         if self.retry_missing_faces(inp.store) {
@@ -2316,6 +2355,12 @@ impl Gui {
             }
             eprintln!("[guihash] {} {}", self.world_batches.iter().map(|b| b.indices.len()).sum::<usize>(), h.finish());
         }
+        // Real projected output, not DOM presence: off-screen roots were
+        // culled above, reused root caches reproject their `citems` through
+        // the same path, and native/image/AlwaysOnTop GUIs do not sample the
+        // depth-tested world pass's font-atlas mip copy.
+        let world_gui_demand = world_font_atlas_demand(&self.world_batches);
+        self.sync_atlas_prewarm(ctx, inp.render_state, world_gui_demand);
         let deferred = self.text_fit.take_deferred();
         if deferred > 0 {
             rustudio_core::bench::add("gui_text_deferred", 0.0, deferred);
@@ -4563,6 +4608,50 @@ mod surface_spec_tests {
 mod surface_job_tests {
     use super::*;
 
+    #[test]
+    fn atlas_demand_follows_projected_font_batches_not_world_root_presence() {
+        let mut cam = Camera::default();
+        cam.pos = Vec3::new(0.0, 0.0, -10.0);
+        let rect = Rect::from_min_size(Pos2::ZERO, egui::vec2(1280.0, 720.0));
+        let view = SurfaceView {
+            view_proj: cam.view_proj(rect),
+            view_proj_rz: cam.view_proj_reverse_z(rect),
+            cam_pos: cam.pos,
+            rect,
+            ppp: 1.0,
+        };
+        let mut mesh = Mesh::default();
+        mesh.vertices.extend([(0.0, 0.0), (800.0, 0.0), (800.0, 600.0), (0.0, 600.0)].map(|(x, y)| Vertex {
+            pos: Pos2::new(x, y),
+            uv: Pos2::ZERO,
+            color: Color32::WHITE,
+        }));
+        mesh.indices.extend([0, 1, 2, 0, 2, 3]);
+        let job_at = |origin: Vec3, texture_id| SurfaceJob {
+            tl: origin,
+            tr: origin + cam.right() * 8.0,
+            bl: origin - cam.up() * 6.0,
+            canvas: [800.0, 600.0],
+            light: 1.0,
+            items: vec![(
+                Rect::from_min_size(Pos2::ZERO, egui::vec2(800.0, 600.0)),
+                Arc::new(Mesh { texture_id, ..mesh.clone() }),
+            )],
+        };
+        let centered = cam.pos + cam.forward() * 10.0 - cam.right() * 4.0 + cam.up() * 3.0;
+        let visible = view.project(&job_at(centered, egui::TextureId::default()));
+        assert!(world_font_atlas_demand(&visible.batches));
+        // A reused root cache runs the same projection again with its kept mesh.
+        assert!(world_font_atlas_demand(&view.project(&job_at(centered, egui::TextureId::default())).batches));
+
+        let offscreen = view.project(&job_at(centered + cam.right() * 1000.0, egui::TextureId::default()));
+        assert!(offscreen.batches.is_empty());
+        assert!(!world_font_atlas_demand(&offscreen.batches));
+        let native_only = view.project(&job_at(centered, egui::TextureId::User(7)));
+        assert!(!native_only.batches.is_empty());
+        assert!(!world_font_atlas_demand(&native_only.batches));
+    }
+
     /// Splitting the frame's SurfaceGui jobs over threads returns, job for
     /// job and bit for bit, what projecting them in order on one thread does.
     #[test]
@@ -4869,5 +4958,44 @@ mod device_emulator_tests {
                 );
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod atlas_prewarm_tests {
+    use super::{atlas_prewarm_plan, MAX_PREWARM_TEXELS};
+    use rustudio_core::mech::ATLAS_PREWARM_FILL;
+
+    #[test]
+    fn screen_gui_only_never_prewarms_a_world_mip_copy() {
+        let plan = atlas_prewarm_plan([8192, 128], ATLAS_PREWARM_FILL, false);
+        assert!(plan.next_font, "editor text still prepares its next atlas");
+        assert!(!plan.current_mip_copy);
+        assert!(!plan.next_mip_copy);
+    }
+
+    #[test]
+    fn allocated_fill_not_max_capacity_fill_drives_prewarm() {
+        // 72 used rows of 8192x128 are 56.25% of the current allocation, but
+        // only 0.88% of 8192x8192. The global fill cannot cross 55% while
+        // height < width (it reaches only 50% immediately before squaring).
+        let p = atlas_prewarm_plan([8192, 128], 72.0 / 128.0, false);
+        assert!(p.next_font && !p.current_mip_copy);
+        assert!(!atlas_prewarm_plan([8192, 128], 72.0 / 8192.0, false).next_font);
+    }
+
+    #[test]
+    fn visible_world_gui_prewarms_current_and_due_next_copies() {
+        let cold = atlas_prewarm_plan([8192, 128], 0.1, true);
+        assert!(cold.current_mip_copy);
+        assert!(!cold.next_font && !cold.next_mip_copy);
+
+        let filling = atlas_prewarm_plan([8192, 128], ATLAS_PREWARM_FILL, true);
+        assert!(filling.current_mip_copy && filling.next_font && filling.next_mip_copy);
+
+        let square = atlas_prewarm_plan([8192, 8192], 1.0, true);
+        assert!(!square.current_mip_copy, "above the speculative byte ceiling");
+        assert!(!square.next_font && !square.next_mip_copy);
+        assert!(8192 * 8192 > MAX_PREWARM_TEXELS);
     }
 }

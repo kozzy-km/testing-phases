@@ -30,6 +30,22 @@ impl App for SharedApp {
         self.0.borrow_mut().ui(ui, frame);
     }
 
+    fn save(&mut self, storage: &mut dyn eframe::Storage) {
+        self.0.borrow_mut().save(storage);
+    }
+
+    fn auto_save_interval(&self) -> Duration {
+        self.0.borrow().auto_save_interval()
+    }
+
+    fn persist_egui_memory(&self) -> bool {
+        self.0.borrow().persist_egui_memory()
+    }
+
+    fn clear_color(&self, visuals: &egui::Visuals) -> [f32; 4] {
+        self.0.borrow().clear_color(visuals)
+    }
+
     fn on_exit(&mut self) {
         self.0.borrow_mut().on_exit();
     }
@@ -43,6 +59,14 @@ pub fn run(
     ) -> Result<Box<RustudioApp>, Box<dyn std::error::Error + Send + Sync>>,
 ) -> eframe::Result {
     let mut builder = EventLoop::<UserEvent>::with_user_event();
+    #[cfg(target_os = "android")]
+    let mut builder = {
+        use winit::platform::android::EventLoopBuilderExtAndroid as _;
+        let android_app = options.android_app.take().ok_or_else(|| {
+            eframe::Error::AppCreation("NativeOptions is missing required android_app".into())
+        })?;
+        builder.with_android_app(android_app)
+    };
     if let Some(hook) = options.event_loop_builder.take() {
         hook(&mut builder);
     }
@@ -125,6 +149,8 @@ impl ApplicationHandler<UserEvent> for NativeLoop<'_> {
         self.root_window = None;
         self.wheel_received = None;
         self.last_wheel = None;
+        self.pace_next = None;
+        self.redraw_wanted = None;
         self.eframe.suspended(event_loop);
     }
 
@@ -168,9 +194,26 @@ impl ApplicationHandler<UserEvent> for NativeLoop<'_> {
             })
         });
         if root && redraw {
-            self.pace_next = self
-                .pace_period(event_loop)
-                .map(|period| next_paced_deadline(self.pace_next, Instant::now(), period));
+            let now = Instant::now();
+            let period = self.pace_period(event_loop);
+            self.pace_next = period.map(|period| {
+                #[cfg(target_os = "android")]
+                {
+                    rustudio_core::bench::add(
+                        "android_pace_period",
+                        period.as_secs_f64() * 1000.0,
+                        1,
+                    );
+                    if let Some(late) = self.pace_next.and_then(|due| now.checked_duration_since(due)) {
+                        rustudio_core::bench::add(
+                            "android_pace_reanchor",
+                            late.as_secs_f64() * 1000.0,
+                            1,
+                        );
+                    }
+                }
+                next_paced_deadline(self.pace_next, now, period)
+            });
             // The display frame starts with the redraw (UI, paint, present);
             // app.rs leaves the boundary to this loop when it runs.
             NATIVE_FRAMES.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -201,16 +244,13 @@ impl ApplicationHandler<UserEvent> for NativeLoop<'_> {
         #[allow(irrefutable_let_patterns)]
         if let UserEvent::RequestRepaint { viewport_id, when, .. } = &mut event {
             if *viewport_id == egui::ViewportId::ROOT {
-                if let Some(period) = self.pace_period(event_loop) {
-                    let now = Instant::now();
-                    let floor = self
-                        .pace_next
-                        .map(|due| due.min(now + period))
-                        .or_else(|| self.last_ui_frame().map(|last| last + period));
-                    if let Some(floor) = floor {
-                        *when = (*when).max(floor);
-                    }
-                }
+                *when = paced_repaint_deadline(
+                    *when,
+                    Instant::now(),
+                    self.pace_period(event_loop),
+                    self.pace_next,
+                    self.last_ui_frame(),
+                );
             }
         }
         #[allow(irrefutable_let_patterns)]
@@ -234,6 +274,10 @@ impl ApplicationHandler<UserEvent> for NativeLoop<'_> {
         }
         drop(s);
         self.idle_since = Some(Instant::now());
+        #[cfg(target_os = "android")]
+        if crate::android::lifecycle::is_backgrounded() {
+            return;
+        }
         let _s = rustudio_core::bench::scope("loop_plugins_idle");
         // A redraw dispatched in this iteration has already ticked plugins.
         // If the compositor paused redraws, work from the deadline directly.
@@ -313,14 +357,42 @@ fn frame_period(millihertz: u32) -> Duration {
     Duration::from_nanos(1_000_000_000_000u64 / u64::from(millihertz.max(1)))
 }
 
-/// Phase-locked frame deadline so timer wakeup slack doesn't accumulate across
-/// frames, while re-anchoring after an idle gap, early input redraw, or overrun
-/// so no catch-up burst runs.
+/// Next redraw deadline. Desktop mailbox pacing keeps its phase across a
+/// slightly late wakeup so OS timer slack does not accumulate. Android uses
+/// immediate presentation, where there is no compositor phase to rejoin:
+/// re-anchoring after *any* late start avoids a short compensating frame.
 fn next_paced_deadline(prev: Option<Instant>, now: Instant, period: Duration) -> Instant {
+    next_paced_deadline_with_policy(prev, now, period, !cfg!(target_os = "android"))
+}
+
+fn next_paced_deadline_with_policy(
+    prev: Option<Instant>,
+    now: Instant,
+    period: Duration,
+    keep_phase: bool,
+) -> Instant {
     match prev {
-        Some(due) if now >= due && now.saturating_duration_since(due) < period => due + period,
+        Some(due) if keep_phase && now >= due && now.saturating_duration_since(due) < period => {
+            due + period
+        }
         _ => now + period,
     }
+}
+
+/// Clamp an egui-requested wakeup to the redraw grid without sleeping the UI
+/// thread. `None` is an explicit Unlimited/uncapped choice and is left alone.
+fn paced_repaint_deadline(
+    requested: Instant,
+    now: Instant,
+    period: Option<Duration>,
+    pace_next: Option<Instant>,
+    last_frame: Option<Instant>,
+) -> Instant {
+    let Some(period) = period else { return requested };
+    let floor = pace_next
+        .map(|due| due.min(now + period))
+        .or_else(|| last_frame.map(|last| last + period));
+    floor.map_or(requested, |floor| requested.max(floor))
 }
 
 fn wheel_trace_enabled() -> bool {
@@ -364,6 +436,42 @@ mod tests {
         // Early input-driven redraw re-anchors forward from now.
         let early = d2 - Duration::from_millis(2);
         assert_eq!(next_paced_deadline(Some(d2), early, period), early + period);
+    }
+
+    #[test]
+    fn android_policy_reanchors_after_an_overrun_instead_of_shortening_the_next_frame() {
+        let t0 = Instant::now();
+        let period = Duration::from_nanos(16_666_667);
+        let first_due = next_paced_deadline_with_policy(None, t0, period, false);
+        // CPU + present overran the 60 Hz budget by 3.4 ms. A phase-locked
+        // grid would start the following frame only 13.27 ms later; Android
+        // must wait a full period from the late start instead.
+        let late_start = first_due + Duration::from_micros(3_400);
+        let next = next_paced_deadline_with_policy(Some(first_due), late_start, period, false);
+        assert_eq!(next, late_start + period);
+        assert_eq!(
+            next_paced_deadline_with_policy(Some(first_due), late_start, period, true),
+            first_due + period,
+            "desktop keeps its existing phase-locked policy"
+        );
+    }
+
+    #[test]
+    fn explicit_frame_cap_paces_immediate_egui_requests_but_unlimited_does_not() {
+        let t0 = Instant::now();
+        let period = frame_period(60_000);
+        let due = t0 + period;
+        // egui's 16 ms request_repaint_after becomes immediate at ~60 Hz after
+        // predicted_dt is subtracted; the scheduler still holds the 60 Hz grid.
+        assert_eq!(paced_repaint_deadline(t0, t0, Some(period), Some(due), None), due);
+        assert_eq!(paced_repaint_deadline(t0, t0, Some(period), None, Some(t0)), due);
+        // A genuinely later delayed repaint is never pulled earlier.
+        let later = t0 + Duration::from_millis(40);
+        assert_eq!(paced_repaint_deadline(later, t0, Some(period), Some(due), None), later);
+        // Explicit Unlimited remains genuinely uncapped.
+        assert_eq!(paced_repaint_deadline(t0, t0, None, Some(due), Some(t0)), t0);
+        // No previous frame yet: startup/input redraw is not delayed.
+        assert_eq!(paced_repaint_deadline(t0, t0, Some(period), None, None), t0);
     }
 
     #[test]

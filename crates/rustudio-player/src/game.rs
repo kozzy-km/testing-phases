@@ -400,6 +400,9 @@ impl Game {
     /// threaded Play). Falls back to the mirror when the session is not
     /// threaded. Diagnostic telemetry only.
     pub fn play_heap_bytes(&self) -> u64 {
+        if let Some(starting) = self.play_starting.as_ref() {
+            return starting.worker.heap_bytes.load(std::sync::atomic::Ordering::Relaxed);
+        }
         match self.play_thread.as_ref() {
             Some(t) => t.heap_bytes.load(std::sync::atomic::Ordering::Relaxed),
             None => self.lua_heap_bytes(),

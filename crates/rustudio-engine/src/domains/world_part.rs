@@ -1020,7 +1020,7 @@ fn pose_walk(
             walked += 1;
         }
     }
-    rustudio_core::bench::add("count: jp_walked", walked as f64, 1);
+    rustudio_core::bench::add("event: jp_walked", walked as f64, 1);
 }
 
 pub(crate) fn joint_property_moves(

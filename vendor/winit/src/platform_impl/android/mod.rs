@@ -42,6 +42,12 @@ fn min_timeout(a: Option<Duration>, b: Option<Duration>) -> Option<Duration> {
     a.map_or(b, |a_timeout| b.map_or(Some(a_timeout), |b_timeout| Some(a_timeout.min(b_timeout))))
 }
 
+/// The part of a deadline wait that ALooper's millisecond timeout would
+/// truncate to zero. `Poll` and already-expired deadlines must not sleep.
+fn submillisecond_remainder(timeout: Option<Duration>) -> Option<Duration> {
+    timeout.filter(|t| !t.is_zero() && *t < Duration::from_millis(1))
+}
+
 struct PeekableReceiver<T> {
     recv: mpsc::Receiver<T>,
     first: Option<T>,
@@ -652,6 +658,15 @@ impl<T: 'static> EventLoop<T> {
                 min_timeout(control_flow_timeout, timeout)
             };
 
+        // android-activity 0.6 converts Duration with `as_millis() as i32`.
+        // Its integer wait may time out just before WaitUntil; sleeping the
+        // final sub-millisecond remainder avoids spinning subsequent polls at
+        // timeout=0 without quantizing 60/90/120 Hz deadlines to whole ms.
+        if let Some(remainder) = submillisecond_remainder(timeout) {
+            std::thread::sleep(remainder);
+            timeout = Some(Duration::ZERO);
+        }
+
         let app = self.android_app.clone(); // Don't borrow self as part of poll expression
         app.poll_events(timeout, |poll_event| {
             let mut main_event = None;
@@ -1225,5 +1240,24 @@ impl VideoModeHandle {
 
     pub fn monitor(&self) -> MonitorHandle {
         self.monitor.clone()
+    }
+}
+
+#[cfg(test)]
+mod looper_timeout_tests {
+    use super::*;
+
+    #[test]
+    fn only_a_positive_submillisecond_wait_uses_the_final_sleep() {
+        assert_eq!(submillisecond_remainder(None), None);
+        assert_eq!(submillisecond_remainder(Some(Duration::ZERO)), None);
+        assert_eq!(submillisecond_remainder(Some(Duration::from_millis(1))), None);
+        assert_eq!(submillisecond_remainder(Some(Duration::from_millis(16))), None);
+        let remainder = Duration::from_nanos(666_667);
+        assert_eq!(submillisecond_remainder(Some(remainder)), Some(remainder));
+        assert_eq!(
+            submillisecond_remainder(Some(Duration::from_nanos(1))),
+            Some(Duration::from_nanos(1))
+        );
     }
 }

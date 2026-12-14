@@ -5601,12 +5601,9 @@ impl RustudioApp {
         }
         // A display frame ends here and the next begins (the profiler gathers
         // every thread's records at this boundary).
-        #[cfg(not(target_os = "android"))]
+        // Both desktop and Android now run through native_loop. Offscreen and
+        // other eframe-driven hosts leave the flag false and mark it here.
         let native_frames = crate::native_loop::NATIVE_FRAMES.load(std::sync::atomic::Ordering::Relaxed);
-        // (the Android activity runs eframe's own loop, src/android/mod.rs:
-        // no native_loop to mark the frames, so they are marked here)
-        #[cfg(target_os = "android")]
-        let native_frames = false;
         if !native_frames {
             rustudio_core::profiler::frame(rustudio_core::profiler::FrameKind::Render);
         }
@@ -5764,18 +5761,25 @@ impl RustudioApp {
         // The CPU governor's frame hint (src/android/perf_hint.rs): the
         // last frame's time on the CPU (eframe's, without the wait for the
         // display) against this frame's budget, the display's period.
-        // (Performance > Editor frame limit is native_loop.rs's pacing,
-        // which the activity's eframe loop hasn't: vsync sets the rate on
-        // a phone.)
+        // Performance > Editor frame limit is enforced by native_loop.rs on
+        // Android too. Give the CPU hint the slower of that cap and the panel
+        // refresh (Unlimited uses the panel's period).
         #[cfg(target_os = "android")]
         if let Some(cpu) = self.cpu_usage {
-            let hz = if self.refresh_hz > 1.0 { self.refresh_hz } else { 60.0 };
+            let display_hz = if self.refresh_hz > 1.0 { self.refresh_hz } else { 60.0 };
+            let hz = rustudio_core::rustudio_settings::fps_limit().unwrap_or(display_hz).min(display_hz);
             crate::android::perf_hint::frame(
                 std::time::Duration::from_secs_f32(cpu.max(0.0)),
-                std::time::Duration::from_secs_f32(1.0 / hz),
+                std::time::Duration::from_secs_f32(1.0 / hz.max(1.0)),
             );
         }
-        let _causes = ctx.repaint_causes();
+        let immediate = ctx.requested_repaint_last_pass();
+        ctx.with_repaint_causes(|causes| {
+            rustudio_core::dev_log::note_repaint_causes(
+                causes.iter().map(|c| (c.file, c.line, c.reason.as_ref())),
+                immediate,
+            );
+        });
         let now = Instant::now();
         let dt = now.duration_since(ed.last_frame).as_secs_f32();
         ed.last_frame = now;
@@ -7140,11 +7144,27 @@ impl RustudioApp {
             // print as "driver unsupported" on a perfectly capable phone.
             ed.perf_overlay
                 .set_gpu_timing(rustudio_render::gpu_timing::scene_timing());
-            if ed.game.play.is_some() || dt < 0.25 {
-                // The viewport already consumed this frame's GPU query result
-                // (`last_scene_ms` takes it); use the sample it handed on.
-                ed.perf_overlay
-                    .record_frame(dt * 1000.0, work_ms, ed.game.gpu_sample.take());
+            let input_active = ctx.input(|i| {
+                !i.events.is_empty() || i.pointer.any_down() || !i.keys_down.is_empty()
+            });
+            let active = ed.game.play.is_some()
+                || ed.game.is_starting_play()
+                || input_active
+                || crate::motion::ui_anim_now(&ctx);
+            // The viewport already consumed this frame's GPU query result
+            // (`last_scene_ms` takes it); use the sample it handed on. Idle
+            // plugin ticks and governor probes are not display-cadence FPS.
+            ed.perf_overlay.record_activity(
+                active,
+                dt * 1000.0,
+                work_ms,
+                ed.game.gpu_sample.take(),
+            );
+            if active {
+                // One trailing pass paints `idle` after the burst. While
+                // active, egui's immediate/next-frame request wins and this
+                // timer adds no frames.
+                ctx.request_repaint_after(crate::perf_overlay::PerfOverlay::IDLE_AFTER);
             }
         }
         // C: feed the Dev Log's memory breakdown (Settings -> Dev Log ->
@@ -7197,6 +7217,10 @@ impl RustudioApp {
                 // the two VMs it owns — the main thread only mirrors the
                 // session, which is why this row used to read 0.0.
                 dl::set_bytes("Luau heaps", ed.game.play_heap_bytes());
+                dl::set_bytes(
+                    "Bytecode cache",
+                    rustudio_engine::bytecode_cache::memory_bytes(),
+                );
                 // The editor's own VM (plugin host / CoreGui). The play rows
                 // read 0.0 on device even at a +400 MB resident peak, and the
                 // jump happens during place load — before Play exists — so the
@@ -7220,7 +7244,8 @@ impl RustudioApp {
                     static PLAY_TELEM: std::sync::Mutex<rustudio_core::dev_log::PlayTelemetry> =
                         std::sync::Mutex::new(rustudio_core::dev_log::PlayTelemetry::new());
                     use std::sync::atomic::Ordering::Relaxed;
-                    if ed.game.play.is_some() {
+                    let starting = ed.game.is_starting_play();
+                    if starting || ed.game.play.is_some() {
                         PLAY_WAS.store(true, Relaxed);
                         let tick = PLAY_TICK.fetch_add(1, Relaxed).wrapping_add(1);
                         if tick % 4 == 1 {
@@ -7236,6 +7261,14 @@ impl RustudioApp {
                                 t.sample(rss, luau, docs)
                             };
                             if let Some(line) = line {
+                                // On Android startup is asynchronous; a Stop
+                                // during CoreScripts/VM creation belongs to
+                                // this session too and must not vanish.
+                                let line = if starting {
+                                    line.replacen("play:", "play starting:", 1)
+                                } else {
+                                    line
+                                };
                                 dl::event(dl::Area::Memory, line);
                             }
                         }

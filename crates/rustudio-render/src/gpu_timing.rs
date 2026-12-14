@@ -251,7 +251,7 @@ pub fn end_frame(device: &wgpu::Device, queue: &wgpu::Queue) {
     // `encoder_start` are already None (cleared by the previous end_frame, and
     // nothing has written since), so skipping is equivalent, not approximate.
     if end_frame_is_idle(RECORDED.swap(false, Ordering::AcqRel), IN_FLIGHT.load(Ordering::Acquire)) {
-        rustudio_core::bench::add("count: gpu timing idle skips", 1.0, 1);
+        rustudio_core::bench::add("event: gpu timing idle skips", 1.0, 1);
         return;
     }
     let mut g = STATE.lock().unwrap_or_else(|e| e.into_inner());

@@ -449,6 +449,7 @@ impl DevLogPanel {
             .color(t.text_dim),
         );
         let (timings, counters) = rustudio_core::bench::split_totals();
+        let repaints = dl::repaint_snapshot();
         let w = ui.available_width();
         egui::ScrollArea::vertical()
             .id_salt("dev_log_timings")
@@ -461,13 +462,25 @@ impl DevLogPanel {
                 if !counters.is_empty() {
                     ui.add_space(6.0);
                     ui.label(
-                        egui::RichText::new(rustudio_core::i18n::t("Counters (mean reading, not milliseconds)"))
+                        egui::RichText::new(rustudio_core::i18n::t("Gauges (mean) and events (total; not milliseconds)"))
                             .size(SMALL)
                             .color(t.text_muted),
                     );
                     for (name, total, calls) in &counters {
                         self.timing_row(ui, w, rustudio_core::bench::format_total(name, *total, *calls));
                     }
+                }
+                ui.add_space(6.0);
+                ui.label(
+                    egui::RichText::new(format!(
+                        "Repaint causes — {:.1} s: {} passes, {} immediate, {} requests",
+                        repaints.elapsed_s, repaints.passes, repaints.immediate_passes, repaints.requests
+                    ))
+                    .size(SMALL)
+                    .color(t.text_muted),
+                );
+                for (site, count) in &repaints.sites {
+                    self.timing_row(ui, w, format!("{count:>7}  {site}"));
                 }
                 if timings.is_empty() && counters.is_empty() {
                     ui.label(
@@ -487,11 +500,17 @@ impl DevLogPanel {
                 .collect();
             if !counters.is_empty() {
                 lines.push(String::new());
-                lines.push(rustudio_core::i18n::t("Counters (mean reading, not milliseconds)").to_string());
+                lines.push(rustudio_core::i18n::t("Gauges (mean) and events (total; not milliseconds)").to_string());
                 for (n, total, calls) in &counters {
                     lines.push(rustudio_core::bench::format_total(n, *total, *calls));
                 }
             }
+            lines.push(String::new());
+            lines.push(format!(
+                "Repaint causes — {:.1} s: {} passes, {} immediate, {} requests",
+                repaints.elapsed_s, repaints.passes, repaints.immediate_passes, repaints.requests
+            ));
+            lines.extend(repaints.sites.iter().map(|(site, count)| format!("{count:>7}  {site}")));
             let text = lines.join("\n");
             ui.ctx().copy_text(text);
             self.copied = Some(Instant::now());

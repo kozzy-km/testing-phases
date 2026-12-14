@@ -45,7 +45,6 @@ pub mod macos;
 pub mod cloud_ui;
 pub mod join_ui;
 pub mod app;
-#[cfg(not(target_os = "android"))]
 mod native_loop;
 #[cfg(target_os = "android")]
 pub mod android;
@@ -1567,17 +1566,9 @@ pub fn run() -> eframe::Result<()> {
         }
         Ok(Box::new(app::RustudioApp::new(cc, open, harness, demo)))
     };
-    // The desktop's own winit loop keeps plugins ticking while the window
-    // is hidden (src/native_loop.rs); the Android entry point runs eframe
-    // with its AndroidApp (src/android/mod.rs), never this function.
-    #[cfg(not(target_os = "android"))]
+    // Shared deadline/pacing loop; android::run is the normal mobile entry
+    // point and supplies NativeOptions::android_app through the same loop.
     let r = native_loop::run("rustudio", options, create);
-    #[cfg(target_os = "android")]
-    let r = eframe::run_native(
-        "rustudio",
-        options,
-        Box::new(move |cc| create(cc).map(|a| a as Box<dyn eframe::App>)),
-    );
     // --fail-on-error (app::Editor::finish_run); a windowed test run's exit
     // status reaches the caller through the headless wrapper's status file.
     let code = app::EXIT_CODE.load(std::sync::atomic::Ordering::Relaxed);

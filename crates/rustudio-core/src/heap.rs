@@ -37,6 +37,52 @@ pub fn trim() {
     }
 }
 
+/// Outcome of Android's post-session allocator purge.
+#[cfg(target_os = "android")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DeepTrim {
+    pub api_level: libc::c_int,
+    /// `M_PURGE_ALL` (-104) or the `M_PURGE` (-101) fallback actually used.
+    pub option: libc::c_int,
+    /// bionic's `mallopt` return value: 1 on success, 0 when unsupported.
+    pub status: libc::c_int,
+}
+
+#[cfg(any(target_os = "android", test))]
+fn deep_purge_option(api_level: libc::c_int) -> libc::c_int {
+    const M_PURGE: libc::c_int = -101;
+    const M_PURGE_ALL: libc::c_int = -104;
+    if api_level >= 34 { M_PURGE_ALL } else { M_PURGE }
+}
+
+/// Full post-session purge for a background thread, after the session's
+/// owners have been dropped. `M_PURGE_ALL` examines every allocator region
+/// and can take over twice as long as `M_PURGE` (bionic malloc.h, API 34+),
+/// so ordinary UI/load cleanup keeps using [`trim`].
+#[cfg(target_os = "android")]
+pub fn trim_deep() -> DeepTrim {
+    const M_PURGE: libc::c_int = -101;
+    const M_PURGE_ALL: libc::c_int = -104;
+    unsafe extern "C" {
+        // bionic symbols; the libc crate does not declare either for Android.
+        // android_get_device_api_level is API 24+ (the app's minSdk is 26).
+        fn mallopt(param: libc::c_int, value: libc::c_int) -> libc::c_int;
+        fn android_get_device_api_level() -> libc::c_int;
+    }
+    // SAFETY: both functions take plain values and have no pointer
+    // preconditions. mallopt dispatches through bionic's allocator lock.
+    let api_level = unsafe { android_get_device_api_level() };
+    let mut option = deep_purge_option(api_level);
+    // SAFETY: these options only release unused allocator pages.
+    let mut status = unsafe { mallopt(option, 0) };
+    if option == M_PURGE_ALL && status != 1 {
+        option = M_PURGE;
+        // SAFETY: supported since API 28; older bionic safely returns 0.
+        status = unsafe { mallopt(option, 0) };
+    }
+    DeepTrim { api_level, option, status }
+}
+
 /// Called every frame with whether assets are still loading: trims once,
 /// a second after a burst of loading ends.
 pub fn settle(busy: bool) {
@@ -56,5 +102,19 @@ pub fn settle(busy: bool) {
             }
             Some(_) => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn deep_purge_is_gated_by_bionics_api_level() {
+        assert_eq!(deep_purge_option(26), -101);
+        assert_eq!(deep_purge_option(28), -101);
+        assert_eq!(deep_purge_option(33), -101);
+        assert_eq!(deep_purge_option(34), -104);
+        assert_eq!(deep_purge_option(36), -104);
     }
 }

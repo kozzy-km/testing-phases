@@ -163,36 +163,40 @@ pub fn totals_with_calls() -> Vec<(&'static str, f64, u64)> {
     SECTIONS.with(|s| s.borrow().iter().map(|e| (e.0, e.1, e.2)).collect())
 }
 
-/// A `count: ` section is a **counter**, not a duration. `add(name, value, 1)`
-/// accumulates a reading (the quality level, a tier flag, a rebuild tally), and
-/// printing that sum as "4452.0 ms" is a lie the reader cannot see through.
-/// Counters are listed apart from the timings, with their mean reading.
+/// A `count: ` section is a **sampled gauge**, not a duration. `add(name,
+/// value, 1)` records a reading (quality level, scene-rendered flag, tier), so
+/// the useful figure is its mean. An `event: ` section is an occurrence tally
+/// (`add(name, 1.0, 1)`): its useful figure is the sum, not a mean of 1.00.
+/// Both are listed apart from timings and never printed as milliseconds.
 pub fn is_counter(name: &str) -> bool {
-    name.starts_with("count: ")
+    name.starts_with("count: ") || is_event(name)
 }
 
-/// The counter's name without the `count: ` marker.
+pub fn is_event(name: &str) -> bool {
+    name.starts_with("event: ")
+}
+
+/// The gauge/event name without its storage marker.
 pub fn counter_name(name: &str) -> &str {
-    name.strip_prefix("count: ").unwrap_or(name)
+    name.strip_prefix("count: ").or_else(|| name.strip_prefix("event: ")).unwrap_or(name)
 }
 
 /// One Timings row, formatted the same way on screen and in the copied report.
-///
-/// Timings show total ms, ms/call and the call count. Counters show the mean
-/// reading and how many readings went into it -- never milliseconds, because
-/// there were none.
+/// Timings show total ms, ms/call and calls. Gauges show their mean and sample
+/// count; events show their total. Neither has a time unit.
 pub fn format_total(name: &str, total: f64, calls: u64) -> String {
     let mean = if calls > 0 { total / calls as f64 } else { 0.0 };
-    if is_counter(name) {
+    if is_event(name) {
+        format!("{:<30} {:>9.0} events", counter_name(name), total)
+    } else if is_counter(name) {
         format!("{:<30} {:>9.2} avg  x{calls}", counter_name(name), mean)
     } else {
         format!("{name:<30} {total:>9.1} ms  {mean:>7.3}/call  x{calls}")
     }
 }
 
-/// Split the totals into (timings, counters), each sorted for its own reading:
-/// timings by cost descending, counters by name so they stay put between
-/// captures instead of jumping around as their values change.
+/// Split totals into `(timings, gauges_and_events)`. Timings sort by cost;
+/// counters sort by name so they stay in place between captures.
 pub fn split_totals() -> (Vec<(&'static str, f64, u64)>, Vec<(&'static str, f64, u64)>) {
     let mut timings = Vec::new();
     let mut counters = Vec::new();
@@ -465,7 +469,8 @@ pub static RES_SCALE_PCT: AtomicU32 = AtomicU32::new(0);
 /// Publish the Automatic-quality governor level for this frame (0 = not
 /// governed). Relaxed is fine: a crash report is a best-effort snapshot.
 pub fn set_governor_level(level: u32) {
-    GOVERNOR_LEVEL.store(level.min(3), Ordering::Relaxed);
+    // Roblox Studio / Automatic has 0..=21 levels (0 = not governed).
+    GOVERNOR_LEVEL.store(level.min(21), Ordering::Relaxed);
 }
 
 /// Publish the current resolution scale (percent).
@@ -989,12 +994,14 @@ mod forced_sections_tests {
 /// as "4452.0 ms", which reads as a four-second cost that never happened.
 #[cfg(test)]
 mod counter_tests {
-    use super::{counter_name, format_total, is_counter};
+    use super::{counter_name, format_total, is_counter, is_event};
 
     #[test]
     fn only_the_marked_sections_are_counters() {
         assert!(is_counter("count: quality level"));
-        assert!(is_counter("count: target rebuilds"));
+        assert!(is_counter("event: target rebuilds"));
+        assert!(is_event("event: target rebuilds"));
+        assert!(!is_event("count: quality level"));
         assert!(!is_counter("frame"));
         assert!(!is_counter("counter: something"));
         assert!(!is_counter("count:"));
@@ -1018,6 +1025,16 @@ mod counter_tests {
     }
 
     #[test]
+    fn events_print_their_total_and_gauges_print_their_mean() {
+        let event = format_total("event: target rebuilds", 17.0, 17);
+        assert!(event.contains("17 events"), "{event}");
+        assert!(!event.contains("avg") && !event.contains("ms"), "{event}");
+        let gauge = format_total("count: vp_scene_render", 1340.0, 1502);
+        assert!(gauge.contains("0.89 avg"), "{gauge}");
+        assert!(gauge.contains("x1502"), "{gauge}");
+    }
+
+    #[test]
     fn a_timing_still_prints_total_and_per_call() {
         let line = format_total("frame", 35040.0, 4467);
         assert!(line.contains("ms"));
@@ -1032,6 +1049,17 @@ mod counter_tests {
         assert!(line.contains("0.00"));
         assert!(!line.contains("NaN"));
         assert!(!line.contains("ms"));
+    }
+
+    #[test]
+    fn governor_snapshot_keeps_all_twenty_one_studio_levels() {
+        super::set_governor_level(5);
+        super::set_res_scale_pct(63);
+        assert_eq!(super::governor_gauges(), Some((5, 63)));
+        super::set_governor_level(99);
+        assert_eq!(super::governor_gauges(), Some((21, 63)));
+        super::set_governor_level(0);
+        super::set_res_scale_pct(0);
     }
 
     #[test]

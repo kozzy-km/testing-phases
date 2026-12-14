@@ -17,14 +17,124 @@ pub struct Key {
     pub usage: wgpu::TextureUsages,
 }
 
-struct Pool {
-    ready: Vec<(Key, wgpu::Texture)>,
-    making: Vec<Key>,
-    /// Keys already handed out: not made again (`prewarm_once`).
-    served: Vec<Key>,
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Ticket {
+    key: Key,
+    serial: u64,
 }
 
-static POOL: Mutex<Pool> = Mutex::new(Pool { ready: Vec::new(), making: Vec::new(), served: Vec::new() });
+/// Pure lifecycle state, kept separate from `wgpu::Texture` so cancellation,
+/// late worker completions and reset/re-prewarm behaviour are host-testable.
+#[derive(Default)]
+struct State {
+    wanted: Vec<(Key, u64)>,
+    ready: Vec<Ticket>,
+    /// Includes cancelled jobs until their worker returns: those textures
+    /// still occupy device memory and `pool_bytes` must not hide them.
+    making: Vec<Ticket>,
+    /// Keys handed out since the last `drop_except` that excluded them.
+    served: Vec<Key>,
+    next_serial: u64,
+}
+
+impl State {
+    fn active(&self, ticket: Ticket) -> bool {
+        self.wanted.iter().any(|(key, serial)| *key == ticket.key && *serial == ticket.serial)
+    }
+
+    fn begin(&mut self, key: Key, once: bool) -> Option<Ticket> {
+        if self.ready.iter().any(|t| t.key == key)
+            || self.making.iter().any(|t| t.key == key && self.active(*t))
+            || (once && self.served.contains(&key))
+        {
+            return None;
+        }
+        self.next_serial = self.next_serial.wrapping_add(1);
+        let ticket = Ticket { key, serial: self.next_serial };
+        if let Some(row) = self.wanted.iter_mut().find(|(k, _)| *k == key) {
+            row.1 = ticket.serial;
+        } else {
+            self.wanted.push((key, ticket.serial));
+        }
+        self.making.push(ticket);
+        Some(ticket)
+    }
+
+    /// True when this completion is still wanted; false means drop the texture.
+    fn finish(&mut self, ticket: Ticket) -> bool {
+        self.making.retain(|t| *t != ticket);
+        if !self.active(ticket) {
+            return false;
+        }
+        self.ready.push(ticket);
+        true
+    }
+
+    fn cancel(&mut self, ticket: Ticket) {
+        self.making.retain(|t| *t != ticket);
+        if self.active(ticket) {
+            self.wanted.retain(|(key, _)| *key != ticket.key);
+        }
+    }
+
+    fn take(&mut self, key: Key) -> Option<Ticket> {
+        let i = self.ready.iter().position(|t| t.key == key)?;
+        if !self.served.contains(&key) {
+            self.served.push(key);
+        }
+        Some(self.ready.swap_remove(i))
+    }
+
+    fn forget_served(&mut self, key: Key) {
+        self.served.retain(|k| *k != key);
+        if !self.ready.iter().any(|t| t.key == key)
+            && !self.making.iter().any(|t| t.key == key && self.active(*t))
+        {
+            self.wanted.retain(|(k, _)| *k != key);
+        }
+    }
+
+    fn drop_except(&mut self, keep: &[Key]) -> Vec<Ticket> {
+        // Invalidate both ready and in-flight generations. A worker that
+        // finishes after this call fails `active` and drops its texture.
+        self.wanted.retain(|(key, _)| keep.contains(key));
+        // A served texture may have belonged to a renderer/document that was
+        // reset. Once excluded, the same key is eligible for prewarm_once again.
+        self.served.retain(|key| keep.contains(key));
+        let mut gone = Vec::new();
+        let mut kept = Vec::with_capacity(self.ready.len());
+        for ticket in self.ready.drain(..) {
+            if keep.contains(&ticket.key) { kept.push(ticket) } else { gone.push(ticket) }
+        }
+        self.ready = kept;
+        gone
+    }
+
+    fn bytes(&self) -> u64 {
+        self.ready.iter().chain(&self.making).map(|t| key_bytes(&t.key)).sum()
+    }
+
+    fn len(&self) -> usize {
+        self.ready.len() + self.making.len()
+    }
+}
+
+#[derive(Default)]
+struct Pool {
+    state: State,
+    textures: Vec<(Ticket, wgpu::Texture)>,
+}
+
+static POOL: Mutex<Pool> = Mutex::new(Pool {
+    state: State {
+        wanted: Vec::new(),
+        ready: Vec::new(),
+        making: Vec::new(),
+        served: Vec::new(),
+        next_serial: 0,
+    },
+    textures: Vec::new(),
+});
 
 fn pool() -> std::sync::MutexGuard<'static, Pool> {
     POOL.lock().unwrap_or_else(|e| e.into_inner())
@@ -36,19 +146,18 @@ pub fn prewarm(device: &wgpu::Device, queue: &wgpu::Queue, key: Key) {
     prewarm_inner(device, queue, key, false);
 }
 
-/// `prewarm`, unless a texture for `key` was already taken once.
+/// `prewarm`, unless a texture for `key` was already taken in the current
+/// lifecycle. Excluding the key with [`drop_except`] starts a new lifecycle.
 pub fn prewarm_once(device: &wgpu::Device, queue: &wgpu::Queue, key: Key) {
     prewarm_inner(device, queue, key, true);
 }
 
 fn prewarm_inner(device: &wgpu::Device, queue: &wgpu::Queue, key: Key, once: bool) {
-    {
+    let ticket = {
         let mut p = pool();
-        if p.making.contains(&key) || p.ready.iter().any(|(k, _)| *k == key) || (once && p.served.contains(&key)) {
-            return;
-        }
-        p.making.push(key);
-    }
+        let Some(ticket) = p.state.begin(key, once) else { return };
+        ticket
+    };
     let (device, queue) = (device.clone(), queue.clone());
     let spawned = std::thread::Builder::new().name("gpu-prewarm".into()).spawn(move || {
         let texture = device.create_texture(&wgpu::TextureDescriptor {
@@ -83,12 +192,21 @@ fn prewarm_inner(device: &wgpu::Device, queue: &wgpu::Queue, key: Key, once: boo
             });
         }
         queue.submit([enc.finish()]);
-        let mut p = pool();
-        p.making.retain(|k| *k != key);
-        p.ready.push((key, texture));
+        let stale = {
+            let mut p = pool();
+            if p.state.finish(ticket) {
+                p.textures.push((ticket, texture));
+                None
+            } else {
+                Some(texture)
+            }
+        };
+        if let Some(texture) = stale {
+            drop_later(texture);
+        }
     });
     if spawned.is_err() {
-        pool().making.retain(|k| *k != key);
+        pool().state.cancel(ticket);
     }
 }
 
@@ -116,42 +234,47 @@ pub fn key_bytes(key: &Key) -> u64 {
 }
 
 /// GPU bytes the pool holds right now: textures ready to be taken plus textures
-/// still being made. rustudio: reported in Settings -> Dev Log -> Memory.
+/// still being made (including cancelled work whose worker has not returned).
 pub fn pool_bytes() -> u64 {
-    let p = pool();
-    p.ready.iter().map(|(k, _)| key_bytes(k)).sum::<u64>()
-        + p.making.iter().map(key_bytes).sum::<u64>()
+    pool().state.bytes()
 }
 
 /// How many textures the pool holds (ready + making).
 pub fn pool_len() -> usize {
-    let p = pool();
-    p.ready.len() + p.making.len()
+    pool().state.len()
 }
 
 /// A made texture for `key`, if one is ready.
 pub fn take(key: Key) -> Option<wgpu::Texture> {
     let mut p = pool();
-    let i = p.ready.iter().position(|(k, _)| *k == key)?;
-    if !p.served.contains(&key) {
-        p.served.push(key);
-    }
+    let ticket = p.state.take(key)?;
+    let i = p.textures.iter().position(|(t, _)| *t == ticket).expect("ready ticket has a texture");
     if std::env::var_os("RUSTUDIO_ATLAS_TRACE").is_some() {
         eprintln!("[prewarm] took {}x{} ({} levels)", key.width, key.height, key.mip_levels);
     }
-    Some(p.ready.swap_remove(i).1)
+    Some(p.textures.swap_remove(i).1)
 }
 
-/// Drops ready textures no one took that are not for `keep`.
+/// The consumer evicted/destroyed its previously taken texture while the key
+/// itself may still be needed. Allow `prewarm_once` to replace that copy.
+pub fn forget_served(key: Key) {
+    pool().state.forget_served(key);
+}
+
+/// Drops ready textures not in `keep`, invalidates in-flight jobs not in
+/// `keep`, and lets excluded `served` keys be prewarmed again later.
 pub fn drop_except(keep: &[Key]) {
-    let mut gone = Vec::new();
-    pool().ready.retain_mut(|(k, t)| {
-        let keep = keep.contains(k);
-        if !keep {
-            gone.push(t.clone());
+    let gone = {
+        let mut p = pool();
+        let tickets = p.state.drop_except(keep);
+        let mut gone = Vec::with_capacity(tickets.len());
+        for ticket in tickets {
+            if let Some(i) = p.textures.iter().position(|(t, _)| *t == ticket) {
+                gone.push(p.textures.swap_remove(i).1);
+            }
         }
-        keep
-    });
+        gone
+    };
     drop_later(gone);
 }
 
@@ -191,4 +314,71 @@ pub fn destroy_later<T: Send + 'static>(textures: Vec<wgpu::Texture>, rest: T) {
         }
     }
     drop_later((Destroy(textures), rest));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{key_bytes, Key, State};
+    use wgpu::{TextureFormat as F, TextureUsages as U};
+
+    fn key(height: u32) -> Key {
+        Key { width: 1024, height, mip_levels: 2, format: F::Rgba8UnormSrgb, usage: U::TEXTURE_BINDING }
+    }
+
+    #[test]
+    fn a_cancelled_worker_cannot_repopulate_ready_or_block_a_new_generation() {
+        let k = key(512);
+        let mut s = State::default();
+        let old = s.begin(k, false).unwrap();
+        assert!(s.drop_except(&[]).is_empty());
+        assert_eq!(s.len(), 1, "the cancelled GPU allocation is still in flight");
+        assert!(!s.finish(old), "late completion is stale");
+        assert!(s.take(k).is_none());
+
+        let old = s.begin(k, false).unwrap();
+        s.drop_except(&[]);
+        let new = s.begin(k, false).expect("cancelled old job must not block the new one");
+        assert_ne!(old.serial, new.serial);
+        assert!(!s.finish(old));
+        assert!(s.finish(new));
+        assert_eq!(s.take(k), Some(new));
+    }
+
+    #[test]
+    fn excluding_a_served_key_allows_prewarm_once_after_a_reset() {
+        let k = key(1024);
+        let mut s = State::default();
+        let first = s.begin(k, true).unwrap();
+        assert!(s.begin(k, true).is_none(), "duplicate while making");
+        assert!(s.finish(first));
+        assert_eq!(s.take(k), Some(first));
+        assert!(s.begin(k, true).is_none(), "once while served");
+
+        s.forget_served(k);
+        let replacement = s.begin(k, true).expect("consumer eviction clears served");
+        assert!(s.finish(replacement));
+        assert_eq!(s.take(k), Some(replacement));
+        assert!(s.begin(k, true).is_none());
+
+        s.drop_except(&[]);
+        let second = s.begin(k, true).expect("reset clears served for excluded keys");
+        assert!(s.finish(second));
+        assert_eq!(s.take(k), Some(second));
+    }
+
+    #[test]
+    fn drop_except_keeps_current_lifecycle_and_reports_mip_bytes() {
+        let a = key(256);
+        let b = key(512);
+        let mut s = State::default();
+        for k in [a, b] {
+            let t = s.begin(k, false).unwrap();
+            assert!(s.finish(t));
+        }
+        let gone = s.drop_except(&[a]);
+        assert_eq!(gone.len(), 1);
+        assert_eq!(gone[0].key, b);
+        assert_eq!(s.take(a).map(|t| t.key), Some(a));
+        assert_eq!(key_bytes(&a), 1024 * 256 * 4 + 512 * 128 * 4);
+    }
 }

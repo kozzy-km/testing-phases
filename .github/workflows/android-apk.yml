@@ -320,6 +320,20 @@ jobs:
             echo "::error::the play_tests filter matched no tests (module renamed?)"
             exit 1
           fi
+          if ! cargo test --locked -p rustudio-core --lib heap::tests 2>&1 | tee /tmp/core-heap.log; then
+            python3 tools/ci/annotate-errors.py /tmp/core-heap.log
+            exit 1
+          fi
+          if ! cargo test --locked -p rustudio-core --lib core_scripts::tests::installs_the_patch_where_roblox_runs_it 2>&1 | tee /tmp/core-scripts-move.log; then
+            python3 tools/ci/annotate-errors.py /tmp/core-scripts-move.log
+            exit 1
+          fi
+          for log in /tmp/core-heap.log /tmp/core-scripts-move.log; do
+            if ! grep -q "test result: ok. [1-9][0-9]* passed" "$log"; then
+              echo "::error::$log ran no tests: the memory test filter is stale"
+              exit 1
+            fi
+          done
 
       # gpu_timing_end_frame polled the GPU and scanned the ring even on frames
       # that recorded no timestamps -- every frame of a chrome animation.
@@ -387,6 +401,61 @@ jobs:
           fi
           if grep -qE 'test result: ok\. 0 passed' /tmp/core-counters.log; then
             echo "::error::the counter_tests filter matched no tests (module renamed?)"
+            exit 1
+          fi
+
+      # Adaptive atlas startup, world-GUI-only mip prewarm and generation-based
+      # cancellation are all host-testable; no GPU adapter is required.
+      - name: Atlas lifecycle and frame pacing unit tests
+        env:
+          CARGO_PROFILE_TEST_DEBUG: 0
+          CARGO_INCREMENTAL: 0
+        run: |
+          set -o pipefail
+          run_test() {
+            log="$1"
+            shift
+            if ! "$@" 2>&1 | tee "$log"; then
+              python3 tools/ci/annotate-errors.py "$log"
+              exit 1
+            fi
+            if grep -qE 'test result: ok\. 0 passed' "$log"; then
+              echo "::error::stale atlas/pacing test filter in $log"
+              exit 1
+            fi
+          }
+          # Normalized vendored crates are path patches, not workspace members,
+          # and egui needs the patched epaint rather than crates.io's. Mirror
+          # vendor/ plus the root patch table and lockfile into one temporary
+          # workspace (Cargo adds only epaint's missing test dev-dependencies).
+          vendor_ws=/tmp/rforge-vendor-tests
+          rm -rf "$vendor_ws"
+          mkdir -p "$vendor_ws"
+          cp -a vendor "$vendor_ws/vendor"
+          cp Cargo.lock "$vendor_ws/Cargo.lock"
+          VENDOR_WS="$vendor_ws" python3 - <<'PY'
+          import os
+          from pathlib import Path
+          root = Path("Cargo.toml").read_text()
+          patches = root[root.index("[patch.crates-io]"):root.index("[profile.agent]")]
+          ws = Path(os.environ["VENDOR_WS"]) / "Cargo.toml"
+          ws.write_text(
+              '[workspace]\nmembers = ["vendor/epaint", "vendor/egui", "vendor/egui-wgpu"]\nresolver = "2"\n\n'
+              + patches
+          )
+          PY
+          vendor_target="$PWD/target/vendor-tests"
+          run_test /tmp/epaint-atlas-start.log env CARGO_TARGET_DIR="$vendor_target" cargo test --manifest-path "$vendor_ws/Cargo.toml" -p epaint --lib initial_atlas_is_small_and_bounded_by_texture_width
+          run_test /tmp/epaint-atlas-fill.log env CARGO_TARGET_DIR="$vendor_target" cargo test --manifest-path "$vendor_ws/Cargo.toml" -p epaint --lib allocated_fill_reaches_prewarm_threshold_before_global_fill_can
+          run_test /tmp/epaint-atlas-grow.log env CARGO_TARGET_DIR="$vendor_target" cargo test --manifest-path "$vendor_ws/Cargo.toml" -p epaint --lib vertical_growth_keeps_galley_texel_uvs
+          run_test /tmp/egui-causes.log env CARGO_TARGET_DIR="$vendor_target" cargo test --manifest-path "$vendor_ws/Cargo.toml" -p egui --lib borrowed_repaint_causes_match_the_cloning_api
+          run_test /tmp/egui-prewarm.log env CARGO_TARGET_DIR="$vendor_target" cargo test --manifest-path "$vendor_ws/Cargo.toml" -p egui-wgpu --lib prewarm::tests
+          run_test /tmp/engine-prewarm.log cargo test --locked -p rustudio-engine --lib atlas_prewarm_tests
+          run_test /tmp/engine-demand.log cargo test --locked -p rustudio-engine --lib atlas_demand_follows_projected_font_batches_not_world_root_presence
+          run_test /tmp/player-occlusion.log cargo test --locked -p rustudio-player --lib game_view::viewport_occlusion_tests
+          run_test /tmp/native-loop.log cargo test --locked --lib native_loop::tests
+          if ! python3 tools/sim_c3.py | tee /tmp/sim-c3.log || ! grep -q '19/19' /tmp/sim-c3.log; then
+            echo "::error::adaptive atlas simulator did not pass 19/19"
             exit 1
           fi
 
@@ -626,7 +695,11 @@ jobs:
             python3 tools/ci/annotate-errors.py /tmp/ruppy-play-identity.log
             exit 1
           fi
-          for log in /tmp/ruppy-tools.log /tmp/ruppy-rollback.log /tmp/ruppy-play-identity.log; do
+          if ! cargo test --locked -p rustudio-player --lib play_worker::tests::worker_heap_probe_survives_the_startup_handoff 2>&1 | tee /tmp/ruppy-play-heap.log; then
+            python3 tools/ci/annotate-errors.py /tmp/ruppy-play-heap.log
+            exit 1
+          fi
+          for log in /tmp/ruppy-tools.log /tmp/ruppy-rollback.log /tmp/ruppy-play-identity.log /tmp/ruppy-play-heap.log; do
             if ! grep -q "test result: ok. [1-9][0-9]* passed" "$log"; then
               echo "::error::$log ran no tests: the agent test filter is stale"
               exit 1

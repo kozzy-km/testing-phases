@@ -1383,6 +1383,7 @@ impl Dialog {
         let (phase, phase_t) = crate::window_fx::phase(ctx, "studio_settings_dialog", self.open);
         if phase == crate::window_fx::Phase::Absent {
             self.was_live = false;
+            rustudio_player::game_view::set_viewport_occluded(ctx, false);
             return;
         }
         let live = phase == crate::window_fx::Phase::Live;
@@ -1396,6 +1397,10 @@ impl Dialog {
         // floats above it) must never drop it beneath the editor UI.
         ctx.move_to_top(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("studio_settings_dialog")));
         let opacity = crate::window_fx::opacity(phase, phase_t);
+        // The page is an opaque full-screen surface once its fade finishes.
+        // Keep the last Edit scene texture underneath it, but let the world
+        // draw through the translucent enter/exit fade and never occlude Play.
+        rustudio_player::game_view::set_viewport_occluded(ctx, self.open && opacity >= 0.999);
         let anim = crate::motion::enabled();
         let open_elapsed = self.opened_at.elapsed().as_secs_f32();
         if anim && open_elapsed < 1.15 {

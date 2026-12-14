@@ -1696,10 +1696,14 @@ impl WorldGuiPass {
             if held(&self.mips) + bytes <= budget {
                 break;
             }
-            if let Some((copy, view, ..)) = self.mips.remove(&t) {
+            if let Some((copy, view, _, revision)) = self.mips.remove(&t) {
                 let sampled = self.tex_groups.values().any(|(s, _, _)| *s == t);
                 self.tex_groups.retain(|_, (s, _, _)| *s != t);
                 egui_wgpu::prewarm::drop_later(view);
+                if matches!(revision, TextureRevision::Atlas(_) | TextureRevision::UntrackedAtlas(_)) {
+                    let size = copy.size();
+                    egui_wgpu::prewarm::forget_served(mip_copy_key(size.width, size.height));
+                }
                 self.mips_release.push_back((copy, !sampled));
             }
         }
@@ -1841,8 +1845,12 @@ impl WorldGuiPass {
         // about 8 MB a frame (wgpu holds its device lock while the driver
         // frees, so many at once still stall this thread), and only those no
         // kept bind group samples.
-        for (tex, (copy, ..)) in gone_mips {
+        for (tex, (copy, _, _, revision)) in gone_mips {
             let sampled = self.tex_groups.values().any(|(t, _, _)| *t == tex);
+            if matches!(revision, TextureRevision::Atlas(_) | TextureRevision::UntrackedAtlas(_)) {
+                let size = copy.size();
+                egui_wgpu::prewarm::forget_served(mip_copy_key(size.width, size.height));
+            }
             self.mips_release.push_back((copy, !sampled));
         }
         let mut budget: u64 = 8 << 20;

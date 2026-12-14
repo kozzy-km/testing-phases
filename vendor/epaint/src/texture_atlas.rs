@@ -213,6 +213,18 @@ impl TextureAtlas {
         }
     }
 
+    /// rustudio: rows used as a fraction of the **currently allocated**
+    /// height. Unlike [`Self::fill_ratio`] (fraction of maximum capacity,
+    /// used to decide when to recreate the whole atlas), this reaches the
+    /// prewarm threshold while a vertical doubling is still ahead.
+    pub fn allocated_fill_ratio(&self) -> f32 {
+        if self.overflowed {
+            1.0
+        } else {
+            (self.cursor.1 + self.row_height) as f32 / self.image.height().max(1) as f32
+        }
+    }
+
     /// The texture options suitable for a font texture
     #[inline]
     pub fn texture_options() -> crate::textures::TextureOptions {

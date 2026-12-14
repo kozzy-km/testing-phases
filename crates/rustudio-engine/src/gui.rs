@@ -507,10 +507,9 @@ pub struct Gui {
     /// SurfaceGui / BillboardGui triangles (AlwaysOnTop false) for the
     /// renderer's depth-tested pass, by egui texture (round 23).
     pub world_batches: Vec<rustudio_render::world_gui::GuiBatch>,
-    /// C3: whether the atlas's next doubling is being prewarmed. Tracked so the
-    /// speculative textures are dropped on the frame the atlas stops filling,
-    /// not only when its size changes.
-    prewarm_next: bool,
+    /// Last `(atlas size, next doubling wanted, world mip copy wanted)` used
+    /// for prewarm. Changes invalidate both ready and in-flight pool entries.
+    prewarm_state: ([usize; 2], bool, bool),
     /// ViewportFrames (drawn by the renderer, vf_render.rs): each one's
     /// render size from its last walk, the texture the renderer drew it
     /// into (`set_vf_textures`), the one that walk composited, and the

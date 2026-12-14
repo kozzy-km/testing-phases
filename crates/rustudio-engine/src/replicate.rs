@@ -1092,7 +1092,7 @@ mod tests {
         let mut o = ops(&s);
         rustudio_core::bench::take_sections();
         drain_weld_map(&s, &c, &mut map, &mut o);
-        let walked: f64 = rustudio_core::bench::take_sections().iter().filter(|e| e.0 == "count: jp_walked").map(|e| e.1).sum();
+        let walked: f64 = rustudio_core::bench::take_sections().iter().filter(|e| e.0 == "event: jp_walked").map(|e| e.1).sum();
         assert!(walked <= 2.0 * 3001.0, "{walked} parts walked to pose a 3001-part map");
         let last: String = c.lua.load("return tostring(workspace.Map.P3000.Position) .. ' ' .. workspace.Map.P3000.AssemblyRootPart.Name").eval().unwrap();
         assert_eq!(last, "3000, 0, 0 Base");

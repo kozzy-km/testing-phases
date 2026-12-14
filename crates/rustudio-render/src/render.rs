@@ -5805,6 +5805,13 @@ impl Renderer {
         if let Some(chunk) = self.terrain_grass.get_mut(&key) {chunk.grass_ranges = ranges;}
     }
 
+    /// Whether any live grass chunk has vertices. Empty generation attempts
+    /// are removed by `upsert_terrain_chunk`, so this distinguishes real blade
+    /// geometry from the player's set of chunks it has tried to build.
+    pub fn has_terrain_grass_geometry(&self) -> bool {
+        self.terrain_grass.values().any(|chunk| chunk.count > 0)
+    }
+
     /// Triangles in the drawn terrain chunks.
     pub fn terrain_triangles(&self) -> usize {
         self.terrain_chunks.values().map(|c| c.count as usize / 3).sum()
@@ -6370,7 +6377,7 @@ impl Renderer {
         // was rebuilt and what one costs -- the number that says whether the
         // settle policy is holding, instead of leaving it to inference.
         let _rebuild = rustudio_core::bench::scope("r_target_rebuild");
-        rustudio_core::bench::add("count: target rebuilds", 1.0, 1);
+        rustudio_core::bench::add("event: target rebuilds", 1.0, 1);
         if !self.ensure_pipelines(rs, samples) {
             return false;
         }
