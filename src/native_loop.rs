@@ -17,6 +17,26 @@ use crate::app::RustudioApp;
 // Both eframe and the deadline callback access the app on the event-loop thread.
 struct SharedApp(Rc<RefCell<RustudioApp>>);
 
+thread_local! {
+    static UI_MS: Cell<f64> = const { Cell::new(0.0) };
+    static PLAY_ACTIVE: Cell<bool> = const { Cell::new(false) };
+    static BREAKDOWN_LOG_AT: Cell<Option<Instant>> = const { Cell::new(None) };
+    static PAINT_TIMING: Cell<Option<eframe::egui_wgpu::winit::PaintTimings>> = const { Cell::new(None) };
+}
+
+fn record_paint_timing(t: eframe::egui_wgpu::winit::PaintTimings) {
+    if t.viewport_id != egui::ViewportId::ROOT {
+        return;
+    }
+    PAINT_TIMING.with(|slot| slot.set(Some(t)));
+    rustudio_core::bench::add("egui_paint_prepare", f64::from(t.prepare_ms), 1);
+    rustudio_core::bench::add("egui_surface_acquire", f64::from(t.acquire_ms), 1);
+    rustudio_core::bench::add("egui_encode", f64::from(t.encode_ms), 1);
+    rustudio_core::bench::add("egui_queue_submit", f64::from(t.submit_ms), 1);
+    rustudio_core::bench::add("egui_present", f64::from(t.present_ms), 1);
+    rustudio_core::bench::add("egui_paint_total", f64::from(t.total_ms), 1);
+}
+
 impl App for SharedApp {
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
         self.0.borrow_mut().raw_input_hook(ctx, raw);
@@ -27,7 +47,15 @@ impl App for SharedApp {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        let root = ui.ctx().viewport_id() == egui::ViewportId::ROOT;
+        if root {
+            PLAY_ACTIVE.with(|active| active.set(self.0.borrow().ed.game.is_playing()));
+        }
+        let started = (root && rustudio_core::bench::spike_tracing()).then(Instant::now);
         self.0.borrow_mut().ui(ui, frame);
+        if let Some(started) = started {
+            UI_MS.with(|ms| ms.set(started.elapsed().as_secs_f64() * 1000.0));
+        }
     }
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
@@ -71,6 +99,7 @@ pub fn run(
         hook(&mut builder);
     }
     let event_loop = builder.build()?;
+    eframe::egui_wgpu::winit::set_paint_timing_hook(record_paint_timing);
     // Mailbox doesn't hold frames back to the refresh: pace them ourselves,
     // except on Wayland where egui-wgpu calls window.pre_present_notify() every
     // frame and winit already holds RedrawRequested until the compositor's
@@ -101,6 +130,13 @@ pub fn run(
         pace_refresh,
         refresh_mhz: None,
         pace_next: None,
+        #[cfg(target_os = "android")]
+        deferred_redraw: false,
+        last_redraw_start: None,
+        last_redraw_end: None,
+        redraw_cadence_ms: 0.0,
+        redraw_gap_ms: 0.0,
+        previous_continuous_redraw: false,
         idle_since: None,
         redraw_wanted: None,
     })?;
@@ -130,6 +166,18 @@ struct NativeLoop<'a> {
     /// Phase-locked next redraw deadline for software frame pacing (explicit
     /// 60/30 FPS cap, or Mailbox on non-Wayland platforms).
     pace_next: Option<Instant>,
+    /// Android input can make eframe request RedrawRequested at `Instant::now`,
+    /// outside UserEvent::RequestRepaint. Coalesce those early redraws until
+    /// the real cap deadline without blocking the ALooper thread.
+    #[cfg(target_os = "android")]
+    deferred_redraw: bool,
+    /// Per-redraw stall attribution (Android work spikes, plus continuous
+    /// cadence in Play or while the Dev Log is open).
+    last_redraw_start: Option<Instant>,
+    last_redraw_end: Option<Instant>,
+    redraw_cadence_ms: f64,
+    redraw_gap_ms: f64,
+    previous_continuous_redraw: bool,
     /// When the loop last went idle (--bench sleep accounting).
     idle_since: Option<Instant>,
     /// The earliest root redraw asked for and not yet drawn (hidden-window
@@ -150,6 +198,14 @@ impl ApplicationHandler<UserEvent> for NativeLoop<'_> {
         self.wheel_received = None;
         self.last_wheel = None;
         self.pace_next = None;
+        #[cfg(target_os = "android")]
+        {
+            self.deferred_redraw = false;
+        }
+        self.last_redraw_start = None;
+        self.last_redraw_end = None;
+        self.previous_continuous_redraw = false;
+        PLAY_ACTIVE.with(|active| active.set(false));
         self.redraw_wanted = None;
         self.eframe.suspended(event_loop);
     }
@@ -193,9 +249,40 @@ impl ApplicationHandler<UserEvent> for NativeLoop<'_> {
                 !app.borrow().ed.game.is_playing()
             })
         });
+        let mut redraw_started = None;
         if root && redraw {
             let now = Instant::now();
             let period = self.pace_period(event_loop);
+            #[cfg(target_os = "android")]
+            {
+                // eframe turns input requiring repaint into RepaintNext(now),
+                // bypassing UserEvent pacing. Do not let each touch sample
+                // move pace_next forward and produce 9-14 ms frames under a
+                // 16.67 ms cap. The input event itself was already delivered.
+                if let Some(due) = early_redraw_deadline(
+                    now,
+                    period,
+                    self.pace_next,
+                    self.last_ui_frame(),
+                ) {
+                    self.deferred_redraw = true;
+                    event_loop.set_control_flow(ControlFlow::WaitUntil(due));
+                    rustudio_core::bench::add("event: pace input coalesced", 1.0, 1);
+                    return;
+                }
+                self.deferred_redraw = false;
+            }
+            let started = Instant::now();
+            self.redraw_cadence_ms = self
+                .last_redraw_start
+                .replace(started)
+                .map_or(0.0, |last| started.saturating_duration_since(last).as_secs_f64() * 1000.0);
+            self.redraw_gap_ms = self.last_redraw_end.map_or(0.0, |last| {
+                started.saturating_duration_since(last).as_secs_f64() * 1000.0
+            });
+            redraw_started = Some(started);
+            UI_MS.with(|ms| ms.set(0.0));
+            PAINT_TIMING.with(|slot| slot.set(None));
             self.pace_next = period.map(|period| {
                 #[cfg(target_os = "android")]
                 {
@@ -224,6 +311,9 @@ impl ApplicationHandler<UserEvent> for NativeLoop<'_> {
         if idle_wheel && !event_loop.exiting() {
             self.eframe.window_event(event_loop, id, WindowEvent::RedrawRequested);
         }
+        if let Some(started) = redraw_started {
+            self.finish_redraw(started);
+        }
         if root && (redraw || idle_wheel) {
             if let Some(received) = self.wheel_received.take() {
                 eprintln!("[wheel] window event to present return {:.2} ms (immediate {idle_wheel})",
@@ -239,8 +329,9 @@ impl ApplicationHandler<UserEvent> for NativeLoop<'_> {
 
     fn user_event(&mut self, event_loop: &ActiveEventLoop, mut event: UserEvent) {
         let _s = rustudio_core::bench::scope("loop_user_event");
-        // Schedule requested frames without sleeping in the UI thread. Winit
-        // window input and resize can still trigger an immediate redraw.
+        // Schedule requested frames without sleeping in the UI thread.
+        // Android also gates direct input redraws in window_event; desktop
+        // window input and resize retain their immediate path.
         #[allow(irrefutable_let_patterns)]
         if let UserEvent::RequestRepaint { viewport_id, when, .. } = &mut event {
             if *viewport_id == egui::ViewportId::ROOT {
@@ -267,6 +358,29 @@ impl ApplicationHandler<UserEvent> for NativeLoop<'_> {
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        #[cfg(target_os = "android")]
+        let backgrounded = crate::android::lifecycle::is_backgrounded();
+        #[cfg(target_os = "android")]
+        let mut deferred_wait = None;
+        #[cfg(target_os = "android")]
+        if !backgrounded && self.deferred_redraw {
+            // All input for this iteration has been processed. If eframe also
+            // scheduled a repaint, winit delivered it above and cleared the
+            // flag; otherwise inject exactly one frame at the cap deadline.
+            deferred_wait = early_redraw_deadline(
+                Instant::now(),
+                self.pace_period(event_loop),
+                self.pace_next,
+                self.last_ui_frame(),
+            );
+            if deferred_wait.is_none() {
+                self.deferred_redraw = false;
+                if let Some(id) = self.root_window {
+                    rustudio_core::bench::add("event: pace input injected", 1.0, 1);
+                    self.window_event(event_loop, id, WindowEvent::RedrawRequested);
+                }
+            }
+        }
         let s = rustudio_core::bench::scope("loop_about_to_wait");
         self.eframe.about_to_wait(event_loop);
         if event_loop.exiting() {
@@ -275,8 +389,14 @@ impl ApplicationHandler<UserEvent> for NativeLoop<'_> {
         drop(s);
         self.idle_since = Some(Instant::now());
         #[cfg(target_os = "android")]
-        if crate::android::lifecycle::is_backgrounded() {
+        if backgrounded {
             return;
+        }
+        #[cfg(target_os = "android")]
+        if let Some(due) = deferred_wait {
+            // eframe had no timer of its own (its input deadline was `now`),
+            // so its about_to_wait restored Wait. Reinstate the real floor.
+            event_loop.set_control_flow(ControlFlow::WaitUntil(due));
         }
         let _s = rustudio_core::bench::scope("loop_plugins_idle");
         // A redraw dispatched in this iteration has already ticked plugins.
@@ -305,6 +425,57 @@ impl ApplicationHandler<UserEvent> for NativeLoop<'_> {
 }
 
 impl NativeLoop<'_> {
+    fn finish_redraw(&mut self, started: Instant) {
+        let ended = Instant::now();
+        let redraw_ms = ended.saturating_duration_since(started).as_secs_f64() * 1000.0;
+        let ui_ms = UI_MS.with(Cell::take);
+        let paint = PAINT_TIMING.with(Cell::take).unwrap_or_default();
+        let paint_ms = f64::from(paint.total_ms);
+        let eframe_other = (redraw_ms - ui_ms - paint_ms).max(0.0);
+        rustudio_core::bench::add("eframe_other", eframe_other, 1);
+
+        let forced = rustudio_core::bench::sections_forced();
+        let work_spike = rustudio_core::bench::spike_tracing() && redraw_ms >= 50.0;
+        let continuous = forced || PLAY_ACTIVE.with(Cell::get);
+        // Connect cadence only across two frames that both expected continuous
+        // output. The sleep before opening Dev Log or pressing Play was
+        // intentional idle; a blocked redraw is still reported on its own.
+        let cadence_spike = continuous
+            && self.previous_continuous_redraw
+            && (self.redraw_cadence_ms >= 50.0 || self.redraw_gap_ms >= 50.0);
+        if (work_spike || cadence_spike) && breakdown_log_permitted(ended) {
+            let paint_other = (paint_ms
+                - f64::from(paint.prepare_ms)
+                - f64::from(paint.acquire_ms)
+                - f64::from(paint.encode_ms)
+                - f64::from(paint.submit_ms)
+                - f64::from(paint.present_ms))
+                .max(0.0);
+            let kind = match (work_spike, cadence_spike) {
+                (true, true) => "work+cadence",
+                (true, false) => "work",
+                (false, true) => "cadence",
+                (false, false) => unreachable!(),
+            };
+            log::warn!(
+                "frame breakdown ({kind}): cadence={:.2} ms redraw={:.2} gap={:.2} | ui={:.2} prepare={:.2} acquire={:.2} encode={:.2} submit={:.2} present={:.2} paint_other={:.2} eframe_other={:.2}",
+                self.redraw_cadence_ms,
+                redraw_ms,
+                self.redraw_gap_ms,
+                ui_ms,
+                paint.prepare_ms,
+                paint.acquire_ms,
+                paint.encode_ms,
+                paint.submit_ms,
+                paint.present_ms,
+                paint_other,
+                eframe_other,
+            );
+        }
+        self.last_redraw_end = Some(ended);
+        self.previous_continuous_redraw = continuous;
+    }
+
     fn pace_period(&mut self, event_loop: &ActiveEventLoop) -> Option<Duration> {
         let cap_mhz = rustudio_core::rustudio_settings::fps_limit().map_or(0, |f| (f * 1000.0).round() as u32);
         let mhz = if cap_mhz > 0 {
@@ -388,11 +559,41 @@ fn paced_repaint_deadline(
     pace_next: Option<Instant>,
     last_frame: Option<Instant>,
 ) -> Instant {
-    let Some(period) = period else { return requested };
-    let floor = pace_next
+    redraw_floor(now, period, pace_next, last_frame)
+        .map_or(requested, |floor| requested.max(floor))
+}
+
+fn redraw_floor(
+    now: Instant,
+    period: Option<Duration>,
+    pace_next: Option<Instant>,
+    last_frame: Option<Instant>,
+) -> Option<Instant> {
+    let period = period?;
+    pace_next
         .map(|due| due.min(now + period))
-        .or_else(|| last_frame.map(|last| last + period));
-    floor.map_or(requested, |floor| requested.max(floor))
+        .or_else(|| last_frame.map(|last| last + period))
+}
+
+/// A direct input redraw is early only while a real pacing floor is still in
+/// the future. Unlimited and the first frame have no floor.
+fn early_redraw_deadline(
+    now: Instant,
+    period: Option<Duration>,
+    pace_next: Option<Instant>,
+    last_frame: Option<Instant>,
+) -> Option<Instant> {
+    redraw_floor(now, period, pace_next, last_frame).filter(|due| now < *due)
+}
+
+fn breakdown_log_permitted(now: Instant) -> bool {
+    BREAKDOWN_LOG_AT.with(|last| {
+        if last.get().is_some_and(|at| now.saturating_duration_since(at) < Duration::from_millis(250)) {
+            return false;
+        }
+        last.set(Some(now));
+        true
+    })
 }
 
 fn wheel_trace_enabled() -> bool {
@@ -472,6 +673,42 @@ mod tests {
         assert_eq!(paced_repaint_deadline(t0, t0, None, Some(due), Some(t0)), t0);
         // No previous frame yet: startup/input redraw is not delayed.
         assert_eq!(paced_repaint_deadline(t0, t0, Some(period), None, None), t0);
+    }
+
+    #[test]
+    fn stall_breakdown_logging_is_rate_limited_without_sleeping() {
+        let t0 = Instant::now();
+        BREAKDOWN_LOG_AT.with(|slot| slot.set(None));
+        assert!(breakdown_log_permitted(t0));
+        assert!(!breakdown_log_permitted(t0 + Duration::from_millis(249)));
+        assert!(breakdown_log_permitted(t0 + Duration::from_millis(250)));
+        BREAKDOWN_LOG_AT.with(|slot| slot.set(None));
+    }
+
+    #[test]
+    fn direct_input_redraws_wait_for_the_existing_android_cap_floor() {
+        let t0 = Instant::now();
+        let period = frame_period(60_000);
+        let due = t0 + period;
+        // A touch sample 8 ms after the previous frame must not start a new
+        // frame or push pace_next forward; it joins the existing deadline.
+        assert_eq!(
+            early_redraw_deadline(t0 + Duration::from_millis(8), Some(period), Some(due), Some(t0)),
+            Some(due)
+        );
+        assert_eq!(early_redraw_deadline(due, Some(period), Some(due), Some(t0)), None);
+        assert_eq!(
+            early_redraw_deadline(due + period, Some(period), Some(due), Some(t0)),
+            None
+        );
+        // Toggling from Unlimited uses the last frame as the initial floor;
+        // Unlimited itself and the very first frame remain immediate.
+        assert_eq!(
+            early_redraw_deadline(t0 + Duration::from_millis(4), Some(period), None, Some(t0)),
+            Some(due)
+        );
+        assert_eq!(early_redraw_deadline(t0, None, Some(due), Some(t0)), None);
+        assert_eq!(early_redraw_deadline(t0, Some(period), None, None), None);
     }
 
     #[test]

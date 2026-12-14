@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 
 struct Progress {
     completed: Instant,
+    stage_started: Instant,
     stage: &'static str,
     pending: String,
     active: bool,
@@ -24,6 +25,7 @@ impl Watchdog {
     pub fn new(ctx: egui::Context) -> Self {
         let state = Arc::new(Mutex::new(Progress {
             completed: Instant::now(),
+            stage_started: Instant::now(),
             stage: "startup",
             pending: String::new(),
             active: false,
@@ -53,13 +55,29 @@ impl Watchdog {
         Self { state, stop }
     }
     pub fn stage(&self, stage: &'static str, pending: &str) {
-        let mut p = self.state.lock().unwrap();
-        p.stage = stage;
-        p.pending = pending.into();
+        let now = Instant::now();
+        let (in_progress, elapsed) = {
+            let mut p = self.state.lock().unwrap();
+            let elapsed = now.saturating_duration_since(p.stage_started);
+            // `stage` names work just completed; `pending` names the work
+            // that ran since the previous boundary and is what we timed.
+            let in_progress = std::mem::replace(&mut p.pending, pending.into());
+            p.stage = stage;
+            p.stage_started = now;
+            (in_progress, elapsed)
+        };
+        report_slow_stage(&in_progress, elapsed);
     }
     pub fn begin(&self, active: bool) {
-        self.state.lock().unwrap().active = active;
-        self.stage("previous frame", "asset polling");
+        let now = Instant::now();
+        let mut p = self.state.lock().unwrap();
+        p.active = active;
+        // Unlike a 5-second hang, a 150 ms editor hitch also matters outside
+        // Play. Spike tracing therefore measures stages on every visible UI
+        // frame, while `active` retains its original hang-watchdog meaning.
+        p.stage = "previous frame";
+        p.pending = "asset polling".into();
+        p.stage_started = now;
     }
     /// The compositor isn't drawing the window (app.rs hidden_tick): no
     /// frames are expected until it shows again, when `begin` re-arms this.
@@ -67,12 +85,17 @@ impl Watchdog {
         self.state.lock().unwrap().active = false;
     }
     pub fn complete(&self) {
-        let mut p = self.state.lock().unwrap();
-        p.completed = Instant::now();
-        p.stage = "UI frame";
-        p.pending = "eframe GPU submission/presentation or next redraw event".into();
+        self.stage("UI frame", "eframe GPU submission/presentation or next redraw event");
+        self.state.lock().unwrap().completed = Instant::now();
     }
 }
+
+fn report_slow_stage(stage: &str, elapsed: Duration) {
+    if elapsed >= Duration::from_millis(50) && rustudio_core::bench::spike_detail_permitted() {
+        log::warn!("frame stage spike: {stage}={:.2} ms", elapsed.as_secs_f64() * 1000.0);
+    }
+}
+
 /// Linux exposes wait channels without ptrace, even when attaching is restricted.
 fn dump_waits() {
     let Ok(tasks) = std::fs::read_dir("/proc/self/task") else {
@@ -105,6 +128,7 @@ mod tests {
         let now = Instant::now();
         let mut p = Progress {
             completed: now,
+            stage_started: now,
             stage: "UI frame",
             pending: String::new(),
             active: true,

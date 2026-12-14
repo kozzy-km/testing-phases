@@ -233,6 +233,25 @@ impl Tooltip<'_> {
             return false;
         }
 
+        let is_our_tooltip_open = response.is_tooltip_open();
+        let pointer_over_widget = || {
+            if response.enabled() {
+                response.hovered() && response.ctx.input(|i| i.pointer.has_pointer())
+            } else {
+                response
+                    .ctx
+                    .rect_contains_pointer(response.layer_id, response.rect)
+            }
+        };
+        // Most tooltip-bearing widgets are not hovered. Reject those before
+        // scheduling scroll/hover timers: otherwise a long settings panel
+        // adds one redundant repaint request per widget on every scroll pass.
+        // An already-open interactive tooltip must still get its own checks
+        // below, since the pointer may legitimately be over the tooltip area.
+        if !is_our_tooltip_open && !pointer_over_widget() {
+            return false;
+        }
+
         let style = response.ctx.global_style();
 
         let tooltip_delay = style.interaction.tooltip_delay;
@@ -331,15 +350,7 @@ impl Tooltip<'_> {
             return false;
         }
 
-        // Fast early-outs:
-        if response.enabled() {
-            if !response.hovered() || !response.ctx.input(|i| i.pointer.has_pointer()) {
-                return false;
-            }
-        } else if !response
-            .ctx
-            .rect_contains_pointer(response.layer_id, response.rect)
-        {
+        if !pointer_over_widget() {
             return false;
         }
 
@@ -397,5 +408,58 @@ impl Tooltip<'_> {
             mem.areas()
                 .visible_last_frame(&LayerId::new(Order::Tooltip, primary_tooltip_area_id))
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{
+        Context, Event, Modifiers, MouseWheelUnit, Pos2, RawInput, Rect, TouchPhase, pos2, vec2,
+    };
+
+    fn pass(ctx: &Context, time: f64, events: Vec<Event>) {
+        let output = ctx.run_ui(
+            RawInput {
+                time: Some(time),
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0))),
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                for i in 0..64 {
+                    ui.button(format!("Setting {i}")).on_hover_text("Setting help");
+                }
+            },
+        );
+        output.drop_without_applying_deltas();
+    }
+
+    fn scroll_tooltip_requests(hovered: bool) -> usize {
+        let ctx = Context::default();
+        let pointer = if hovered { pos2(20.0, 10.0) } else { pos2(790.0, 590.0) };
+        pass(&ctx, 1.0, vec![Event::PointerMoved(pointer)]);
+        pass(&ctx, 1.1, vec![]);
+        pass(
+            &ctx,
+            1.116,
+            vec![Event::MouseWheel {
+                unit: MouseWheelUnit::Line,
+                delta: vec2(0.0, -1.0),
+                phase: TouchPhase::Move,
+                modifiers: Modifiers::NONE,
+            }],
+        );
+        // Move the measured pass's causes into `prev_causes`.
+        pass(&ctx, 1.133, vec![]);
+        ctx.repaint_causes()
+            .iter()
+            .filter(|cause| cause.file.ends_with("containers/tooltip.rs"))
+            .count()
+    }
+
+    #[test]
+    fn recent_scroll_schedules_repaint_only_for_the_hovered_tooltip() {
+        assert_eq!(scroll_tooltip_requests(false), 0);
+        assert_eq!(scroll_tooltip_requests(true), 1);
     }
 }

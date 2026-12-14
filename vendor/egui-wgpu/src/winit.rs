@@ -10,7 +10,7 @@ use crate::{
 };
 use core::num::NonZeroU32;
 use egui::{Context, Event, UserData, ViewportId, ViewportIdMap, ViewportIdSet};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 // rustudio: whether the root window surface actually configured Mailbox
@@ -22,6 +22,62 @@ static ROOT_SURFACE_MAILBOX: AtomicBool = AtomicBool::new(false);
 /// presenting in `PresentMode::Mailbox` (as opposed to falling back to `Fifo`).
 pub fn root_surface_uses_mailbox() -> bool {
     ROOT_SURFACE_MAILBOX.load(Ordering::Relaxed)
+}
+
+/// rustudio: CPU time spent inside one [`Painter::paint_and_update_textures`]
+/// call. Acquire/submit/present may include driver backpressure; they are kept
+/// separate so a stall can be attributed without labelling all of it "vsync".
+#[derive(Clone, Copy, Debug, Default)]
+pub struct PaintTimings {
+    /// Viewport whose surface was painted.
+    pub viewport_id: ViewportId,
+    /// Surface checks, texture uploads and reconfiguration before acquire.
+    pub prepare_ms: f32,
+    /// `Surface::get_current_texture`.
+    pub acquire_ms: f32,
+    /// Buffer updates, egui render-pass encoding and encoder finish.
+    pub encode_ms: f32,
+    /// `Queue::submit` for egui and user command buffers.
+    pub submit_ms: f32,
+    /// `Queue::present`.
+    pub present_ms: f32,
+    /// Entire paint call, including optional screenshot readback.
+    pub total_ms: f32,
+}
+
+type PaintTimingHook = fn(PaintTimings);
+static PAINT_TIMING_HOOK: OnceLock<PaintTimingHook> = OnceLock::new();
+
+/// rustudio: install the process-wide paint timing sink (called on the thread
+/// performing the paint, after present returns). The first installer wins.
+pub fn set_paint_timing_hook(hook: fn(PaintTimings)) {
+    let _ = PAINT_TIMING_HOOK.set(hook);
+}
+
+struct PaintTimingGuard {
+    started: web_time::Instant,
+    timings: PaintTimings,
+}
+
+impl PaintTimingGuard {
+    fn new(viewport_id: ViewportId) -> Self {
+        Self {
+            started: web_time::Instant::now(),
+            timings: PaintTimings {
+                viewport_id,
+                ..Default::default()
+            },
+        }
+    }
+}
+
+impl Drop for PaintTimingGuard {
+    fn drop(&mut self) {
+        if let Some(hook) = PAINT_TIMING_HOOK.get() {
+            self.timings.total_ms = self.started.elapsed().as_secs_f32() * 1000.0;
+            hook(self.timings);
+        }
+    }
 }
 
 struct SurfaceState {
@@ -559,6 +615,7 @@ impl Painter {
         window: &Arc<winit::window::Window>,
     ) -> f32 {
         profiling::function_scope!();
+        let mut paint_timing = PaintTimingGuard::new(viewport_id);
 
         /// Guard to ensure that commands are always submitted to the renderer queue
         /// so that calls to [`write_buffer()`](https://docs.rs/wgpu/latest/wgpu/struct.Queue.html#method.write_buffer)
@@ -676,14 +733,17 @@ impl Painter {
             surface_state.needs_reconfigure = false;
         }
 
+        let acquire_started = web_time::Instant::now();
+        paint_timing.timings.prepare_ms =
+            acquire_started.duration_since(paint_timing.started).as_secs_f32() * 1000.0;
         let output_frame = {
             profiling::scope!("get_current_texture");
             // This is what vsync-waiting happens on my Mac.
-            let start = web_time::Instant::now();
             let output_frame = surface_state.surface.get_current_texture();
-            vsync_sec += start.elapsed().as_secs_f32();
+            vsync_sec += acquire_started.elapsed().as_secs_f32();
             output_frame
         };
+        paint_timing.timings.acquire_ms = acquire_started.elapsed().as_secs_f32() * 1000.0;
 
         let output_frame = match output_frame {
             wgpu::CurrentSurfaceTexture::Success(frame) => frame,
@@ -719,6 +779,7 @@ impl Painter {
             screen_descriptor.size_in_pixels = [tex_size.width, tex_size.height];
         }
 
+        let encode_started = web_time::Instant::now();
         let user_cmd_bufs = {
             let mut renderer = render_state.renderer.write();
             renderer.update_buffers(
@@ -824,16 +885,19 @@ impl Painter {
             encoder.finish()
         };
 
+        paint_timing.timings.encode_ms = encode_started.elapsed().as_secs_f32() * 1000.0;
+
         // Submit the commands: both the main buffer and user-defined ones.
+        let submit_started = web_time::Instant::now();
         {
             profiling::scope!("Queue::submit");
             // wgpu doesn't document where vsync can happen. Maybe here?
-            let start = web_time::Instant::now();
             render_state
                 .queue
                 .submit(core::iter::chain(user_cmd_bufs, [encoded]));
-            vsync_sec += start.elapsed().as_secs_f32();
-        };
+            vsync_sec += submit_started.elapsed().as_secs_f32();
+        }
+        paint_timing.timings.submit_ms = submit_started.elapsed().as_secs_f32() * 1000.0;
 
         // Ensure that the queue guard does not do unnecessary work when dropped
         render_queue_guard.commands_submitted = true;
@@ -863,13 +927,14 @@ impl Painter {
 
         window.pre_present_notify();
 
+        let present_started = web_time::Instant::now();
         {
             profiling::scope!("present");
             // wgpu doesn't document where vsync can happen. Maybe here?
-            let start = web_time::Instant::now();
             render_state.queue.present(output_frame);
-            vsync_sec += start.elapsed().as_secs_f32();
+            vsync_sec += present_started.elapsed().as_secs_f32();
         }
+        paint_timing.timings.present_ms = present_started.elapsed().as_secs_f32() * 1000.0;
 
         vsync_sec
     }

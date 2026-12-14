@@ -5,7 +5,7 @@ use std::cell::RefCell;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::OnceLock;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 /// Whether section timing (`bench::scope` / `bench::add`) is active for an
 /// ongoing `Bench` measurement window.
@@ -27,6 +27,33 @@ pub fn set_sections_forced(on: bool) {
 /// Whether something has asked for section totals outside a bench window.
 pub fn sections_forced() -> bool {
     SECTIONS_FORCED.load(Ordering::Relaxed)
+}
+
+/// Android keeps rare stall diagnostics on even with Dev Log closed: opening
+/// the full-screen log occludes the 3D viewport and would measure a reused
+/// scene texture instead of Play. Desktop retains the explicit opt-in only.
+pub fn spike_tracing() -> bool {
+    cfg!(target_os = "android") || sections_forced()
+}
+
+/// Share one small detail-log budget between scopes and watchdog stages. The
+/// per-redraw breakdown has its own budget, so a pathological 10 FPS scene
+/// cannot turn diagnostics into hundreds of allocations per second.
+pub fn spike_detail_permitted() -> bool {
+    if !spike_tracing() {
+        return false;
+    }
+    thread_local! {
+        static LAST: std::cell::Cell<Option<Instant>> = const { std::cell::Cell::new(None) };
+    }
+    let now = Instant::now();
+    LAST.with(|last| {
+        if last.get().is_some_and(|at| now.saturating_duration_since(at) < Duration::from_millis(250)) {
+            return false;
+        }
+        last.set(Some(now));
+        true
+    })
 }
 
 #[inline]
@@ -138,6 +165,19 @@ impl Drop for Scope {
         } else {
             t0.elapsed().as_secs_f64() * 1000.0
         };
+        if ms >= 50.0
+            && !instr_on()
+            && !matches!(self.name, "frame" | "native_redraw")
+            && spike_detail_permitted()
+        {
+            let thread = std::thread::current();
+            log::warn!(
+                "section spike: {}={:.2} ms thread={}",
+                self.name,
+                ms,
+                thread.name().unwrap_or("unnamed")
+            );
+        }
         SECTIONS.with(|s| {
             let mut s = s.borrow_mut();
             match s.iter_mut().find(|e| std::ptr::eq(e.0, self.name) || e.0 == self.name) {

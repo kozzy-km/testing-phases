@@ -449,11 +449,13 @@ jobs:
           run_test /tmp/epaint-atlas-fill.log env CARGO_TARGET_DIR="$vendor_target" cargo test --manifest-path "$vendor_ws/Cargo.toml" -p epaint --lib allocated_fill_reaches_prewarm_threshold_before_global_fill_can
           run_test /tmp/epaint-atlas-grow.log env CARGO_TARGET_DIR="$vendor_target" cargo test --manifest-path "$vendor_ws/Cargo.toml" -p epaint --lib vertical_growth_keeps_galley_texel_uvs
           run_test /tmp/egui-causes.log env CARGO_TARGET_DIR="$vendor_target" cargo test --manifest-path "$vendor_ws/Cargo.toml" -p egui --lib borrowed_repaint_causes_match_the_cloning_api
+          run_test /tmp/egui-tooltip-scroll.log env CARGO_TARGET_DIR="$vendor_target" cargo test --manifest-path "$vendor_ws/Cargo.toml" -p egui --lib recent_scroll_schedules_repaint_only_for_the_hovered_tooltip
           run_test /tmp/egui-prewarm.log env CARGO_TARGET_DIR="$vendor_target" cargo test --manifest-path "$vendor_ws/Cargo.toml" -p egui-wgpu --lib prewarm::tests
           run_test /tmp/engine-prewarm.log cargo test --locked -p rustudio-engine --lib atlas_prewarm_tests
           run_test /tmp/engine-demand.log cargo test --locked -p rustudio-engine --lib atlas_demand_follows_projected_font_batches_not_world_root_presence
           run_test /tmp/player-occlusion.log cargo test --locked -p rustudio-player --lib game_view::viewport_occlusion_tests
           run_test /tmp/native-loop.log cargo test --locked --lib native_loop::tests
+          run_test /tmp/frame-watchdog.log cargo test --locked --lib frame_watchdog::tests
           if ! python3 tools/sim_c3.py | tee /tmp/sim-c3.log || ! grep -q '19/19' /tmp/sim-c3.log; then
             echo "::error::adaptive atlas simulator did not pass 19/19"
             exit 1
