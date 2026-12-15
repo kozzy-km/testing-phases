@@ -2147,7 +2147,7 @@ mod tests {
         let mut rects = [Pos2::ZERO; 6];
         let mut picked = None;
         let mut press_origin = None;
-        for frame in 0..6u32 {
+        for frame in 0..7u32 {
             let mut events = Vec::new();
             let button = |pos, pressed| egui::Event::PointerButton {
                 pos,
@@ -2156,20 +2156,24 @@ mod tests {
                 modifiers: egui::Modifiers::NONE,
             };
             match frame {
-                0 => {
+                // Frame 0 sizes the anchor Area itself; invisible Areas do not
+                // accept input, so press only once that pass has completed.
+                1 => {
                     events.push(egui::Event::PointerMoved(anchor.center()));
                     events.push(button(anchor.center(), true));
                 }
-                1 => events.push(button(anchor.center(), false)),
-                // Frame 1 opens and sizes the Area/Grid; frame 2 is their first
-                // visible interactive layout. Press only after that layout.
-                3 => {
+                // The release opens the Popup, whose Area and Grid then need
+                // their own sizing pass. Frame 3 records their visible layout.
+                2 => events.push(button(anchor.center(), false)),
+                4 => {
+                    assert!(egui::Popup::is_id_open(&ctx, popup_id), "popup closed before card press");
+                    assert!(rects.iter().all(|p| *p != Pos2::ZERO), "grid did not lay out every card: {rects:?}");
                     let p = rects[RibbonTab::Model as usize];
                     press_origin = Some(p);
                     events.push(egui::Event::PointerMoved(p));
                     events.push(button(p, true));
                 }
-                4 => events.push(button(press_origin.expect("card press origin"), false)),
+                5 => events.push(button(press_origin.expect("card press origin"), false)),
                 _ => {}
             }
             ctx.begin_pass(egui::RawInput {
