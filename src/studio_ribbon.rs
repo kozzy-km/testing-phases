@@ -2145,8 +2145,9 @@ mod tests {
         let anchor = Rect::from_min_size(Pos2::new(20.0, 20.0), Vec2::new(120.0, 32.0));
         let mut rects = [Pos2::ZERO; 6];
         let mut picked = None;
+        let mut anchor_clicked = false;
         let mut press_origin = None;
-        for frame in 0..6u32 {
+        for frame in 0..7u32 {
             let mut events = Vec::new();
             let button = |pos, pressed| egui::Event::PointerButton {
                 pos,
@@ -2155,14 +2156,17 @@ mod tests {
                 modifiers: egui::Modifiers::NONE,
             };
             match frame {
-                0 => {
+                // Frame 0 registers the root widget's hit-test geometry, just
+                // as UiShots' 30 warm-up frames do before its first click.
+                1 => {
                     events.push(egui::Event::PointerMoved(anchor.center()));
                     events.push(button(anchor.center(), true));
                 }
-                // Frame 1 opens and sizes the Popup Area and its Grid; frame 2
+                // Frame 2 opens and sizes the Popup Area and its Grid; frame 3
                 // records their first visible layout, as in `UiShots`.
-                1 => events.push(button(anchor.center(), false)),
-                3 => {
+                2 => events.push(button(anchor.center(), false)),
+                4 => {
+                    assert!(anchor_clicked, "registered anchor did not receive its real click");
                     assert!(egui::Popup::is_id_open(&ctx, popup_id), "popup closed before card press");
                     assert!(rects.iter().all(|p| *p != Pos2::ZERO), "grid did not lay out every card: {rects:?}");
                     let p = rects[RibbonTab::Model as usize];
@@ -2170,7 +2174,7 @@ mod tests {
                     events.push(egui::Event::PointerMoved(p));
                     events.push(button(p, true));
                 }
-                4 => events.push(button(press_origin.expect("card press origin"), false)),
+                5 => events.push(button(press_origin.expect("card press origin"), false)),
                 _ => {}
             }
             ctx.run_ui(
@@ -2182,6 +2186,7 @@ mod tests {
                 },
                 |ui| {
                     let response = ui.allocate_rect(anchor, Sense::click());
+                    anchor_clicked |= response.clicked();
                     egui::Popup::menu(&response).id(popup_id).show(|ui| {
                         egui::Grid::new("test_visible_sections_grid").num_columns(3).show(ui, |ui| {
                             for (i, tab) in RibbonTab::ALL.into_iter().enumerate() {
