@@ -7,12 +7,17 @@ on:
   pull_request:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      export_run_id:
+        description: "Existing run ID whose ruppy-desktop-harness PNGs should be republished via Checks API (skips builds)"
+        required: false
+        type: string
 
 permissions:
   contents: read
 
 concurrency:
-  group: android-apk-${{ github.ref }}
+  group: android-apk-${{ github.ref }}-${{ inputs.export_run_id || 'build' }}
   cancel-in-progress: true
 
 env:
@@ -22,6 +27,7 @@ env:
 jobs:
   android-checks:
     name: Android Checks
+    if: github.event_name != 'workflow_dispatch' || inputs.export_run_id == ''
     runs-on: ubuntu-latest
     # The first step compiles the full `rustudio` crate (~360k LOC) in test
     # mode; on the hosted runner that alone ran past 30m and past 46m on a
@@ -822,7 +828,7 @@ jobs:
     # Opt-in: normal APK pushes keep their existing cost. Put [harness] in a
     # commit message (or dispatch the workflow) to build the desktop binary,
     # capture Ruppy, run its real-Editor regression and measure its UI cost.
-    if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[harness]')
+    if: (github.event_name == 'workflow_dispatch' && inputs.export_run_id == '') || contains(github.event.head_commit.message, '[harness]')
     runs-on: ubuntu-latest
     timeout-minutes: 60
     env:
@@ -1142,7 +1148,10 @@ jobs:
                   print(f"::error::Unreadable Ruppy self-test report: {e}")
           def esc(text):
               return text.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
-          for log in sorted(root.glob("*.log")):
+          # GitHub keeps only ten error annotations per step. The actual
+          # validator exception must come before routine benchmark tails.
+          logs = sorted(root.glob("*.log"), key=lambda p: (p.name != "validation.log", p.name))
+          for log in logs[:8]:
               lines = [ansi.sub("", line) for line in log.read_text(errors="replace").splitlines()]
               if not lines:
                   continue
@@ -1166,7 +1175,7 @@ jobs:
     # API-only coding agents cannot follow artifact redirects to Azure. Opt in
     # with "[harness] [export-shots]" to transport the original PNGs in
     # isolated check runs, without committing generated images to Git.
-    if: always() && github.event_name == 'push' && contains(github.event.head_commit.message, '[harness]') && contains(github.event.head_commit.message, '[export-shots]') && needs.ruppy-harness.result == 'success'
+    if: always() && ((github.event_name == 'push' && contains(github.event.head_commit.message, '[harness]') && contains(github.event.head_commit.message, '[export-shots]') && needs.ruppy-harness.result == 'success') || (github.event_name == 'workflow_dispatch' && inputs.export_run_id != ''))
     needs: ruppy-harness
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -1184,6 +1193,18 @@ jobs:
         with:
           name: ruppy-desktop-harness
           path: harness
+          run-id: ${{ inputs.export_run_id || github.run_id }}
+          github-token: ${{ github.token }}
+      - name: Recover the source harness validation diagnostic
+        if: matrix.shot == 'ruppy-chat' && inputs.export_run_id != ''
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path("harness/validation.log")
+          text = p.read_text(errors="replace")[-5000:] if p.exists() else "validation.log is absent"
+          esc = lambda v: v.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+          print(f"::notice title=Recovered harness validation::{esc(text)}")
+          PY
       - name: Publish original PNG through the Checks API
         env:
           GH_TOKEN: ${{ github.token }}
@@ -1202,6 +1223,7 @@ jobs:
 
   build-arch:
     name: Build Native Lib (${{ matrix.arch }})
+    if: github.event_name != 'workflow_dispatch' || inputs.export_run_id == ''
     runs-on: ubuntu-latest
     timeout-minutes: 90
     strategy:
