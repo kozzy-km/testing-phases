@@ -121,6 +121,13 @@ fn popover_closing_elapsed() -> Option<f32> {
     popover_closing_now().map(|t| t.elapsed().as_secs_f32())
 }
 
+/// Gives `--ui-shots` a settled popover independent of host frame rate.
+pub(crate) fn settle_popover_ui_preview(open: bool) {
+    let at = open.then(|| std::time::Instant::now() - std::time::Duration::from_secs(2));
+    *POPOVER_AT.lock().unwrap_or_else(|e| e.into_inner()) = at;
+    *POPOVER_CLOSING.lock().unwrap_or_else(|e| e.into_inner()) = None;
+}
+
 fn popover_elapsed(ctx: &egui::Context) -> Option<f32> {
     let mut at = POPOVER_AT.lock().unwrap_or_else(|e| e.into_inner());
     if at.is_none() {
@@ -209,7 +216,8 @@ impl Editor {
         let on_start = self.start.visible;
         let button = self.ui_rects.get("account").copied();
         let screen = crate::ui_bounds::window_rect(ctx);
-        let w = (if on_start { 344.0 } else { 316.0 }).min((screen.width() - 16.0).max(240.0));
+        let preferred_w: f32 = if on_start { 344.0 } else { 316.0 };
+        let w = preferred_w.min((screen.width() - 16.0).max(240.0));
         // Anchor to the button itself and right-align to it: the Start
         // Page and editor avatars sit at the top, so the menu opens
         // downward. With no button on screen (the first-launch
@@ -445,7 +453,7 @@ impl Editor {
                         p.circle_filled(hr.center(), side * 0.5 + 5.0, crate::motion::fade(pal.accent, 0.10));
                         p.circle_stroke(hr.center(), side * 0.5 + 5.0, Stroke::new(1.4, crate::motion::fade(pal.accent, 0.34)));
                     }
-                    a.paint_head(ui, hr, m.id, &m.name);
+                    a.paint_head_tinted(ui, hr, m.id, &m.name, pal.panel_alt, pal.text_dim);
                     p.circle_stroke(hr.center(), side * 0.5 + 1.5, Stroke::new(if on_start { 2.6 } else { 2.0 }, crate::motion::fade(pal.accent, 0.92)));
                     if signed {
                         let dot = Pos2::new(hr.max.x - 2.0, hr.max.y - 2.0);
@@ -742,7 +750,7 @@ impl Editor {
                         ui.painter().rect_filled(r.shrink2(egui::vec2(6.0, 1.5)), 10.0, crate::motion::fade(pal.hover, hov));
                     }
                     let head = egui::Rect::from_min_size(egui::pos2(r.min.x + 14.0, r.center().y - 15.0), egui::vec2(30.0, 30.0));
-                    a.paint_head(ui, head, x.id, &x.name);
+                    a.paint_head_tinted(ui, head, x.id, &x.name, pal.panel_alt, pal.text_dim);
                     let tx = head.max.x + 10.0;
                     ui.painter().text(egui::pos2(tx, r.center().y - 7.5), egui::Align2::LEFT_CENTER, disp(x), crate::display::semibold(13.0), pal.text);
                     ui.painter().text(egui::pos2(tx, r.center().y + 8.5), egui::Align2::LEFT_CENTER, format!("@{}", x.name), crate::display::regular(11.5), pal.text_muted);

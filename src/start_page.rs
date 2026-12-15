@@ -578,6 +578,8 @@ impl Editor {
         self.start.url_error = None;
         self.cloud.open_error = None;
         self.game.account.open = destination == "profile";
+        crate::start_fx::settle_ui_preview();
+        crate::account_ui::settle_popover_ui_preview(self.game.account.open);
 
         let cache_root = root.join("start-preview-places");
         let _ = std::fs::create_dir_all(&cache_root);
@@ -1024,6 +1026,7 @@ impl Editor {
         for d in todo {
             match d {
                 Do::Jump(k) => {
+                    self.start.card_open = None;
                     self.start.active_nav = k.clone();
                     self.start.collapsed.remove(&k);
                     self.start.jump = Some(k);
@@ -1484,7 +1487,7 @@ impl Editor {
                     let icon = self.start.icons.get(&o.universe_id).map(|t| (t.id(), t.size_vec2()));
                     let fade = icon_fade(&self.start.icon_fades, o.universe_id);
                     let shimmer_time = ui.ctx().input(|i| i.time);
-                    if icon.is_none() || fade < 1.0 {
+                    if fade < 1.0 {
                         ui.ctx().request_repaint_after(std::time::Duration::from_millis(16));
                     }
                     let r = card(ui, card_w, &display_name, &sub, |p, rect| icon_thumb(p, rect, icon, &display_name, fade, shimmer_time));
@@ -1745,7 +1748,7 @@ impl Editor {
         // lands; until then the card shimmers instead of showing letters.
         let fade = icon_id.map_or(1.0, |id| icon_fade(&self.start.icon_fades, id));
         let shimmer_time = ui.ctx().input(|i| i.time);
-        if thumb.is_none() || fade < 1.0 {
+        if fade < 1.0 {
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(16));
         }
         let sub = match e {
@@ -2099,7 +2102,7 @@ impl Editor {
             let icon = self.start.icons.get(&e.id).map(|t| (t.id(), t.size_vec2()));
             let fade = icon_fade(&self.start.icon_fades, e.id);
             let shimmer_time = ui.ctx().input(|i| i.time);
-            if icon.is_none() || fade < 1.0 {
+            if fade < 1.0 {
                 ui.ctx().request_repaint_after(std::time::Duration::from_millis(16));
             }
             let r = card(ui, card_w, &e.name, &sub, |p, rect| {

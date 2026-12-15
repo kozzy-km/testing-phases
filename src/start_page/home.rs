@@ -359,7 +359,7 @@ impl Editor {
         let head = crate::motion::scale(avatar_r, crate::motion::press_scale(avatar_press));
         match (&profile, signed) {
             (Some(account), true) => {
-                self.game.account.paint_head(ui, head, account.id, &account.name);
+                self.game.account.paint_head_tinted(ui, head, account.id, &account.name, pal.panel_alt, pal.text_dim);
                 p.circle_stroke(head.center(), head.width() * 0.5 + 1.5 * s, Stroke::new(1.4 * s, crate::motion::fade(LAVENDER, 0.65 + 0.35 * avatar_hov)));
                 let dot = Pos2::new(head.max.x - 2.0 * s, head.max.y - 2.0 * s);
                 p.circle_filled(dot, 4.4 * s, GREEN);
@@ -378,6 +378,24 @@ impl Editor {
         self.ui_rects.insert("account", hit);
         if avatar_resp.clicked() {
             todo.push(Do::Account);
+        }
+
+        // The expanded place sheet lives in the central panel, whereas Search
+        // and Profile now live here. Put a matching veil and a final hit
+        // blocker over this panel too so no click can tunnel through the sheet.
+        if let Some(card) = &mut self.start.card_open {
+            let elapsed = card.closing_at.unwrap_or(card.opened_at).elapsed().as_secs_f32();
+            let openness = if card.closing_at.is_some() {
+                1.0 - (elapsed / 0.22).clamp(0.0, 1.0)
+            } else {
+                crate::motion::ease_out((elapsed / 0.40).clamp(0.0, 1.0))
+            };
+            p.rect_filled(row, CornerRadius::ZERO, Color32::from_black_alpha((openness * 150.0) as u8));
+            if ui.interact(row, egui::Id::new("start_header_card_blocker"), Sense::click()).clicked()
+                && card.closing_at.is_none()
+            {
+                card.closing_at = Some(Instant::now());
+            }
         }
     }
 
@@ -768,7 +786,10 @@ impl Editor {
                     let icon = self.start.icons.get(&o.universe_id).map(|t| (t.id(), t.size_vec2()));
                     let fade = icon_fade(&self.start.icon_fades, o.universe_id);
                     let shimmer_time = ui.ctx().input(|i| i.time);
-                    if icon.is_none() || fade < 1.0 {
+                    // Worker polls already repaint at a bounded 100 ms.
+                    // Reserve 60 Hz for an arrived texture's 0.38 s fade;
+                    // a failed icon becomes a static skeleton, not a clock.
+                    if fade < 1.0 {
                         ui.ctx().request_repaint_after(std::time::Duration::from_millis(16));
                     }
                     let (r, resp) = ui.allocate_exact_size(Vec2::new(card_w, card_h), Sense::click());
@@ -1511,6 +1532,26 @@ mod tests {
         assert!(Arc::ptr_eq(&original, &ctx.global_style()), "the exact editor Style must be restored");
         let active = ctx.data(|d| d.get_temp::<bool>(egui::Id::new("rforge_home_skin_active")).unwrap_or(false));
         assert!(!active, "the previous skin marker must be restored");
+    }
+
+    #[test]
+    fn home_copy_has_spanish_entries() {
+        use rustudio_core::i18n::{translate, Language};
+        for key in [
+            "Quick Access",
+            "Your Recent Projects",
+            "Chat with Ruppy",
+            "Create something extraordinary.",
+            "Build faster with Ruppy.",
+            "Opened {when}",
+            "Continue {name} · {when}",
+            "Activity",
+            "You're all caught up",
+            "{title} is on its way",
+            "{n} today",
+        ] {
+            assert_ne!(translate(Language::Spanish, key), key, "missing Spanish entry for {key}");
+        }
     }
 
     #[test]

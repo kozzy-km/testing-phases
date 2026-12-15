@@ -171,12 +171,15 @@ impl Account {
         self.quick = None;
         self.ui_preview = true;
         self.heads_asked.insert(id);
-        let img = image::load_from_memory(include_bytes!("../../../assets/ruppy/ruppy_ready.png"))
+        let thumb = image::load_from_memory(include_bytes!("../../../assets/ruppy/ruppy_ready.png"))
             .expect("embedded Ruppy preview head")
-            .thumbnail(96, 96)
+            .thumbnail(88, 88)
             .to_rgba8();
-        let size = [img.width() as usize, img.height() as usize];
-        let image = egui::ColorImage::from_rgba_unmultiplied(size, img.as_raw());
+        let mut img = image::RgbaImage::from_pixel(96, 96, image::Rgba([0, 0, 0, 0]));
+        let x = i64::from((96 - thumb.width()) / 2);
+        let y = i64::from((96 - thumb.height()) / 2);
+        image::imageops::overlay(&mut img, &thumb, x, y);
+        let image = egui::ColorImage::from_rgba_unmultiplied([96, 96], img.as_raw());
         let texture = ctx.load_texture(format!("account-preview-head-{id}"), image, egui::TextureOptions::LINEAR);
         self.heads.insert(id, texture);
     }
@@ -749,13 +752,27 @@ impl Account {
 
     /// The headshot (or an initial on a plate) painted into `r`.
     pub fn paint_head(&self, ui: &egui::Ui, r: egui::Rect, id: u64, name: &str) {
+        self.paint_head_tinted(ui, r, id, name, theme::PANEL_ALT, theme::TEXT_DIM);
+    }
+
+    /// [`Self::paint_head`] with the hosting surface's backing and initial
+    /// colours (Home/Profile purple, or any imported Studio theme).
+    pub fn paint_head_tinted(
+        &self,
+        ui: &egui::Ui,
+        r: egui::Rect,
+        id: u64,
+        name: &str,
+        backing: egui::Color32,
+        initial_color: egui::Color32,
+    ) {
         let size = r.width();
-        ui.painter().circle_filled(r.center(), size * 0.5, theme::PANEL_ALT);
+        ui.painter().circle_filled(r.center(), size * 0.5, backing);
         if let Some(t) = self.heads.get(&id) {
             egui::Image::new(t).corner_radius(size * 0.5).paint_at(ui, r);
         } else {
             let initial = name.chars().next().map(|c| c.to_ascii_uppercase().to_string()).unwrap_or_default();
-            ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, initial, egui::FontId::proportional(size * 0.45), theme::TEXT_DIM);
+            ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, initial, egui::FontId::proportional(size * 0.45), initial_color);
         }
     }
 

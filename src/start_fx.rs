@@ -139,6 +139,20 @@ pub fn metrics() -> Metrics {
 }
 
 /// Reset when the Start Page closes, so reopening replays the arrival.
+/// Settles wall-clock entrance springs for the offline `--ui-shots` Start
+/// Page fixture. Frame-count warm-up alone is not deterministic on fast GPUs.
+pub(crate) fn settle_ui_preview() {
+    let settled = Instant::now() - std::time::Duration::from_secs(5);
+    let mut f = fx_lock();
+    f.born = Some(settled);
+    f.section = "home".into();
+    f.section_at = Some(settled);
+    f.pop_at = Some(settled);
+    f.search_at = None;
+    f.hero_slide = 0;
+    f.hero_at = None;
+}
+
 pub fn end() {
     {
         let mut f = fx_lock();
