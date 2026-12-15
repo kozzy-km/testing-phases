@@ -27,6 +27,8 @@ pub(crate) enum FloatingPreview {
 }
 
 enum Show {
+    /// Offline Start Page / Profile states (`RUSTUDIO_UI_SHOTS=start`).
+    Start(&'static str),
     Ruppy(RuppyPreview),
     Floating(FloatingPreview),
     LiveCollaborators,
@@ -67,6 +69,14 @@ pub struct UiShots {
 
 impl UiShots {
     pub fn new(dir: PathBuf) -> Self {
+        if std::env::var("RUSTUDIO_UI_SHOTS").as_deref() == Ok("start") {
+            let _ = std::fs::create_dir_all(&dir);
+            let shots = ["home", "profile", "marketplace", "learn", "activity"]
+                .into_iter()
+                .map(|name| (format!("start-{name}"), Show::Start(name)))
+                .collect();
+            return UiShots { dir, shots, i: 0, t: 0, queue: Vec::new(), asked: false, rects: Default::default(), view_baseline: None, done: false };
+        }
         if std::env::var("RUSTUDIO_UI_SHOTS").as_deref()==Ok("live") {
             let _=std::fs::create_dir_all(&dir);
             return UiShots {dir,shots:vec![("live-collaborators".into(),Show::LiveCollaborators),("live-script-draft".into(),Show::LiveDraft)],i:0,t:0,queue:Vec::new(),asked:false,rects:Default::default(),view_baseline: None, done:false};
@@ -175,11 +185,15 @@ impl UiShots {
         UiShots { dir, shots, i: 0, t: 0, queue: Vec::new(), asked: false, rects: Default::default(), view_baseline: None, done: false }
     }
 
+    pub(crate) fn is_start_preview(&self) -> bool {
+        matches!(self.shots.first(), Some((_, Show::Start(_))))
+    }
+
     pub fn inject(&mut self, raw: &mut RawInput) {
         // Check the set, not `shots.get(i)`: after the last PNG `i == len()` for
         // one closing frame, and falling back to wall time there would move
         // egui's clock backwards (emath's History asserts).
-        if matches!(self.shots.first(), Some((_, Show::Floating(_)))) {
+        if matches!(self.shots.first(), Some((_, Show::Floating(_) | Show::Start(_)))) {
             // A fixed 60 Hz timeline captures the same point of the spring on
             // a fast GPU and on llvmpipe. Ten virtual seconds between shots
             // flush any previous shot's native egui animations.
@@ -303,6 +317,9 @@ impl Editor {
         }
         let click_at = |key: &str, ed: &Editor| ed.ui_rects.get(key).map(|r| r.center());
         match (s.t, show) {
+            (0, Show::Start(destination)) => {
+                self.begin_start_ui_preview(ctx, &s.dir, destination);
+            }
             (0, Show::View(_, direction)) => {
                 self.game.cam.select_view((*direction + if direction.y.abs() > 0.9 { glam::Vec3::Z * 0.3 } else { glam::Vec3::Y * 0.3 }).normalize());
                 let target = self.ui_shots_reference("Part");
@@ -502,7 +519,11 @@ impl Editor {
                 s.asked = true;
                 ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(Default::default()));
             }
-            (8, show) if !s.asked && !matches!(show, Show::OutputRun | Show::Ruppy(_) | Show::Floating(_)) => {
+            (30, Show::Start(_)) if !s.asked => {
+                s.asked = true;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(Default::default()));
+            }
+            (8, show) if !s.asked && !matches!(show, Show::OutputRun | Show::Ruppy(_) | Show::Floating(_) | Show::Start(_)) => {
                 s.asked = true;
                 ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(Default::default()));
             }
@@ -528,7 +549,7 @@ impl Editor {
                     info.insert("anchor".into(), rect_json(*r));
                 }
             }
-            for k in ["test.type", "account", "explorer.search", "props.panel", "output.panel", "brick.popup", "color.dialog", "props.slider", "props.spin", "ruppy.window"] {
+            for k in ["test.type", "account", "account.popover", "start.bell", "start.dock", "start.activity", "start.coming_soon", "explorer.search", "props.panel", "output.panel", "brick.popup", "color.dialog", "props.slider", "props.spin", "ruppy.window"] {
                 if let Some(r) = self.ui_rects.get(k) {
                     info.insert(k.into(), rect_json(*r));
                 }

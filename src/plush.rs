@@ -698,6 +698,61 @@ fn draw(cv: &Cv, p: &egui::Painter, name: &str, c: Color32) {
             cv.rrect(p, 0.727, 0.24, 0.873, 0.283, 3.0, shaded(c));
             cv.rrect(p, 0.753, 0.19, 0.847, 0.333, 3.0, shaded(c));
         }
+        // ------------------------------------------ Home & brand chrome
+        "home" => {
+            cv.poly(p, &[(0.08, 0.47), (0.50, 0.09), (0.92, 0.47), (0.82, 0.56), (0.50, 0.27), (0.18, 0.56)], lit(c));
+            cv.rrect(p, 0.20, 0.42, 0.80, 0.90, 16.0, c);
+            cv.rrect(p, 0.41, 0.61, 0.59, 0.90, 12.0, shaded(c));
+            cv.ellipse(p, 0.37, 0.42, 0.13, 0.045, glow(76));
+        }
+        "bell" => {
+            cv.rrect(p, 0.435, 0.08, 0.565, 0.20, 30.0, lit(c));
+            cv.ellipse(p, 0.50, 0.43, 0.285, 0.29, c);
+            cv.rrect(p, 0.215, 0.40, 0.785, 0.67, 32.0, c);
+            cv.poly(p, &[(0.20, 0.58), (0.10, 0.76), (0.90, 0.76), (0.80, 0.58)], c);
+            cv.rrect(p, 0.10, 0.71, 0.90, 0.80, 30.0, lit(c));
+            cv.ellipse(p, 0.50, 0.84, 0.13, 0.10, c);
+            cv.ellipse(p, 0.38, 0.34, 0.065, 0.14, glow(68));
+        }
+        "chat-dots" => {
+            cv.rrect(p, 0.08, 0.13, 0.92, 0.75, 24.0, c);
+            cv.poly(p, &[(0.22, 0.68), (0.17, 0.91), (0.43, 0.74)], c);
+            cv.rrect(p, 0.16, 0.18, 0.80, 0.25, 18.0, glow(62));
+            for x in [0.30, 0.50, 0.70] {
+                cv.circle(p, x, 0.45, 0.060, shaded(c));
+            }
+        }
+        "store" => {
+            cv.rrect(p, 0.17, 0.38, 0.83, 0.90, 10.0, c);
+            cv.rrect(p, 0.39, 0.58, 0.61, 0.90, 8.0, shaded(c));
+            cv.rrect(p, 0.22, 0.55, 0.34, 0.70, 6.0, lit(c));
+            cv.rrect(p, 0.66, 0.55, 0.78, 0.70, 6.0, lit(c));
+            cv.rrect(p, 0.15, 0.12, 0.85, 0.25, 10.0, lit(c));
+            for (i, x0) in [0.10, 0.30, 0.50, 0.70].into_iter().enumerate() {
+                let x1 = x0 + 0.20;
+                let color = if i % 2 == 0 { lit(c) } else { c };
+                cv.poly(p, &[(x0 + 0.04, 0.24), (x1 + 0.04, 0.24), (x1, 0.43), (x0, 0.43)], color);
+                cv.circle(p, (x0 + x1) * 0.5, 0.42, 0.10, color);
+            }
+        }
+        "school" => {
+            cv.poly(p, &[(0.50, 0.10), (0.96, 0.34), (0.50, 0.58), (0.04, 0.34)], lit(c));
+            cv.poly(p, &[(0.50, 0.20), (0.78, 0.34), (0.50, 0.47), (0.22, 0.34)], c);
+            cv.poly(p, &[(0.25, 0.49), (0.50, 0.62), (0.75, 0.49), (0.75, 0.69), (0.50, 0.85), (0.25, 0.69)], c);
+            cv.beads(p, &[(0.87, 0.37), (0.87, 0.72)], 0.024, c);
+            cv.circle(p, 0.87, 0.76, 0.055, lit(c));
+        }
+        "book-open" => {
+            cv.poly(p, &[(0.08, 0.20), (0.27, 0.16), (0.48, 0.25), (0.48, 0.86), (0.27, 0.76), (0.08, 0.81)], c);
+            cv.poly(p, &[(0.92, 0.20), (0.73, 0.16), (0.52, 0.25), (0.52, 0.86), (0.73, 0.76), (0.92, 0.81)], lit(c));
+            cv.beads(p, &[(0.50, 0.27), (0.50, 0.86)], 0.018, shaded(c));
+            cv.beads(p, &[(0.17, 0.35), (0.36, 0.39)], 0.016, shaded(c));
+            cv.beads(p, &[(0.64, 0.39), (0.83, 0.35)], 0.016, c);
+        }
+        "roblox" => {
+            cv.poly(p, &[(0.30, 0.08), (0.92, 0.30), (0.70, 0.92), (0.08, 0.70)], c);
+            cv.poly(p, &[(0.43, 0.36), (0.64, 0.43), (0.57, 0.64), (0.36, 0.57)], shaded(c));
+        }
         // ---------------------------------------------- generic chrome
         "check" => {
             cv.beads(p, &[(0.22, 0.53), (0.42, 0.72), (0.80, 0.29)], 0.072, c);
@@ -800,8 +855,10 @@ fn draw(cv: &Cv, p: &egui::Painter, name: &str, c: Color32) {
             cv.circle(p, 0.37, 0.70, 0.085, c);
         }
         "arrow-right" => {
-            cv.beads(p, &[(0.15, 0.5), (0.70, 0.5)], 0.050, c);
-            tri_head(cv, p, (0.92, 0.5), (0.68, 0.5), 0.115, c);
+            // These glyphs often sit in a 12–16 pt slot. A needle-thin head
+            // collapses visually into a minus sign at 1× phone density.
+            cv.beads(p, &[(0.14, 0.5), (0.70, 0.5)], 0.056, c);
+            tri_head(cv, p, (0.93, 0.5), (0.61, 0.5), 0.19, c);
         }
         "plug" => {
             cv.rrect(p, 0.40, 0.13, 0.465, 0.37, 4.0, c);
@@ -887,6 +944,7 @@ pub fn drawn(name: &str) -> bool {
         "globe", "flag", "file", "edit", "clear-all", "circle-check", "circle-check-filled",
         "circle-x-filled", "alert-triangle", "adjustments-alt", "arrow-right", "plug", "mood-happy",
         "device-floppy", "atom-2", "geometry", "key", "upload", "download", "world-off",
+        "home", "bell", "chat-dots", "store", "school", "book-open", "roblox",
     ];
     NAMES.contains(&name)
 }
@@ -948,6 +1006,13 @@ mod tests {
         ];
         let a = star_area(star);
         assert!(a > 0.08, "star should retain its area, got {a}");
+    }
+
+    #[test]
+    fn home_and_profile_glyphs_are_registered() {
+        for name in ["home", "bell", "chat-dots", "store", "school", "book-open", "roblox", "arrow-right"] {
+            assert!(has(name), "missing plushy glyph {name}");
+        }
     }
 
     #[test]
