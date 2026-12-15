@@ -17,7 +17,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: android-apk-${{ github.ref }}-${{ inputs.export_run_id || 'build' }}
+  group: android-apk-${{ github.ref }}-${{ inputs.export_run_id || (contains(github.event.head_commit.message, '[recover-shots:') && 'recovery' || 'build') }}
   cancel-in-progress: true
 
 env:
@@ -25,9 +25,30 @@ env:
   XBUILD_REV: e67b501cbe0e9ca5436c223aa7ec0fe5e27544d1
 
 jobs:
+  recover-shots:
+    name: Resolve requested harness capture recovery
+    if: github.event_name == 'push' && contains(github.event.head_commit.message, '[recover-shots:')
+    runs-on: ubuntu-latest
+    outputs:
+      run_id: ${{ steps.parse.outputs.run_id }}
+    steps:
+      - id: parse
+        env:
+          COMMIT_MESSAGE: ${{ github.event.head_commit.message }}
+        run: |
+          python3 - <<'PY'
+          import os, re
+          from pathlib import Path
+          m = re.search(r"\[recover-shots:([0-9]{5,})\]", os.environ["COMMIT_MESSAGE"])
+          if not m:
+              raise SystemExit("Malformed [recover-shots:RUN_ID] marker")
+          with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+              out.write(f"run_id={m.group(1)}\n")
+          PY
+
   android-checks:
     name: Android Checks
-    if: github.event_name != 'workflow_dispatch' || inputs.export_run_id == ''
+    if: (github.event_name != 'workflow_dispatch' || inputs.export_run_id == '') && !contains(github.event.head_commit.message, '[recover-shots:')
     runs-on: ubuntu-latest
     # The first step compiles the full `rustudio` crate (~360k LOC) in test
     # mode; on the hosted runner that alone ran past 30m and past 46m on a
@@ -828,7 +849,7 @@ jobs:
     # Opt-in: normal APK pushes keep their existing cost. Put [harness] in a
     # commit message (or dispatch the workflow) to build the desktop binary,
     # capture Ruppy, run its real-Editor regression and measure its UI cost.
-    if: (github.event_name == 'workflow_dispatch' && inputs.export_run_id == '') || contains(github.event.head_commit.message, '[harness]')
+    if: !contains(github.event.head_commit.message, '[recover-shots:') && ((github.event_name == 'workflow_dispatch' && inputs.export_run_id == '') || contains(github.event.head_commit.message, '[harness]'))
     runs-on: ubuntu-latest
     timeout-minutes: 60
     env:
@@ -1013,6 +1034,28 @@ jobs:
               assert (w, h) == (1265, 900), f"{name}: unexpected window {w}x{h}"
               dimensions[name] = {"window": [w, h], "png_bytes": len(data), "sha256": digest}
 
+          start_dimensions = {}
+          for size in [(1265, 900), (1080, 660), (800, 360)]:
+              label = f"{size[0]}x{size[1]}"
+              start_root = root / f"start-shots-{label}"
+              start_rects = json.loads((start_root / "rects.json").read_text())
+              for page in ["home", "profile", "marketplace", "learn", "activity"]:
+                  name = f"start-{page}"
+                  data = (start_root / f"{name}.png").read_bytes()
+                  assert data[:8] == b"\x89PNG\r\n\x1a\n" and len(data) >= 20_000, f"{label}/{name}: missing or blank PNG"
+                  digest = hashlib.sha256(data).hexdigest()
+                  assert digest not in seen_shots, f"{label}/{name}: duplicate scene capture"
+                  seen_shots.add(digest)
+                  assert struct.unpack(">II", data[16:24]) == size, f"{label}/{name}: wrong window"
+                  info = start_rects[name]
+                  for key in ["account", "start.dock"] + (["account.popover"] if page == "profile" else []):
+                      r = info.get(key)
+                      assert r and r[0] >= -1 and r[1] >= -1 and r[2] <= size[0] + 1 and r[3] <= size[1] + 1, (
+                          f"{label}/{name}: {key} outside window: {r}"
+                      )
+                      assert r[2] - r[0] >= 24 and r[3] - r[1] >= 24, f"{label}/{name}: collapsed {key}: {r}"
+                  start_dimensions[f"{label}/{name}"] = {"png_bytes": len(data), "sha256": digest}
+
           report = json.loads((root / "self-test.json").read_text())
           assert report.get("passed") is True, json.dumps(report, indent=2)
           assert len(report.get("steps", [])) == 12
@@ -1093,6 +1136,7 @@ jobs:
           }
           summary = {
               "screenshots": dimensions,
+              "start_screenshots": start_dimensions,
               "self_test": {"passed": True, "steps": len(report["steps"]), "elapsed_ms": report["elapsed_ms"]},
               "bench": {"baseline": baseline, "ruppy_open": opened,
                         "delta_avg_work_ms": round(opened["avg_work_ms"] - baseline["avg_work_ms"], 4),
@@ -1175,8 +1219,8 @@ jobs:
     # API-only coding agents cannot follow artifact redirects to Azure. Opt in
     # with "[harness] [export-shots]" to transport the original PNGs in
     # isolated check runs, without committing generated images to Git.
-    if: always() && ((github.event_name == 'push' && contains(github.event.head_commit.message, '[harness]') && contains(github.event.head_commit.message, '[export-shots]') && needs.ruppy-harness.result == 'success') || (github.event_name == 'workflow_dispatch' && inputs.export_run_id != ''))
-    needs: ruppy-harness
+    if: always() && ((github.event_name == 'push' && contains(github.event.head_commit.message, '[harness]') && contains(github.event.head_commit.message, '[export-shots]') && needs.ruppy-harness.result == 'success') || (github.event_name == 'workflow_dispatch' && inputs.export_run_id != '') || (github.event_name == 'push' && needs.recover-shots.outputs.run_id != ''))
+    needs: [ruppy-harness, recover-shots]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -1193,10 +1237,10 @@ jobs:
         with:
           name: ruppy-desktop-harness
           path: harness
-          run-id: ${{ inputs.export_run_id || github.run_id }}
+          run-id: ${{ needs.recover-shots.outputs.run_id || inputs.export_run_id || github.run_id }}
           github-token: ${{ github.token }}
       - name: Recover the source harness validation diagnostic
-        if: matrix.shot == 'ruppy-chat' && inputs.export_run_id != ''
+        if: matrix.shot == 'ruppy-chat' && (inputs.export_run_id != '' || needs.recover-shots.outputs.run_id != '')
         run: |
           python3 - <<'PY'
           from pathlib import Path
@@ -1223,7 +1267,7 @@ jobs:
 
   build-arch:
     name: Build Native Lib (${{ matrix.arch }})
-    if: github.event_name != 'workflow_dispatch' || inputs.export_run_id == ''
+    if: (github.event_name != 'workflow_dispatch' || inputs.export_run_id == '') && !contains(github.event.head_commit.message, '[recover-shots:')
     runs-on: ubuntu-latest
     timeout-minutes: 90
     strategy:
