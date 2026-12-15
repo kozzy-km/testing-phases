@@ -2113,23 +2113,19 @@ mod tests {
         }
         let ctx = egui::Context::default();
         let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(640.0, 120.0));
-        ctx.begin_pass(egui::RawInput { screen_rect: Some(screen), ..Default::default() });
-        // Match the ribbon's real visible panel. A new `Area` would spend its
-        // only pass invisible while measuring, producing an empty shape list.
-        egui::CentralPanel::default()
-            .frame(egui::Frame::new().inner_margin(egui::Margin::same(10)))
-            .show(&ctx, |ui| {
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing = Vec2::new(2.0, 0.0);
-                    let mut groups = ToolGroupFrame::default();
-                    groups.begin(ui);
-                    let _ = ribbon_button(ui, "pointer", "Select", false, true);
-                    groups.divider(ui);
-                    let _ = ribbon_button(ui, "arrows-move", "Move", false, true);
-                    groups.finish(ui);
-                });
+        // Match the ribbon's real visible root `Ui`. A new `Area` would spend
+        // its only pass invisible while measuring, producing no shapes.
+        let output = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing = Vec2::new(2.0, 0.0);
+                let mut groups = ToolGroupFrame::default();
+                groups.begin(ui);
+                let _ = ribbon_button(ui, "pointer", "Select", false, true);
+                groups.divider(ui);
+                let _ = ribbon_button(ui, "arrows-move", "Move", false, true);
+                groups.finish(ui);
             });
-        let output = ctx.end_pass();
+        });
         let mut found = Vec::new();
         for clipped in &output.shapes {
             capsules(&clipped.shape, &mut found);
@@ -2177,15 +2173,14 @@ mod tests {
                 4 => events.push(button(press_origin.expect("card press origin"), false)),
                 _ => {}
             }
-            ctx.begin_pass(egui::RawInput {
-                screen_rect: Some(screen),
-                time: Some(100.0 + frame as f64 / 60.0),
-                events,
-                ..Default::default()
-            });
-            egui::CentralPanel::default()
-                .frame(egui::Frame::NONE)
-                .show(&ctx, |ui| {
+            ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    time: Some(100.0 + frame as f64 / 60.0),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
                     let response = ui.allocate_rect(anchor, Sense::click());
                     egui::Popup::menu(&response).id(popup_id).show(|ui| {
                         egui::Grid::new("test_visible_sections_grid").num_columns(3).show(ui, |ui| {
@@ -2202,8 +2197,9 @@ mod tests {
                             }
                         });
                     });
-                });
-            ctx.end_pass().drop_without_applying_deltas();
+                },
+            )
+            .drop_without_applying_deltas();
         }
         assert_eq!(picked, Some(RibbonTab::Model));
         assert!(!egui::Popup::is_id_open(&ctx, popup_id));
