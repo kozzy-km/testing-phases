@@ -626,9 +626,17 @@ jobs:
           CARGO_INCREMENTAL: 0
         run: |
           set -o pipefail
-          cargo test --locked --lib window_fx:: 2>&1 | tee /tmp/window-fx.log
-          cargo test --locked --lib list_fx:: 2>&1 | tee /tmp/list-fx.log
-          cargo test --locked --lib start_fx:: 2>&1 | tee /tmp/start-fx.log
+          for filter in window_fx:: list_fx:: start_fx:: start_page::home::tests:: plush::tests::; do
+            log="/tmp/${filter//:/-}.log"
+            if ! cargo test --locked --lib "$filter" 2>&1 | tee "$log"; then
+              python3 tools/ci/annotate-errors.py "$log"
+              exit 1
+            fi
+            if ! grep -q "test result: ok. [1-9][0-9]* passed" "$log"; then
+              echo "::error::$filter ran no tests: the filter is stale"
+              exit 1
+            fi
+          done
       # Keyboard-independent bounds, the layer-wide exit fader and the smoothed
       # chrome heights. All three are host-testable and guard the fixes for
       # "the keyboard shrank my window" and "windows have no exit animation".

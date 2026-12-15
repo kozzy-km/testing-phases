@@ -27,8 +27,10 @@ pub struct Metrics {
     pub scale: f32,
     /// A narrow landscape screen: tighter chrome, fewer columns.
     pub compact: bool,
-    /// Height of the bottom navigation / profile bar.
+    /// Height reserved for the floating bottom navigation dock.
     pub bar_h: f32,
+    /// Height of the fixed brand / search / account header.
+    pub header_h: f32,
     pub pad: f32,
     pub gap: f32,
     pub card_w: f32,
@@ -58,7 +60,8 @@ impl Metrics {
         Metrics {
             scale,
             compact,
-            bar_h: 56.0 * scale,
+            bar_h: 72.0 * scale,
+            header_h: 56.0 * scale,
             pad,
             gap,
             card_w,
@@ -99,6 +102,10 @@ struct Fx {
     /// changed — drives the "breathe" re-flow of the grids.
     search_key: String,
     search_at: Option<Instant>,
+    /// The hero carousel slide and its bounded transition clock.
+    hero_slide: usize,
+    hero_dir: f32,
+    hero_at: Option<Instant>,
 }
 
 static FX: std::sync::OnceLock<std::sync::Mutex<Fx>> = std::sync::OnceLock::new();
@@ -253,6 +260,36 @@ pub fn pill_to_paint() -> Option<Rect> {
     fx_lock().pill_draw
 }
 
+/// Hero carousel transition: `(horizontal_offset, opacity)` for the incoming
+/// copy. Only a slide change requests frames; a settled carousel never spins
+/// a repaint loop. State lives in the same bounded process-global store as the
+/// rest of the Start Page motion (no TLS keys and no animation threads).
+pub fn hero(ctx: &Context, slide: usize) -> (f32, f32) {
+    if !crate::motion::enabled() {
+        let mut f = fx_lock();
+        f.hero_slide = slide;
+        f.hero_at = None;
+        return (0.0, 1.0);
+    }
+    let mut f = fx_lock();
+    if f.hero_slide != slide {
+        f.hero_dir = if slide > f.hero_slide { 1.0 } else { -1.0 };
+        f.hero_slide = slide;
+        f.hero_at = Some(Instant::now());
+    }
+    let Some(at) = f.hero_at else {
+        return (0.0, 1.0);
+    };
+    let t = crate::motion::progress(at.elapsed().as_secs_f32(), 0.30);
+    if t < 1.0 {
+        ctx.request_repaint();
+        (f.hero_dir * 22.0 * (1.0 - t), t)
+    } else {
+        f.hero_at = None;
+        (0.0, 1.0)
+    }
+}
+
 /// Horizontal offset for the section body, after a section change.
 ///
 /// The cross-fade is gone: on egui an opacity dip punches straight through
@@ -380,6 +417,7 @@ mod tests {
         assert!(phone.scale < tablet.scale);
         assert!(phone.scale >= 0.78, "must stay readable");
         assert!(phone.bar_h < tablet.bar_h);
+        assert!(phone.header_h < tablet.header_h);
         assert!(phone.bar_h + phone.pad * 2.0 < 740.0 * 0.5);
     }
 
