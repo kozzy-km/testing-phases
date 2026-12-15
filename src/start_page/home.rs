@@ -489,7 +489,7 @@ impl Editor {
         let m = crate::start_fx::metrics();
         let s = m.scale;
         let w = ui.available_width();
-        let h = hero_height(w, s);
+        let h = hero_height(w, s, ui.ctx().content_rect().height());
         let (r, drag) = ui.allocate_exact_size(Vec2::new(w, h), Sense::click_and_drag());
         let enter = crate::start_fx::entrance(ui.ctx(), 1);
         let p = ui.painter().clone();
@@ -603,7 +603,8 @@ impl Editor {
         let btn_w = tw + 44.0 * s;
         let btn_r = Rect::from_min_size(Pos2::new(tx, copy_top + 75.0 * s), Vec2::new(btn_w, btn_h));
         let primary_id = egui::Id::new(("start_hero_action", slide));
-        let primary = ui.interact(btn_r, primary_id, Sense::click());
+        let primary_hit = Rect::from_center_size(btn_r.center(), Vec2::new(btn_r.width().max(44.0), btn_r.height().max(44.0)));
+        let primary = ui.interact(primary_hit, primary_id, Sense::click());
         let hov = crate::motion::hover(ui.ctx(), primary_id.with("hov"), primary.hovered());
         let press = crate::motion::press(ui.ctx(), primary_id.with("press"), primary.is_pointer_button_down_on());
         let br = crate::motion::scale(btn_r, crate::motion::press_scale(press));
@@ -648,7 +649,8 @@ impl Editor {
             Vec2::splat(next_side),
         );
         let next_id = egui::Id::new("start_hero_next");
-        let next = ui.interact(next_r, next_id, Sense::click());
+        let next_hit = Rect::from_center_size(next_r.center(), Vec2::splat(next_side.max(44.0)));
+        let next = ui.interact(next_hit, next_id, Sense::click());
         let nhov = crate::motion::hover(ui.ctx(), next_id.with("hov"), next.hovered());
         p.circle_filled(next_r.center(), next_side * 0.5, col(crate::motion::mix(Color32::from_rgb(0x24, 0x1d, 0x45), Color32::from_rgb(0x3a, 0x2e, 0x64), nhov)));
         p.circle_stroke(next_r.center(), next_side * 0.5, Stroke::new(1.0, col(crate::motion::mix(palette().border, LAVENDER, 0.4 * nhov))));
@@ -1287,9 +1289,12 @@ enum HomeProject {
     File(PathBuf),
 }
 
-fn hero_height(width: f32, scale: f32) -> f32 {
-    // Preserve the supplied 1561×374 art whenever the viewport allows it.
-    (width * 374.0 / 1561.0).clamp(126.0 * scale, 292.0 * scale)
+fn hero_height(width: f32, scale: f32, viewport_height: f32) -> f32 {
+    // Preserve the supplied 1561×374 art whenever vertical room allows it.
+    // On a short phone, cap at 36% of the window so Quick Access's first row
+    // remains readable above the floating dock instead of ending at its icons.
+    let art = (width * 374.0 / 1561.0).clamp(126.0 * scale, 292.0 * scale);
+    art.min((viewport_height * 0.36).max(126.0 * scale))
 }
 
 fn quick_card_height(width: f32, scale: f32) -> f32 {
@@ -1553,6 +1558,8 @@ mod tests {
         let find_fill = |color| output.shapes.iter().position(|cs| matches!(&cs.shape, egui::Shape::Rect(r) if r.fill == color));
         let backdrop = find_fill(INK).expect("opaque Home backdrop");
         let chrome = find_fill(marker).expect("Home chrome marker");
+        drop(find_fill);
+        output.drop_without_applying_deltas();
         assert!(backdrop < chrome, "backdrop shape {backdrop} painted over Home chrome {chrome}");
     }
 
@@ -1580,9 +1587,11 @@ mod tests {
     fn dashboard_cards_keep_the_reference_art_proportions() {
         // The linear band keeps the art's aspect ratio; wide and tiny
         // viewports clamp instead of swallowing the cards below the hero.
-        assert!((hero_height(1080.0, 1.0) - 1080.0 * 374.0 / 1561.0).abs() < 0.01);
-        assert!((hero_height(1561.0, 1.0) - 292.0).abs() < 0.01);
-        assert!((hero_height(100.0, 0.78) - 126.0 * 0.78).abs() < 0.01);
+        assert!((hero_height(1080.0, 1.0, 900.0) - 1080.0 * 374.0 / 1561.0).abs() < 0.01);
+        assert!((hero_height(1561.0, 1.0, 900.0) - 292.0).abs() < 0.01);
+        assert!((hero_height(100.0, 0.78, 240.0) - 126.0 * 0.78).abs() < 0.01);
+        assert!((hero_height(760.0, 0.78, 360.0) - 129.6).abs() < 0.01);
+        assert!(hero_height(1000.0, 1.28, 660.0) > 235.0);
         assert!(quick_card_height(388.0, 1.28) >= 158.0);
         assert!(quick_card_height(180.0, 0.78) >= 72.0);
     }
