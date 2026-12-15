@@ -1180,14 +1180,29 @@ jobs:
               def call_rate(key):
                   return raw.get(key, {}).get("calls", 0) / b["frames"]
 
+              def gauge_mean(key):
+                  # `count: vp_scene_*` are sampled 0/1 gauges: `calls` counts
+                  # samples (one per viewport frame), while the bench exports
+                  # their sum in the generic `ms_per_frame` field. See
+                  # docs/MOTION.md's "3D renders/frame" column.
+                  return raw.get(key, {}).get("ms_per_frame", 0.0)
+
               if expected_motion:
-                  assert "count: vp_scene_reuse" in sections, f"{name}: UI motion never reused the stationary scene"
+                  assert gauge_mean("count: vp_scene_reuse") > 0.0, f"{name}: UI motion never reused the stationary scene"
               # Structural regressions, independent of llvmpipe wall-clock FPS:
               # animated chrome must rest the stationary world and must not go
               # back to capture + visible redraw (or per-frame anim draws).
               if expected_motion == "settings":
-                  rate = call_rate("count: vp_scene_render")
-                  assert rate < 0.15, f"{name}: stationary world rendered on {rate:.3f} calls/frame"
+                  rendered = gauge_mean("count: vp_scene_render")
+                  reused = gauge_mean("count: vp_scene_reuse")
+                  sampled = call_rate("count: vp_scene_render")
+                  assert abs(rendered + reused - sampled) < 0.02, (
+                      f"{name}: incomplete viewport gauge samples: render={rendered:.3f}, "
+                      f"reuse={reused:.3f}, sampled={sampled:.3f} frames/frame"
+                  )
+                  assert rendered < 0.15 and reused > 0.85, (
+                      f"{name}: stationary world render ratio {rendered:.3f}, reuse ratio {reused:.3f} frames/frame"
+                  )
               if expected_motion == "panels":
                   assert "panel_replay" in sections and "panel_fx_ghosts" in sections, f"{name}: docked toggle path did not run"
                   animated = call_rate("panel_anim_draw")

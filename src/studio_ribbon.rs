@@ -2114,8 +2114,10 @@ mod tests {
         let ctx = egui::Context::default();
         let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(640.0, 120.0));
         ctx.begin_pass(egui::RawInput { screen_rect: Some(screen), ..Default::default() });
-        egui::Area::new(Id::new("test_tool_groups"))
-            .fixed_pos(Pos2::new(10.0, 10.0))
+        // Match the ribbon's real visible panel. A new `Area` would spend its
+        // only pass invisible while measuring, producing an empty shape list.
+        egui::CentralPanel::default()
+            .frame(egui::Frame::new().inner_margin(egui::Margin::same(10)))
             .show(&ctx, |ui| {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing = Vec2::new(2.0, 0.0);
@@ -2132,10 +2134,11 @@ mod tests {
         for clipped in &output.shapes {
             capsules(&clipped.shape, &mut found);
         }
+        // Consume the icon font deltas before an assertion can unwind.
+        output.drop_without_applying_deltas();
         assert_eq!(found.len(), 4, "two fills + two rims, got {found:?}");
         assert!(found.iter().all(|r| r.rect.width() >= 50.0 && r.rect.height() >= 52.0));
         assert!(found[0].rect.max.x < found[2].rect.min.x, "group capsules overlap");
-        output.drop_without_applying_deltas();
     }
 
     #[test]
@@ -2147,7 +2150,7 @@ mod tests {
         let mut rects = [Pos2::ZERO; 6];
         let mut picked = None;
         let mut press_origin = None;
-        for frame in 0..7u32 {
+        for frame in 0..6u32 {
             let mut events = Vec::new();
             let button = |pos, pressed| egui::Event::PointerButton {
                 pos,
@@ -2156,16 +2159,14 @@ mod tests {
                 modifiers: egui::Modifiers::NONE,
             };
             match frame {
-                // Frame 0 sizes the anchor Area itself; invisible Areas do not
-                // accept input, so press only once that pass has completed.
-                1 => {
+                0 => {
                     events.push(egui::Event::PointerMoved(anchor.center()));
                     events.push(button(anchor.center(), true));
                 }
-                // The release opens the Popup, whose Area and Grid then need
-                // their own sizing pass. Frame 3 records their visible layout.
-                2 => events.push(button(anchor.center(), false)),
-                4 => {
+                // Frame 1 opens and sizes the Popup Area and its Grid; frame 2
+                // records their first visible layout, as in `UiShots`.
+                1 => events.push(button(anchor.center(), false)),
+                3 => {
                     assert!(egui::Popup::is_id_open(&ctx, popup_id), "popup closed before card press");
                     assert!(rects.iter().all(|p| *p != Pos2::ZERO), "grid did not lay out every card: {rects:?}");
                     let p = rects[RibbonTab::Model as usize];
@@ -2173,7 +2174,7 @@ mod tests {
                     events.push(egui::Event::PointerMoved(p));
                     events.push(button(p, true));
                 }
-                5 => events.push(button(press_origin.expect("card press origin"), false)),
+                4 => events.push(button(press_origin.expect("card press origin"), false)),
                 _ => {}
             }
             ctx.begin_pass(egui::RawInput {
@@ -2182,10 +2183,10 @@ mod tests {
                 events,
                 ..Default::default()
             });
-            egui::Area::new(Id::new("test_section_anchor_area"))
-                .fixed_pos(anchor.min)
+            egui::CentralPanel::default()
+                .frame(egui::Frame::NONE)
                 .show(&ctx, |ui| {
-                    let (_, response) = ui.allocate_exact_size(anchor.size(), Sense::click());
+                    let response = ui.allocate_rect(anchor, Sense::click());
                     egui::Popup::menu(&response).id(popup_id).show(|ui| {
                         egui::Grid::new("test_visible_sections_grid").num_columns(3).show(ui, |ui| {
                             for (i, tab) in RibbonTab::ALL.into_iter().enumerate() {
