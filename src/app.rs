@@ -806,10 +806,11 @@ impl RustudioApp {
         let plain = ed.harness.plain();
         // RUSTUDIO_START_PAGE=1 forces it (screenshots of the page itself).
         let forced = std::env::var_os("RUSTUDIO_START_PAGE").is_some();
-        if !ed.harness.run.no_ui && (forced || (open_none && !demo && plain && std::env::var_os("RUSTUDIO_NO_START_PAGE").is_none())) {
+        let start_shots = ed.harness.ui_shots.as_ref().is_some_and(crate::ui_shots::UiShots::is_start_preview);
+        if !ed.harness.run.no_ui && (start_shots || forced || (open_none && !demo && plain && std::env::var_os("RUSTUDIO_NO_START_PAGE").is_none())) {
             ed.show_start_page();
             let page = std::env::var("RUSTUDIO_START_PAGE").unwrap_or_default();
-            ed.start.open_page(&page);
+            ed.start.open_page(if start_shots && page.is_empty() { "home" } else { page.as_str() });
         }
         // The last session's layout and view settings (plain runs only).
         let mut dock = default_dock_for(ed.builtin_tools);

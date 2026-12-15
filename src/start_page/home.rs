@@ -1556,7 +1556,10 @@ mod tests {
 
     #[test]
     fn dashboard_cards_keep_the_reference_art_proportions() {
-        assert!((hero_height(1561.0, 1.0) - 374.0).abs() < 0.01);
+        // The linear band keeps the art's aspect ratio; wide and tiny
+        // viewports clamp instead of swallowing the cards below the hero.
+        assert!((hero_height(1080.0, 1.0) - 1080.0 * 374.0 / 1561.0).abs() < 0.01);
+        assert!((hero_height(1561.0, 1.0) - 292.0).abs() < 0.01);
         assert!((hero_height(100.0, 0.78) - 126.0 * 0.78).abs() < 0.01);
         assert!(quick_card_height(388.0, 1.28) >= 158.0);
         assert!(quick_card_height(180.0, 0.78) >= 72.0);

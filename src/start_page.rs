@@ -936,7 +936,7 @@ impl Editor {
             return false;
         }
         let ctx = ui.ctx().clone();
-        let offline_start_shots = std::env::var("RUSTUDIO_UI_SHOTS").as_deref() == Ok("start");
+        let offline_start_shots = self.harness.ui_shots.as_ref().is_some_and(crate::ui_shots::UiShots::is_start_preview);
         if !offline_start_shots && std::env::var_os("RUSTUDIO_NO_SESSION").is_none() {
             self.game.account.restore();
         }

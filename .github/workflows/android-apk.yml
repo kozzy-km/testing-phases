@@ -900,7 +900,7 @@ jobs:
             out="harness/start-shots-${size}"
             mkdir -p "$out"
             timeout 240s xvfb-run -a -s "-screen 0 1600x1000x24" \
-              env RUSTUDIO_UI_SHOTS=start RUSTUDIO_START_PAGE=home \
+              env RUSTUDIO_UI_SHOTS=start \
               RUSTUDIO_NO_SESSION=1 RUSTUDIO_NO_RECENT=1 \
               target/debug/rustudio --ui-shots "$out" --window "$size" \
               2>&1 | tee "harness/start-ui-shots-${size}.log"
@@ -1166,7 +1166,7 @@ jobs:
     # API-only coding agents cannot follow artifact redirects to Azure. Opt in
     # with "[harness] [export-shots]" to transport the original PNGs in
     # isolated check runs, without committing generated images to Git.
-    if: always() && github.event_name == 'push' && contains(github.event.head_commit.message, '[export-shots]')
+    if: always() && github.event_name == 'push' && contains(github.event.head_commit.message, '[harness]') && contains(github.event.head_commit.message, '[export-shots]') && needs.ruppy-harness.result == 'success'
     needs: ruppy-harness
     runs-on: ubuntu-latest
     timeout-minutes: 5

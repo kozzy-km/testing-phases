@@ -185,6 +185,10 @@ impl UiShots {
         UiShots { dir, shots, i: 0, t: 0, queue: Vec::new(), asked: false, rects: Default::default(), view_baseline: None, done: false }
     }
 
+    pub(crate) fn is_start_preview(&self) -> bool {
+        matches!(self.shots.first(), Some((_, Show::Start(_))))
+    }
+
     pub fn inject(&mut self, raw: &mut RawInput) {
         // Check the set, not `shots.get(i)`: after the last PNG `i == len()` for
         // one closing frame, and falling back to wall time there would move
