@@ -855,8 +855,10 @@ fn draw(cv: &Cv, p: &egui::Painter, name: &str, c: Color32) {
             cv.circle(p, 0.37, 0.70, 0.085, c);
         }
         "arrow-right" => {
-            cv.beads(p, &[(0.15, 0.5), (0.70, 0.5)], 0.050, c);
-            tri_head(cv, p, (0.92, 0.5), (0.68, 0.5), 0.115, c);
+            // These glyphs often sit in a 12–16 pt slot. A needle-thin head
+            // collapses visually into a minus sign at 1× phone density.
+            cv.beads(p, &[(0.14, 0.5), (0.70, 0.5)], 0.056, c);
+            tri_head(cv, p, (0.93, 0.5), (0.61, 0.5), 0.19, c);
         }
         "plug" => {
             cv.rrect(p, 0.40, 0.13, 0.465, 0.37, 4.0, c);
@@ -1008,7 +1010,7 @@ mod tests {
 
     #[test]
     fn home_and_profile_glyphs_are_registered() {
-        for name in ["home", "bell", "chat-dots", "store", "school", "book-open", "roblox"] {
+        for name in ["home", "bell", "chat-dots", "store", "school", "book-open", "roblox", "arrow-right"] {
             assert!(has(name), "missing plushy glyph {name}");
         }
     }

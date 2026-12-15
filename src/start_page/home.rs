@@ -654,7 +654,7 @@ impl Editor {
         let nhov = crate::motion::hover(ui.ctx(), next_id.with("hov"), next.hovered());
         p.circle_filled(next_r.center(), next_side * 0.5, col(crate::motion::mix(Color32::from_rgb(0x24, 0x1d, 0x45), Color32::from_rgb(0x3a, 0x2e, 0x64), nhov)));
         p.circle_stroke(next_r.center(), next_side * 0.5, Stroke::new(1.0, col(crate::motion::mix(palette().border, LAVENDER, 0.4 * nhov))));
-        crate::plush::paint(&p, next_r.shrink(next_side * 0.31), "arrow-right", col(TEXT));
+        crate::plush::paint(&p, next_r.shrink(next_side * 0.24), "arrow-right", col(TEXT));
         if next.hovered() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
         }
