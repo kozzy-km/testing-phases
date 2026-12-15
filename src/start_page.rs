@@ -150,7 +150,7 @@ fn preview_project_art(index: usize) -> egui::ColorImage {
         ([36, 52, 96], [238, 142, 112], [69, 46, 83]),
         ([30, 82, 132], [113, 199, 226], [43, 71, 93]),
     ];
-    let [top, bottom, ground] = skies[index % skies.len()];
+    let (top, bottom, ground) = skies[index % skies.len()];
     let lerp = |a: [u8; 3], b: [u8; 3], t: f32| {
         let c = |k: usize| (a[k] as f32 + (b[k] as f32 - a[k] as f32) * t).round() as u8;
         Color32::from_rgb(c(0), c(1), c(2))
@@ -1480,7 +1480,7 @@ impl Editor {
                         .start
                         .fresh_experience_name(o.universe_id)
                         .unwrap_or(o.experience.as_str());
-                    let sub = format!("Opened {}", ago(now, recent[i].opened_at));
+                    let sub = rustudio_core::i18n::t("Opened {when}").replace("{when}", &ago(now, recent[i].opened_at));
                     let icon = self.start.icons.get(&o.universe_id).map(|t| (t.id(), t.size_vec2()));
                     let fade = icon_fade(&self.start.icon_fades, o.universe_id);
                     let shimmer_time = ui.ctx().input(|i| i.time);
@@ -2172,13 +2172,14 @@ fn unix_now() -> u64 {
 }
 
 fn ago(now: u64, then: u64) -> String {
+    use rustudio_core::i18n::t;
     let s = now.saturating_sub(then);
     match s {
-        0..60 => "just now".into(),
-        60..3600 => format!("{} min ago", s / 60),
-        3600..86_400 => format!("{} h ago", s / 3600),
-        86_400..172_800 => "yesterday".into(),
-        _ => format!("{} days ago", s / 86_400),
+        0..60 => t("just now").into_owned(),
+        60..3600 => t("{n} min ago").replace("{n}", &(s / 60).to_string()),
+        3600..86_400 => t("{n} h ago").replace("{n}", &(s / 3600).to_string()),
+        86_400..172_800 => t("yesterday").into_owned(),
+        _ => t("{n} days ago").replace("{n}", &(s / 86_400).to_string()),
     }
 }
 
@@ -2521,8 +2522,9 @@ fn paint_card(ui: &egui::Ui, r: Rect, hov: bool, pressed: bool, title: &str, sub
     if let Some(tag) = tag {
         let tag_font = crate::display::semibold(8.5 * m.scale * dscale);
         let mut job = egui::text::LayoutJob::default();
+        let tag = rustudio_core::i18n::t(tag);
         job.append(
-            tag,
+            tag.as_ref(),
             0.0,
             egui::TextFormat { font_id: tag_font, color: Color32::from_white_alpha(190), extra_letter_spacing: 1.5, ..Default::default() },
         );

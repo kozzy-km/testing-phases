@@ -266,12 +266,16 @@ impl Editor {
             Pos2::new(row.max.x - pad - avatar_side * 0.5, cy),
             Vec2::splat(avatar_side),
         );
+        let bell_hit_side = action_side.max(44.0);
+        let avatar_hit_side = (avatar_side + 8.0 * s).max(44.0);
         let bell_r = Rect::from_center_size(
-            Pos2::new(avatar_r.min.x - 14.0 * s - action_side * 0.5, cy),
+            Pos2::new(avatar_r.center().x - (bell_hit_side + avatar_hit_side) * 0.5 - 10.0 * s, cy),
             Vec2::splat(action_side),
         );
+        let bell_hit = Rect::from_center_size(bell_r.center(), Vec2::splat(bell_hit_side));
+        let avatar_hit = Rect::from_center_size(avatar_r.center(), Vec2::splat(avatar_hit_side));
         let search_min = after_brand + 18.0 * s;
-        let search_max = bell_r.min.x - 16.0 * s;
+        let search_max = bell_hit.min.x - 8.0 * s;
         let search_h = 39.0 * s;
         let search_r = Rect::from_min_size(
             Pos2::new(search_min, cy - search_h * 0.5),
@@ -306,7 +310,7 @@ impl Editor {
 
         // Activity bell: the badge means something genuinely needs attention.
         let bell_id = egui::Id::new("start_activity_button");
-        let bell_resp = ui.interact(bell_r, bell_id, Sense::click());
+        let bell_resp = ui.interact(bell_hit, bell_id, Sense::click());
         let bell_hov = crate::motion::hover(ui.ctx(), bell_id.with("hov"), bell_resp.hovered());
         let bell_press = crate::motion::press(ui.ctx(), bell_id.with("press"), bell_resp.is_pointer_button_down_on());
         let bell_draw = crate::motion::scale(bell_r, crate::motion::press_scale(bell_press));
@@ -342,8 +346,13 @@ impl Editor {
         let profile = self.game.account.profile().cloned();
         let signed = self.game.account.signed_in();
         let checking = matches!(self.game.account.state, crate::account_ui::SessionState::Checking(_));
+        let divider_x = (bell_r.max.x + avatar_r.min.x) * 0.5;
+        p.line_segment(
+            [Pos2::new(divider_x, cy - 10.0 * s), Pos2::new(divider_x, cy + 10.0 * s)],
+            Stroke::new(1.0, pal.border),
+        );
         let avatar_id = egui::Id::new("start_profile_button");
-        let hit = avatar_r.expand(4.0 * s);
+        let hit = avatar_hit;
         let avatar_resp = ui.interact(hit, avatar_id, Sense::click());
         let avatar_hov = crate::motion::hover(ui.ctx(), avatar_id.with("hov"), avatar_resp.hovered());
         let avatar_press = crate::motion::press(ui.ctx(), avatar_id.with("press"), avatar_resp.is_pointer_button_down_on());
@@ -457,7 +466,7 @@ impl Editor {
         let m = crate::start_fx::metrics();
         let s = m.scale;
         let w = ui.available_width();
-        let h = (128.0 * s).clamp(100.0, 166.0);
+        let h = hero_height(w, s);
         let (r, drag) = ui.allocate_exact_size(Vec2::new(w, h), Sense::click_and_drag());
         let enter = crate::start_fx::entrance(ui.ctx(), 1);
         let p = ui.painter().clone();
@@ -488,43 +497,49 @@ impl Editor {
         let latest = self.cloud.cache.recent().into_iter().max_by_key(|e| e.opened_at);
         let (dx, alpha) = crate::start_fx::hero(ui.ctx(), slide);
         let tx = r.min.x + 28.0 * s + dx;
+        let copy_top = (r.center().y - 53.0 * s)
+            .max(r.min.y + 12.0 * s)
+            .min(r.max.y - 105.0 * s);
         let copy_right = r.min.x + r.width() * 0.60;
         let max_text_w = (copy_right - tx - 8.0).max(130.0);
         let copy_alpha = (enter * alpha).clamp(0.0, 1.0);
         let col = |c: Color32| crate::motion::fade(c, copy_alpha);
+        let tr = |text: &str| rustudio_core::i18n::t(text).into_owned();
         let (eyebrow, title, subtitle, action, icon) = match slide {
             0 => (
-                "BUILD WITHOUT LIMITS".to_string(),
-                "Create something extraordinary.".to_string(),
-                "Your next Roblox experience starts here.".to_string(),
-                "New Experience".to_string(),
+                tr("BUILD WITHOUT LIMITS"),
+                tr("Create something extraordinary."),
+                tr("Your next Roblox experience starts here."),
+                tr("New Experience"),
                 "plus",
             ),
             1 => (
-                "YOUR BUILDING COPILOT".to_string(),
-                "Build faster with Ruppy.".to_string(),
-                "Ask anything, from first script to final fix.".to_string(),
-                "Chat with Ruppy".to_string(),
+                tr("YOUR BUILDING COPILOT"),
+                tr("Build faster with Ruppy."),
+                tr("Ask anything, from first script to final fix."),
+                tr("Chat with Ruppy"),
                 "chat-dots",
             ),
             2 => {
                 let sub = latest.as_ref().map(|entry| {
                     let name = self.start.recent_display_name(&entry.origin);
-                    format!("Continue {name} · {}", super::ago(super::unix_now(), entry.opened_at))
-                }).unwrap_or_else(|| "Paste a Roblox place link or ID in Search.".to_string());
+                    rustudio_core::i18n::t("Continue {name} · {when}")
+                        .replace("{name}", name)
+                        .replace("{when}", &super::ago(super::unix_now(), entry.opened_at))
+                }).unwrap_or_else(|| tr("Paste a Roblox place link or ID in Search."));
                 (
-                    "PICK UP THE THREAD".to_string(),
-                    if latest.is_some() { "Pick up where you left off." } else { "Open a Roblox place." }.to_string(),
+                    tr("PICK UP THE THREAD"),
+                    tr(if latest.is_some() { "Pick up where you left off." } else { "Open a Roblox place." }),
                     sub,
-                    if latest.is_some() { "Continue" } else { "Open a place" }.to_string(),
+                    tr(if latest.is_some() { "Continue" } else { "Open a place" }),
                     if latest.is_some() { "player-play" } else { "world" },
                 )
             }
             _ => (
-                "YOUR WORK, ANYWHERE".to_string(),
-                "Bring your ideas with you.".to_string(),
-                "Open a local place or a Rojo project folder.".to_string(),
-                "Open from File".to_string(),
+                tr("YOUR WORK, ANYWHERE"),
+                tr("Bring your ideas with you."),
+                tr("Open a local place or a Rojo project folder."),
+                tr("Open from File"),
                 "file-text",
             ),
         };
@@ -541,10 +556,10 @@ impl Editor {
             },
         );
         let galley = ui.fonts_mut(|f| f.layout_job(job));
-        art.galley(Pos2::new(tx, r.min.y + 14.0 * s), galley, TEXT);
+        art.galley(Pos2::new(tx, copy_top), galley, TEXT);
         let title_font = crate::display::extrabold((20.5 * s).clamp(16.0, 25.0));
         art.text(
-            Pos2::new(tx, r.min.y + 39.0 * s),
+            Pos2::new(tx, copy_top + 25.0 * s),
             egui::Align2::LEFT_CENTER,
             elide(&art, &title, &title_font, max_text_w),
             title_font,
@@ -552,7 +567,7 @@ impl Editor {
         );
         let sub_font = crate::display::regular((11.5 * s).max(10.0));
         art.text(
-            Pos2::new(tx, r.min.y + 61.0 * s),
+            Pos2::new(tx, copy_top + 47.0 * s),
             egui::Align2::LEFT_CENTER,
             elide(&art, &subtitle, &sub_font, max_text_w),
             sub_font,
@@ -563,7 +578,7 @@ impl Editor {
         let btn_font = crate::display::semibold((11.5 * s).max(10.5));
         let tw = p.layout_no_wrap(action.clone(), btn_font.clone(), TEXT).size().x;
         let btn_w = tw + 44.0 * s;
-        let btn_r = Rect::from_min_size(Pos2::new(tx, r.max.y - btn_h - 13.0 * s), Vec2::new(btn_w, btn_h));
+        let btn_r = Rect::from_min_size(Pos2::new(tx, copy_top + 75.0 * s), Vec2::new(btn_w, btn_h));
         let primary_id = egui::Id::new(("start_hero_action", slide));
         let primary = ui.interact(btn_r, primary_id, Sense::click());
         let hov = crate::motion::hover(ui.ctx(), primary_id.with("hov"), primary.hovered());
@@ -638,7 +653,7 @@ impl Editor {
 
         // Four tappable indicators, springy in width rather than blinking.
         let dot_gap = 13.0 * s;
-        let dots_cx = r.min.x + r.width() * 0.47;
+        let dots_cx = if w < 520.0 { r.max.x - 48.0 * s } else { r.min.x + r.width() * 0.47 };
         let dots_y = r.max.y - 17.0 * s;
         for i in 0..4 {
             let x = dots_cx + (i as f32 - 1.5) * dot_gap;
@@ -749,7 +764,7 @@ impl Editor {
                     let o = &entry.origin;
                     let display_name = self.start.recent_display_name(o).to_string();
                     let exp_title = self.start.fresh_experience_name(o.universe_id).unwrap_or(o.experience.as_str()).to_string();
-                    let sub = format!("Opened {}", super::ago(now, entry.opened_at));
+                    let sub = rustudio_core::i18n::t("Opened {when}").replace("{when}", &super::ago(now, entry.opened_at));
                     let icon = self.start.icons.get(&o.universe_id).map(|t| (t.id(), t.size_vec2()));
                     let fade = icon_fade(&self.start.icon_fades, o.universe_id);
                     let shimmer_time = ui.ctx().input(|i| i.time);
@@ -812,7 +827,7 @@ impl Editor {
                 HomeProject::File(path) => {
                     let title = path.file_stem().and_then(|n| n.to_str()).unwrap_or_else(|| path.file_name().and_then(|n| n.to_str()).unwrap_or("Local project")).to_string();
                     let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("Rojo").to_uppercase();
-                    let sub = format!("On this device · {ext}");
+                    let sub = format!("{} · {ext}", rustudio_core::i18n::t("On this device"));
                     let (r, resp) = ui.allocate_exact_size(Vec2::new(card_w, card_h), Sense::click());
                     let icon = if path.is_dir() { "folders" } else { "file-code" };
                     paint_card(ui, r, resp.hovered(), resp.is_pointer_button_down_on(), &title, &sub, Some("LOCAL PROJECT"), |p, rect| {
@@ -960,7 +975,8 @@ impl Editor {
         }
         for ((key, label, icon), r) in entries.iter().zip(rects) {
             let id = egui::Id::new(("start_dock_tab", *key));
-            let resp = ui.interact(r, id, Sense::click());
+            let hit = Rect::from_center_size(r.center(), Vec2::new(r.width(), r.height().max(48.0)));
+            let resp = ui.interact(hit, id, Sense::click());
             let selected = *key == active;
             let hov = crate::motion::hover(ui.ctx(), id.with("hov"), resp.hovered());
             let press = crate::motion::press(ui.ctx(), id.with("press"), resp.is_pointer_button_down_on());
@@ -1020,12 +1036,7 @@ impl Editor {
         };
         let screen = ctx.content_rect();
         let pal = palette();
-        let w = screen.width().min(330.0).max(260.0);
-        let h = 196.0f32.min(screen.height() - 20.0).max(160.0);
-        let x = (anchor.max.x - w).clamp(screen.min.x + 10.0, (screen.max.x - w - 10.0).max(screen.min.x + 10.0));
-        let below = anchor.max.y + 9.0;
-        let y = if below + h <= screen.max.y - 8.0 { below } else { (anchor.min.y - h - 9.0).max(screen.min.y + 8.0) };
-        let target = Rect::from_min_size(Pos2::new(x, y), Vec2::new(w, h));
+        let target = activity_target(screen, anchor);
         let exit = self.start.notifications_exit.map(|at| (at.elapsed().as_secs_f32() / 0.16).clamp(0.0, 1.0));
         if exit == Some(1.0) {
             self.start.notifications_open = false;
@@ -1070,16 +1081,18 @@ impl Editor {
                 let busy = self.start.busy() || self.cloud.busy() || self.game.account.busy();
                 let error = self.cloud.open_error.clone().or(self.start.url_error.clone());
                 let ruppy_attention = self.ruppy.notice().is_some();
+                let tr = |text: &str| rustudio_core::i18n::t(text).into_owned();
                 let (icon, headline, detail, color) = if let Some(err) = error {
-                    ("alert-triangle", "Something needs attention".to_string(), err, pal.warning)
+                    ("alert-triangle", tr("Something needs attention"), err, pal.warning)
                 } else if ruppy_attention {
-                    ("ruppy", "Ruppy needs your attention".to_string(), "Open Chat to review the latest update.".to_string(), LAVENDER)
+                    ("ruppy", tr("Ruppy needs your attention"), tr("Open Chat to review the latest update."), LAVENDER)
                 } else if busy {
-                    ("refresh", "Syncing your workspace".to_string(), "Projects and account details are updating.".to_string(), LAVENDER)
+                    ("refresh", tr("Syncing your workspace"), tr("Projects and account details are updating."), LAVENDER)
                 } else {
-                    ("circle-check", "You're all caught up".to_string(), "Project and account activity will appear here.".to_string(), GREEN)
+                    ("circle-check", tr("You're all caught up"), tr("Project and account activity will appear here."), GREEN)
                 };
-                let body = Rect::from_min_max(panel.min + Vec2::new(14.0, 52.0), Pos2::new(panel.max.x - 14.0, panel.min.y + 124.0));
+                let body_bottom = (panel.max.y - 60.0).min(panel.min.y + 124.0);
+                let body = Rect::from_min_max(panel.min + Vec2::new(14.0, 52.0), Pos2::new(panel.max.x - 14.0, body_bottom));
                 p.rect_filled(body, CornerRadius::same(13), pal.card);
                 crate::plush::paint(&p, Rect::from_center_size(body.left_center() + Vec2::new(22.0, 0.0), Vec2::splat(24.0)), icon, color);
                 let tx = body.min.x + 44.0;
@@ -1133,9 +1146,7 @@ impl Editor {
         let enter = crate::motion::spring(open_t);
         let phase = close_t.map_or(enter, |t| 1.0 - t * t);
         let scrim = close_t.map_or(crate::motion::ease_out(open_t), |t| 1.0 - t) * 0.68;
-        let w = screen.width().min(410.0).max(280.0);
-        let h = screen.height().min(272.0).max(220.0);
-        let target = Rect::from_center_size(screen.center(), Vec2::new(w, h));
+        let target = coming_soon_target(screen);
         let r = super::lerp_rect(modal.origin, target, phase.max(0.0));
         let interactive = close_t.is_none() && open_t >= 0.62;
         if close_t.is_some() || open_t < 1.0 {
@@ -1165,32 +1176,40 @@ impl Editor {
                 let content_alpha = crate::motion::progress((open_t - 0.18).max(0.0), 0.24) * close_t.map_or(1.0, |t| 1.0 - t);
                 let mut cp = p.clone();
                 cp.set_opacity(content_alpha);
-                let tile = Rect::from_center_size(Pos2::new(r.center().x, r.min.y + 55.0), Vec2::splat(58.0));
+                let short_sheet = r.height() < 250.0;
+                let tile_side = if short_sheet { 44.0 } else { 58.0 };
+                let tile = Rect::from_center_size(Pos2::new(r.center().x, r.min.y + if short_sheet { 38.0 } else { 55.0 }), Vec2::splat(tile_side));
                 crate::motion::radial_glow(&cp, tile.center(), 70.0, VIOLET, 0.24);
-                cp.rect_filled(tile, CornerRadius::same(18), Color32::from_rgb(0x31, 0x27, 0x59));
-                cp.rect_stroke(tile, CornerRadius::same(18), Stroke::new(1.0, Color32::from_rgba_unmultiplied(0xc1, 0xae, 0xff, 88)), egui::StrokeKind::Inside);
-                crate::plush::paint(&cp, tile.shrink(13.0), modal.kind.icon(), LAVENDER);
+                cp.rect_filled(tile, CornerRadius::same(if short_sheet { 14 } else { 18 }), Color32::from_rgb(0x31, 0x27, 0x59));
+                cp.rect_stroke(tile, CornerRadius::same(if short_sheet { 14 } else { 18 }), Stroke::new(1.0, Color32::from_rgba_unmultiplied(0xc1, 0xae, 0xff, 88)), egui::StrokeKind::Inside);
+                crate::plush::paint(&cp, tile.shrink(if short_sheet { 10.0 } else { 13.0 }), modal.kind.icon(), LAVENDER);
                 cp.text(
-                    Pos2::new(r.center().x, r.min.y + 106.0),
+                    Pos2::new(r.center().x, r.min.y + if short_sheet { 74.0 } else { 106.0 }),
                     egui::Align2::CENTER_CENTER,
                     rustudio_core::i18n::t("Coming soon"),
                     crate::display::semibold(11.0),
                     LAVENDER,
                 );
-                let title = format!("{} {}", rustudio_core::i18n::t(modal.kind.title()), rustudio_core::i18n::t("is on its way"));
-                cp.text(Pos2::new(r.center().x, r.min.y + 135.0), egui::Align2::CENTER_CENTER, title, crate::display::extrabold(21.0), TEXT);
-                let body_width = r.width() - 58.0;
-                let body_font = crate::display::regular(12.0);
+                let title = rustudio_core::i18n::t("{title} is on its way").replace("{title}", &rustudio_core::i18n::t(modal.kind.title()));
+                cp.text(
+                    Pos2::new(r.center().x, r.min.y + if short_sheet { 96.0 } else { 135.0 }),
+                    egui::Align2::CENTER_CENTER,
+                    title,
+                    crate::display::extrabold(if short_sheet { 18.0 } else { 21.0 }),
+                    TEXT,
+                );
+                let body_width = r.width() - if short_sheet { 36.0 } else { 58.0 };
+                let body_font = crate::display::regular(if short_sheet { 11.0 } else { 12.0 });
                 let galley = cp.layout(
                     rustudio_core::i18n::t(modal.kind.body()).into_owned(),
                     body_font,
                     MUTED,
                     body_width,
                 );
-                cp.galley(Pos2::new(r.center().x - body_width * 0.5, r.min.y + 155.0), galley, MUTED);
+                cp.galley(Pos2::new(r.center().x - body_width * 0.5, r.min.y + if short_sheet { 116.0 } else { 155.0 }), galley, MUTED);
                 let btn_w = 132.0;
-                let btn_h = 36.0;
-                let btn_r = Rect::from_center_size(Pos2::new(r.center().x, r.max.y - 29.0), Vec2::new(btn_w, btn_h));
+                let btn_h = if short_sheet { 32.0 } else { 36.0 };
+                let btn_r = Rect::from_center_size(Pos2::new(r.center().x, r.max.y - if short_sheet { 23.0 } else { 29.0 }), Vec2::new(btn_w, btn_h));
                 let id = egui::Id::new("start_coming_soon_done");
                 let resp = ui.interact(btn_r, id, if interactive { Sense::click() } else { Sense::hover() });
                 let hov = crate::motion::hover(ctx, id.with("hov"), interactive && resp.hovered());
@@ -1240,6 +1259,38 @@ struct QuickCard {
 enum HomeProject {
     Cloud(RecentPlace),
     File(PathBuf),
+}
+
+fn hero_height(width: f32, scale: f32) -> f32 {
+    // Preserve the supplied 1561×374 art whenever the viewport allows it.
+    (width * 374.0 / 1561.0).clamp(126.0 * scale, 292.0 * scale)
+}
+
+fn quick_card_height(width: f32, scale: f32) -> f32 {
+    (width / 2.12).clamp(92.0 * scale, 124.0 * scale)
+}
+
+fn activity_target(screen: Rect, anchor: Rect) -> Rect {
+    let w = (screen.width() - 20.0).clamp(260.0, 330.0);
+    let h = (screen.height() - 16.0).clamp(160.0, 196.0);
+    let min_x = screen.min.x + 10.0;
+    let max_x = (screen.max.x - w - 10.0).max(min_x);
+    let x = (anchor.max.x - w).clamp(min_x, max_x);
+    let below = anchor.max.y + 9.0;
+    let min_y = screen.min.y + 8.0;
+    let max_y = (screen.max.y - h - 8.0).max(min_y);
+    let y = if below + h <= screen.max.y - 8.0 {
+        below.clamp(min_y, max_y)
+    } else {
+        (anchor.min.y - h - 9.0).clamp(min_y, max_y)
+    };
+    Rect::from_min_size(Pos2::new(x, y), Vec2::new(w, h))
+}
+
+fn coming_soon_target(screen: Rect) -> Rect {
+    let w = (screen.width() - 24.0).clamp(280.0, 410.0);
+    let h = (screen.height() - 24.0).clamp(220.0, 272.0);
+    Rect::from_center_size(screen.center(), Vec2::new(w, h))
 }
 
 fn home_columns(ui: &egui::Ui) -> usize {
@@ -1300,7 +1351,7 @@ fn section_heading(ui: &mut egui::Ui, key: &'static str, title: &'static str, ac
 fn quick_card(ui: &mut egui::Ui, card: &QuickCard, w: f32, index: usize) -> (Rect, egui::Response) {
     let m = crate::start_fx::metrics();
     let s = m.scale;
-    let h = 92.0 * s;
+    let h = quick_card_height(w, s);
     let (r, resp) = ui.allocate_exact_size(Vec2::new(w, h), Sense::click());
     let id = egui::Id::new(("start_quick_card", card.key));
     let hov = crate::motion::hover(ui.ctx(), id.with("hov"), resp.hovered());
@@ -1328,7 +1379,9 @@ fn quick_card(ui: &mut egui::Ui, card: &QuickCard, w: f32, index: usize) -> (Rec
     );
     crate::motion::radial_glow(&p, Pos2::new(draw.min.x + 34.0 * s, draw.min.y + 24.0 * s), 56.0 * s, VIOLET, 0.11 + 0.08 * hov);
     p.rect_filled(Rect::from_min_max(draw.min + Vec2::new(14.0, 1.0), Pos2::new(draw.max.x - 14.0, draw.min.y + 1.6)), CornerRadius::same(1), Color32::from_white_alpha(18));
-    let icon_r = Rect::from_min_size(draw.min + Vec2::new(18.0 * s, 13.0 * s - 1.5 * hov), Vec2::splat(30.0 * s));
+    let icon_side = 35.0 * s;
+    let icon_top = 13.0 * s + (h - 92.0 * s).max(0.0) * 0.25;
+    let icon_r = Rect::from_min_size(draw.min + Vec2::new(18.0 * s, icon_top - 1.5 * hov), Vec2::splat(icon_side));
     p.add(egui::epaint::Shadow {
         offset: [0, 3],
         blur: 7,
@@ -1397,7 +1450,7 @@ fn new_project_card(ui: &mut egui::Ui, w: f32, h: f32) -> egui::Response {
     resp
 }
 
-fn project_dots(ui: &mut egui::Ui, card: Rect, salt: impl std::hash::Hash) -> egui::Response {
+fn project_dots(ui: &mut egui::Ui, card: Rect, salt: impl std::hash::Hash + std::fmt::Debug) -> egui::Response {
     let s = crate::start_fx::metrics().scale;
     let r = Rect::from_center_size(Pos2::new(card.max.x - 19.0 * s, card.max.y - 16.0 * s), Vec2::splat(27.0 * s));
     let resp = ui.interact(r, ui.id().with(salt), Sense::click());
@@ -1421,7 +1474,7 @@ fn small_action(ui: &mut egui::Ui, r: Rect, icon: &str, label: &str, enabled: bo
     let tw = p.layout_no_wrap(label.to_string(), font.clone(), TEXT).size().x;
     let x = draw.center().x - (tw + 20.0) * 0.5;
     crate::plush::paint(p, Rect::from_center_size(Pos2::new(x + 7.0, draw.center().y), Vec2::splat(14.0)), icon, LAVENDER);
-    p.text(Pos2::new(x + 20.0, draw.center().y), egui::Align2::LEFT_CENTER, label, font, if enabled { TEXT } else { DIM });
+    p.text(Pos2::new(x + 20.0, draw.center().y), egui::Align2::LEFT_CENTER, rustudio_core::i18n::t(label), font, if enabled { TEXT } else { DIM });
     if enabled && resp.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
@@ -1439,6 +1492,43 @@ mod tests {
             assert!(kind.body().len() > 40);
             assert!(crate::plush::has(kind.icon()), "missing icon {}", kind.icon());
         }
+    }
+
+    #[test]
+    fn scoped_home_skin_restores_style_and_nested_marker() {
+        let ctx = Context::default();
+        let original = ctx.global_style();
+        ctx.data_mut(|d| d.insert_temp(egui::Id::new("rforge_home_skin_active"), false));
+        {
+            let _outer = style_scope(&ctx);
+            assert_eq!(palette_for(&ctx).start_canvas, INK);
+            {
+                let _inner = style_scope(&ctx);
+                assert_eq!(palette_for(&ctx).start_canvas, INK);
+            }
+            assert_eq!(palette_for(&ctx).start_canvas, INK, "inner drop must preserve the outer scope");
+        }
+        assert!(Arc::ptr_eq(&original, &ctx.global_style()), "the exact editor Style must be restored");
+        let active = ctx.data(|d| d.get_temp::<bool>(egui::Id::new("rforge_home_skin_active")).unwrap_or(false));
+        assert!(!active, "the previous skin marker must be restored");
+    }
+
+    #[test]
+    fn dashboard_cards_keep_the_reference_art_proportions() {
+        assert!((hero_height(1561.0, 1.0) - 374.0).abs() < 0.01);
+        assert!((hero_height(100.0, 0.78) - 126.0 * 0.78).abs() < 0.01);
+        assert!(quick_card_height(388.0, 1.28) >= 158.0);
+        assert!(quick_card_height(180.0, 0.78) >= 72.0);
+    }
+
+    #[test]
+    fn overlays_stay_inside_compact_landscape_bounds() {
+        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(320.0, 240.0));
+        let anchor = Rect::from_min_size(Pos2::new(270.0, 6.0), Vec2::splat(34.0));
+        let activity = activity_target(screen, anchor);
+        let coming = coming_soon_target(screen);
+        assert!(screen.contains_rect(activity), "activity escaped screen: {activity:?}");
+        assert!(screen.contains_rect(coming), "coming soon escaped screen: {coming:?}");
     }
 
     #[test]

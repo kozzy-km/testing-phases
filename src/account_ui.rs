@@ -207,9 +207,9 @@ impl Editor {
     /// ID, and Settings.
     fn account_popover(&mut self, ctx: &egui::Context) {
         let on_start = self.start.visible;
-        let w = if on_start { 344.0 } else { 316.0 };
         let button = self.ui_rects.get("account").copied();
         let screen = crate::ui_bounds::window_rect(ctx);
+        let w = (if on_start { 344.0 } else { 316.0 }).min((screen.width() - 16.0).max(240.0));
         // Anchor to the button itself and right-align to it: the Start
         // Page and editor avatars sit at the top, so the menu opens
         // downward. With no button on screen (the first-launch
@@ -1155,7 +1155,7 @@ fn shells_row(ui: &mut egui::Ui, remaining: Option<i64>) -> egui::Response {
     );
     if let Some(remaining) = remaining {
         let font = crate::display::semibold(10.5);
-        let label = format!("{} today", remaining);
+        let label = t("{n} today").replace("{n}", &remaining.to_string());
         let tw = p.layout_no_wrap(label.clone(), font.clone(), pal.accent).size().x;
         let chip = egui::Rect::from_center_size(egui::pos2(draw.max.x - 12.0 - (tw + 18.0) * 0.5, draw.center().y), egui::vec2(tw + 18.0, 23.0));
         p.rect_filled(chip, egui::CornerRadius::same(12), crate::motion::mix(pal.accent_soft, pal.pill_hover, 0.35 * hov));

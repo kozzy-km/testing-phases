@@ -896,7 +896,7 @@ jobs:
       - name: Capture Start Page and Profile in desktop and landscape-phone sizes
         run: |
           set -euo pipefail
-          for size in 1265x900 1080x660; do
+          for size in 1265x900 1080x660 800x360; do
             out="harness/start-shots-${size}"
             mkdir -p "$out"
             timeout 240s xvfb-run -a -s "-screen 0 1600x1000x24" \
@@ -1177,7 +1177,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shot: [ruppy-chat, ruppy-approval, ruppy-question, ruppy-settings, floating-entrance, floating-collapse, floating-expanded, start-home, start-profile, start-marketplace, start-learn, start-activity, compact-start-home, compact-start-profile]
+        shot: [ruppy-chat, ruppy-approval, ruppy-question, ruppy-settings, floating-entrance, floating-collapse, floating-expanded, start-home, start-profile, start-marketplace, start-learn, start-activity, compact-start-home, compact-start-profile, phone-start-home, phone-start-profile, phone-start-marketplace, phone-start-activity]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
@@ -1195,6 +1195,7 @@ jobs:
           case "$shot" in
             floating-*) shots_dir=harness/floating-shots ;;
             compact-start-*) shots_dir=harness/start-shots-1080x660; shot="${shot#compact-}" ;;
+            phone-start-*) shots_dir=harness/start-shots-800x360; shot="${shot#phone-}" ;;
             start-*) shots_dir=harness/start-shots-1265x900 ;;
           esac
           python3 tools/ci/export-png-annotations.py "$shots_dir" "$shot"
