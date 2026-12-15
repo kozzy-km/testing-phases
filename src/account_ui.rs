@@ -1388,7 +1388,7 @@ mod tests {
                         egui::ScrollArea::vertical()
                             .auto_shrink([true, true])
                             .max_height(max_h)
-                            .show(|ui| {
+                            .show(ui, |ui| {
                                 ui.allocate_exact_size(Vec2::new(320.0, 460.0), egui::Sense::hover());
                             });
                     })
