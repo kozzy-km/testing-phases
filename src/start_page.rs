@@ -141,6 +141,85 @@ pub struct StartPage {
     notifications_exit: Option<std::time::Instant>,
 }
 
+/// Small procedural thumbnails used only by the offline Start Page capture.
+/// They exercise real texture loading and cover-cropping without network art.
+fn preview_project_art(index: usize) -> egui::ColorImage {
+    const N: usize = 192;
+    let skies = [
+        ([38, 30, 92], [118, 75, 190], [44, 30, 80]),
+        ([36, 52, 96], [238, 142, 112], [69, 46, 83]),
+        ([30, 82, 132], [113, 199, 226], [43, 71, 93]),
+    ];
+    let [top, bottom, ground] = skies[index % skies.len()];
+    let lerp = |a: [u8; 3], b: [u8; 3], t: f32| {
+        let c = |k: usize| (a[k] as f32 + (b[k] as f32 - a[k] as f32) * t).round() as u8;
+        Color32::from_rgb(c(0), c(1), c(2))
+    };
+    let mut pixels = vec![Color32::BLACK; N * N];
+    for y in 0..N {
+        for x in 0..N {
+            let xf = x as f32;
+            let yf = y as f32;
+            let ridge = 122.0 + (xf * 0.034 + index as f32).sin() * 17.0;
+            let mut color = if yf > ridge {
+                lerp(ground, [20, 18, 42], ((yf - ridge) / 80.0).clamp(0.0, 1.0))
+            } else {
+                lerp(top, bottom, yf / N as f32)
+            };
+            let sun = (xf - 145.0).powi(2) + (yf - 42.0).powi(2);
+            if sun < 19.0_f32.powi(2) {
+                color = Color32::from_rgb(255, 226, 174);
+            }
+            pixels[y * N + x] = color;
+        }
+    }
+    match index % 3 {
+        0 => {
+            for (i, color) in [[236, 92, 170], [101, 210, 235], [255, 199, 92], [163, 119, 255]].into_iter().enumerate() {
+                let x = 16 + i * 43;
+                let y = 142 - i * 18;
+                preview_block(&mut pixels, x, y, x + 34, y + 13, Color32::from_rgb(color[0], color[1], color[2]));
+            }
+        }
+        1 => {
+            preview_block(&mut pixels, 42, 89, 150, 164, Color32::from_rgb(244, 196, 151));
+            preview_block(&mut pixels, 34, 78, 158, 96, Color32::from_rgb(132, 61, 94));
+            preview_block(&mut pixels, 82, 125, 108, 164, Color32::from_rgb(91, 53, 76));
+            for x in [53, 118] {
+                preview_block(&mut pixels, x, 106, x + 22, 128, Color32::from_rgb(255, 226, 135));
+            }
+        }
+        _ => {
+            for y in 105..N {
+                let half = 14 + (y - 105) * 3 / 4;
+                for x in (96 - half)..(96 + half) {
+                    pixels[y * N + x] = Color32::from_rgb(50, 52, 74);
+                }
+                if (y / 13) % 2 == 0 {
+                    preview_block(&mut pixels, 94, y, 98, (y + 8).min(N), Color32::from_rgb(246, 224, 157));
+                }
+            }
+            preview_block(&mut pixels, 72, 130, 120, 153, Color32::from_rgb(236, 89, 128));
+            preview_block(&mut pixels, 80, 123, 112, 134, Color32::from_rgb(178, 225, 245));
+        }
+    }
+    egui::ColorImage::new([N, N], pixels)
+}
+
+fn preview_block(pixels: &mut [Color32], x0: usize, y0: usize, x1: usize, y1: usize, color: Color32) {
+    const N: usize = 192;
+    let rim = Color32::from_rgb(
+        color.r().saturating_add((255 - color.r()) / 4),
+        color.g().saturating_add((255 - color.g()) / 4),
+        color.b().saturating_add((255 - color.b()) / 4),
+    );
+    for y in y0.min(N)..y1.min(N) {
+        for x in x0.min(N)..x1.min(N) {
+            pixels[y * N + x] = if y == y0 { rim } else { color };
+        }
+    }
+}
+
 fn is_stale_default_place_name(name: &str, place_id: u64) -> bool {
     let trimmed = name.trim();
     trimmed.is_empty()
@@ -471,6 +550,106 @@ impl Editor {
         self.start.url_error = None;
     }
 
+    /// Offline Start Page fixtures for `RUSTUDIO_UI_SHOTS=start`. Everything
+    /// lives under the capture directory and is labelled as preview content;
+    /// a normal launch never enters this path or touches these caches.
+    pub(crate) fn begin_start_ui_preview(&mut self, ctx: &egui::Context, root: &std::path::Path, destination: &str) {
+        use rustudio_account::cloud::{CloudOrigin, PlaceCache, RecentPlace};
+
+        const USER_ID: u64 = 9_100_000_001;
+        self.game.account.begin_ui_preview(ctx, USER_ID, "preview_builder", "Preview Builder");
+        self.ruppy.begin_ui_preview("Preview Builder");
+        self.ruppy.open = false;
+        self.ui.recent.clear();
+        self.show_start_page();
+        self.start.open_page("home");
+        self.start.loaded_signed_in = true;
+        self.start.templates = templates::measured();
+        self.start.templates_asked = true;
+        self.start.groups = Some(Ok(Vec::new()));
+        self.start.lists.clear();
+        self.start.hero_slide = 0;
+        self.start.quick_expanded = false;
+        self.start.card_open = None;
+        self.start.coming_soon = None;
+        self.start.notifications_open = false;
+        self.start.notifications_at = None;
+        self.start.notifications_exit = None;
+        self.start.url_error = None;
+        self.cloud.open_error = None;
+        self.game.account.open = destination == "profile";
+
+        let cache_root = root.join("start-preview-places");
+        let _ = std::fs::create_dir_all(&cache_root);
+        self.cloud.cache = PlaceCache { root: cache_root.clone() };
+        let fixtures = [
+            (9_100_001, 9_100_011, "Prism Park Obby", 2 * 60 * 60),
+            (9_100_002, 9_100_012, "Moonlight Café", 26 * 60 * 60),
+            (9_100_003, 9_100_013, "Skyline Sprint", 4 * 24 * 60 * 60),
+        ];
+        let now = unix_now();
+        let recent: Vec<RecentPlace> = fixtures
+            .iter()
+            .map(|&(universe_id, place_id, name, age)| RecentPlace {
+                origin: CloudOrigin {
+                    universe_id,
+                    place_id,
+                    version: 1,
+                    name: name.into(),
+                    experience: name.into(),
+                    root_place_id: place_id,
+                    creator_id: USER_ID,
+                    creator_type: CreatorKind::User,
+                    creator_name: "preview_builder".into(),
+                    team_create: Some(false),
+                    local_copy: false,
+                },
+                opened_at: now.saturating_sub(age),
+            })
+            .collect();
+        if let Ok(json) = serde_json::to_vec_pretty(&recent) {
+            let _ = std::fs::write(cache_root.join("recent.json"), json);
+        }
+        for (index, (universe_id, _, _, _)) in fixtures.iter().copied().enumerate() {
+            if !self.start.icons.contains_key(&universe_id) {
+                let texture = ctx.load_texture(
+                    format!("start-preview-project-{universe_id}"),
+                    preview_project_art(index),
+                    egui::TextureOptions::LINEAR,
+                );
+                self.start.icons.insert(universe_id, texture);
+            }
+            self.start.icons_asked.insert(universe_id);
+        }
+
+        let settled = std::time::Instant::now() - std::time::Duration::from_secs(1);
+        match destination {
+            "marketplace" | "learn" => {
+                let kind = if destination == "marketplace" {
+                    home::ComingSoonKind::Marketplace
+                } else {
+                    home::ComingSoonKind::Learn
+                };
+                self.start.coming_soon = Some(home::ComingSoon {
+                    kind,
+                    origin: Rect::from_center_size(ctx.content_rect().center(), Vec2::new(180.0, 84.0)),
+                    opened_at: settled,
+                    closing_at: None,
+                });
+            }
+            "activity" => {
+                self.cloud.open_error = Some(
+                    "Preview fixture: Roblox is unreachable. Local projects remain available.".into(),
+                );
+                self.start.notifications_open = true;
+                self.start.notifications_at = Some(settled);
+            }
+            _ => {}
+        }
+        crate::motion::mark_ui_anim(ctx);
+        ctx.request_repaint();
+    }
+
     /// Refreshes Start Page experience lists in the background if they have
     /// already been loaded for the signed-in account.
     pub fn refresh_start_page_lists(&mut self) {
@@ -755,7 +934,10 @@ impl Editor {
             return false;
         }
         let ctx = ui.ctx().clone();
-        self.game.account.restore();
+        let offline_start_shots = std::env::var("RUSTUDIO_UI_SHOTS").as_deref() == Ok("start");
+        if !offline_start_shots && std::env::var_os("RUSTUDIO_NO_SESSION").is_none() {
+            self.game.account.restore();
+        }
         let arrived = self.start.poll(&ctx);
         if !arrived.is_empty() {
             let _ = self.cloud.cache.sync_experience_names(&arrived);
@@ -768,7 +950,7 @@ impl Editor {
             });
             crate::group_icons::request(&ctx, &self.cloud.endpoints.thumbnails, shown);
         }
-        if !self.start.templates_asked {
+        if !self.start.templates_asked && !offline_start_shots {
             self.start_templates();
         }
         if self.start.opened_custom.is_some() {

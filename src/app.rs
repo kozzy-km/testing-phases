@@ -6136,6 +6136,11 @@ impl RustudioApp {
                 ed.harness_tick(&ctx);
                 ctx.request_repaint();
             }
+            // Start Page returns before the editor's finish_frame, so its
+            // capture state machine must be advanced on this branch too.
+            if ed.harness.ui_shots.is_some() {
+                ed.ui_shots_tick(&ctx);
+            }
             if ed.game.account.busy() || ed.game.assets.busy() {
                 ctx.request_repaint();
             }

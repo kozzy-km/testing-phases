@@ -332,7 +332,7 @@ impl Editor {
         if bell_resp.hovered() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
         }
-        bell_resp.on_hover_text(rustudio_core::i18n::t("Activity"));
+        bell_resp.clone().on_hover_text(rustudio_core::i18n::t("Activity"));
         self.ui_rects.insert("start.bell", bell_r);
         if bell_resp.clicked() {
             todo.push(Do::ToggleNotifications);
@@ -365,7 +365,7 @@ impl Editor {
         if avatar_resp.hovered() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
         }
-        avatar_resp.on_hover_text(rustudio_core::i18n::t("Roblox account"));
+        avatar_resp.clone().on_hover_text(rustudio_core::i18n::t("Roblox account"));
         self.ui_rects.insert("account", hit);
         if avatar_resp.clicked() {
             todo.push(Do::Account);
@@ -618,7 +618,7 @@ impl Editor {
         if next.hovered() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
         }
-        next.on_hover_text(rustudio_core::i18n::t("Next highlight"));
+        next.clone().on_hover_text(rustudio_core::i18n::t("Next highlight"));
         if next.clicked() {
             todo.push(Do::Hero((slide + 1) % 4));
         }
@@ -1271,7 +1271,7 @@ fn section_heading(ui: &mut egui::Ui, key: &'static str, title: &'static str, ac
     let s = crate::start_fx::metrics().scale;
     let h = 28.0 * s;
     let (r, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), h), Sense::hover());
-    let p = ui.painter().clone();
+    let mut p = ui.painter().clone();
     let enter = crate::start_fx::entrance(ui.ctx(), 2);
     p.set_opacity(enter);
     p.text(
@@ -1400,7 +1400,7 @@ fn new_project_card(ui: &mut egui::Ui, w: f32, h: f32) -> egui::Response {
 fn project_dots(ui: &mut egui::Ui, card: Rect, salt: impl std::hash::Hash) -> egui::Response {
     let s = crate::start_fx::metrics().scale;
     let r = Rect::from_center_size(Pos2::new(card.max.x - 19.0 * s, card.max.y - 16.0 * s), Vec2::splat(27.0 * s));
-    let resp = ui.interact(r, egui::Id::new(salt), Sense::click());
+    let resp = ui.interact(r, ui.id().with(salt), Sense::click());
     if resp.hovered() {
         ui.painter().circle_filled(r.center(), r.width() * 0.45, Color32::from_white_alpha(22));
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);

@@ -76,6 +76,8 @@ pub struct Account {
     /// at launch never arm this, so restarts stay quiet.
     pub success_at: Option<std::time::Instant>,
     success_pending: bool,
+    /// Offline fixtures installed by `--ui-shots`; never set interactively.
+    ui_preview: bool,
 }
 
 /// What the Quick Sign-in job shares with the panel: the code to show, a
@@ -127,11 +129,56 @@ impl Account {
             quick: None,
             success_at: None,
             success_pending: false,
+            ui_preview: false,
         }
     }
 
     pub fn busy(&self) -> bool {
         self.jobs > 0
+    }
+
+    /// True only for the offline chrome-capture account installed by
+    /// `--ui-shots`. Network headshot lookups must stay disabled for it.
+    pub fn is_ui_preview(&self) -> bool {
+        self.ui_preview
+    }
+
+    /// Installs a deterministic, signed-in-looking profile for `--ui-shots`.
+    /// No cookie, client, keyring or disk state is touched: `restored` and the
+    /// requested-head set keep both session restore and avatar fetches quiet.
+    pub fn begin_ui_preview(&mut self, ctx: &egui::Context, id: u64, name: &str, display_name: &str) {
+        let profile = Profile {
+            id,
+            name: name.to_string(),
+            display_name: display_name.to_string(),
+        };
+        self.profile = Some(profile);
+        self.config = Some(AccountConfig {
+            accounts: vec![SavedAccount {
+                id,
+                name: name.to_string(),
+                display_name: display_name.to_string(),
+            }],
+            ..AccountConfig::default()
+        });
+        self.client = Arc::new(Mutex::new(None));
+        self.state = SessionState::SignedIn(name.to_string());
+        self.user = Some(id);
+        self.restored = true;
+        self.avatar_requested = true;
+        self.jobs = 0;
+        self.adding = false;
+        self.quick = None;
+        self.ui_preview = true;
+        self.heads_asked.insert(id);
+        let img = image::load_from_memory(include_bytes!("../../../assets/ruppy/ruppy_ready.png"))
+            .expect("embedded Ruppy preview head")
+            .thumbnail(96, 96)
+            .to_rgba8();
+        let size = [img.width() as usize, img.height() as usize];
+        let image = egui::ColorImage::from_rgba_unmultiplied(size, img.as_raw());
+        let texture = ctx.load_texture(format!("account-preview-head-{id}"), image, egui::TextureOptions::LINEAR);
+        self.heads.insert(id, texture);
     }
 
     pub(crate) fn play_copy(&self) -> Self {

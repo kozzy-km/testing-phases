@@ -153,8 +153,10 @@ impl Editor {
         }
         if self.game.account.signed_in() || self.game.account.open {
             self.game.account.heads(ctx);
-            if let Some(id) = self.game.account.user_id() {
-                let _ = poll_circular_headshot(ctx, id);
+            if !self.game.account.is_ui_preview() {
+                if let Some(id) = self.game.account.user_id() {
+                    let _ = poll_circular_headshot(ctx, id);
+                }
             }
         }
         if !self.game.account.open && popover_closing_elapsed().is_none() {
@@ -326,6 +328,7 @@ impl Editor {
                 .inner;
         })
         .expect("account popup is open");
+        self.ui_rects.insert("account.popover", shown.response.rect);
         // Click outside (not on the button, which toggles) or Esc closes it.
         if exit.is_none() {
             let outside = ctx.input(|i| {
@@ -900,7 +903,12 @@ impl Editor {
         let fill = if signed { pal.accent } else { pal.pill_bg };
         ui.painter().circle_filled(r.center(), r.width() * 0.5, fill);
         if let Some(id) = self.game.account.user_id() {
-            if let Some(tex) = poll_circular_headshot(ui.ctx(), id)
+            let circular = if self.game.account.is_ui_preview() {
+                None
+            } else {
+                poll_circular_headshot(ui.ctx(), id)
+            };
+            if let Some(tex) = circular
                 .or_else(|| self.game.account.head_texture(id).cloned())
             {
                 egui::Image::new(&tex).corner_radius(r.width() * 0.5).paint_at(ui, r);

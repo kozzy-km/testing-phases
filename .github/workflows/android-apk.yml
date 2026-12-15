@@ -893,6 +893,25 @@ jobs:
             target/debug/rustudio --demo --ui-shots harness/floating-shots --window 1265x900 \
             2>&1 | tee harness/floating-ui-shots.log
 
+      - name: Capture Start Page and Profile in desktop and landscape-phone sizes
+        run: |
+          set -euo pipefail
+          for size in 1265x900 1080x660; do
+            out="harness/start-shots-${size}"
+            mkdir -p "$out"
+            timeout 240s xvfb-run -a -s "-screen 0 1600x1000x24" \
+              env RUSTUDIO_UI_SHOTS=start RUSTUDIO_START_PAGE=home \
+              RUSTUDIO_NO_SESSION=1 RUSTUDIO_NO_RECENT=1 \
+              target/debug/rustudio --ui-shots "$out" --window "$size" \
+              2>&1 | tee "harness/start-ui-shots-${size}.log"
+            for shot in home profile marketplace learn activity; do
+              test -s "$out/start-${shot}.png" || {
+                echo "::error::Missing Start Page capture $out/start-${shot}.png"
+                exit 1
+              }
+            done
+          done
+
       - name: Run real-Editor Ruppy transaction, sandbox and Play regression
         run: |
           set -euo pipefail
@@ -1158,7 +1177,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shot: [ruppy-chat, ruppy-approval, ruppy-question, ruppy-settings, floating-entrance, floating-collapse, floating-expanded]
+        shot: [ruppy-chat, ruppy-approval, ruppy-question, ruppy-settings, floating-entrance, floating-collapse, floating-expanded, start-home, start-profile, start-marketplace, start-learn, start-activity, compact-start-home, compact-start-profile]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
@@ -1172,10 +1191,13 @@ jobs:
         run: |
           set -euo pipefail
           shots_dir=harness/shots
-          case "${{ matrix.shot }}" in
+          shot="${{ matrix.shot }}"
+          case "$shot" in
             floating-*) shots_dir=harness/floating-shots ;;
+            compact-start-*) shots_dir=harness/start-shots-1080x660; shot="${shot#compact-}" ;;
+            start-*) shots_dir=harness/start-shots-1265x900 ;;
           esac
-          python3 tools/ci/export-png-annotations.py "$shots_dir" "${{ matrix.shot }}"
+          python3 tools/ci/export-png-annotations.py "$shots_dir" "$shot"
 
   build-arch:
     name: Build Native Lib (${{ matrix.arch }})
