@@ -1211,12 +1211,7 @@ impl Editor {
             e.closing_at = Some(now);
         }
         // Where the sheet rests when open.
-        let avail_w = (canvas.width() - 28.0).max(280.0);
-        let avail_h = (canvas.height() - 20.0).max(220.0);
-        let target = Rect::from_center_size(
-            canvas.center(),
-            Vec2::new(avail_w.min(600.0).max(360.0), avail_h.min(396.0).max(258.0)),
-        );
+        let target = expanded_card_target(canvas);
         let rect = lerp_rect(e.origin, target, param.max(0.0));
         // The sheet is a click blocker: taps on it must not fall through
         // to the veil (which would close the card mid-tap). Buttons get
@@ -1239,7 +1234,9 @@ impl Editor {
         let body = crate::motion::mix(pal.start_card, pal.card, 0.30);
         p.rect_filled(rect, CornerRadius::same(corner), body);
         // ---- Hero art, top 53% ----------------------------------------
-        let hero_h = rect.height() * 0.53;
+        // Compact landscape still needs a separate metadata band between the
+        // art and the action row; reserve it before giving height to the art.
+        let hero_h = rect.height() * if rect.height() < 300.0 { 0.43 } else { 0.53 };
         let hero = Rect::from_min_size(rect.min, Vec2::new(rect.width(), hero_h));
         match e.icon {
             Some(t) => {
@@ -1267,40 +1264,43 @@ impl Editor {
             p.text(b.min + Vec2::new(22.0, 9.5), egui::Align2::LEFT_CENTER, "Team Create", crate::display::semibold(10.0), Color32::WHITE);
         }
         // ---- Facts strip ------------------------------------------------
-        let body_min_y = hero.max.y + 12.0;
-        // One quiet line: when it was touched.
-        let sub_font = crate::display::regular(12.0);
-        let sub_elided = elide(&p, &e.sub, &sub_font, (rect.width() - 32.0).max(60.0));
-        p.text(Pos2::new(rect.min.x + 16.0, body_min_y + 8.0), egui::Align2::LEFT_CENTER, sub_elided, sub_font, pal.text_muted);
-        // ID chip: tap to copy the place id (or universe). Handler below.
-        let chip_y = body_min_y + 30.0;
-        let id_label = e.place_id.or(Some(e.universe_id));
-        let chip_text = match e.place_id {
-            Some(pid) => format!("place {pid}"),
-            None => format!("universe {}", e.universe_id),
-        };
-        let chip_font = egui::FontId::monospace(10.5);
-        let chip_w = ui.painter().layout_no_wrap(chip_text.clone(), chip_font.clone(), pal.text_dim).size().x + 28.0;
-        let chip_r = Rect::from_min_size(Pos2::new(rect.min.x + 16.0, chip_y), Vec2::new(chip_w.min(rect.width() - 32.0), 20.0));
-        p.rect_filled(chip_r, CornerRadius::same(10), pal.pill_bg);
-        p.rect_stroke(chip_r, CornerRadius::same(10), Stroke::new(1.0, pal.border), egui::StrokeKind::Inside);
-        crate::plush::paint(&p, Rect::from_center_size(Pos2::new(chip_r.min.x + 10.0, chip_r.center().y), Vec2::splat(12.0)), "copy", pal.text_dim);
-        p.text(Pos2::new(chip_r.min.x + 19.0, chip_r.center().y), egui::Align2::LEFT_CENTER, chip_text, chip_font, pal.text_dim);
-        let chip_resp = ui.interact(chip_r, egui::Id::new("place_expansion_copy"), Sense::click());
-        if interactive && chip_resp.clicked() {
-            if let Some(id) = id_label {
-                todo.push(Do::Copy(id.to_string()));
+        if rect.height() >= 220.0 {
+            let body_min_y = hero.max.y + 12.0;
+            // One quiet line: when it was touched.
+            let sub_font = crate::display::regular(12.0);
+            let sub_elided = elide(&p, &e.sub, &sub_font, (rect.width() - 32.0).max(60.0));
+            p.text(Pos2::new(rect.min.x + 16.0, body_min_y + 8.0), egui::Align2::LEFT_CENTER, sub_elided, sub_font, pal.text_muted);
+            // ID chip: tap to copy the place id (or universe). Handler below.
+            let chip_y = body_min_y + 30.0;
+            let id_label = e.place_id.or(Some(e.universe_id));
+            let chip_text = match e.place_id {
+                Some(pid) => format!("place {pid}"),
+                None => format!("universe {}", e.universe_id),
+            };
+            let chip_font = egui::FontId::monospace(10.5);
+            let chip_w = ui.painter().layout_no_wrap(chip_text.clone(), chip_font.clone(), pal.text_dim).size().x + 28.0;
+            let chip_r = Rect::from_min_size(Pos2::new(rect.min.x + 16.0, chip_y), Vec2::new(chip_w.min(rect.width() - 32.0), 20.0));
+            p.rect_filled(chip_r, CornerRadius::same(10), pal.pill_bg);
+            p.rect_stroke(chip_r, CornerRadius::same(10), Stroke::new(1.0, pal.border), egui::StrokeKind::Inside);
+            crate::plush::paint(&p, Rect::from_center_size(Pos2::new(chip_r.min.x + 10.0, chip_r.center().y), Vec2::splat(12.0)), "copy", pal.text_dim);
+            p.text(Pos2::new(chip_r.min.x + 19.0, chip_r.center().y), egui::Align2::LEFT_CENTER, chip_text, chip_font, pal.text_dim);
+            let chip_resp = ui.interact(chip_r, egui::Id::new("place_expansion_copy"), Sense::click());
+            if interactive && chip_resp.clicked() {
+                if let Some(id) = id_label {
+                    todo.push(Do::Copy(id.to_string()));
+                }
+            }
+            if chip_resp.hovered() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
             }
         }
-        if chip_resp.hovered() {
-            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-        }
         // ---- Actions ----------------------------------------------------
-        let act_h = 38.0;
+        let compact = rect.width() < 420.0;
+        let act_h = if compact { 44.0 } else { 38.0 };
         let act_y = rect.max.y - act_h - 15.0;
-        let jug_w = 132.0;
-        let edit_w = 132.0;
         let gap = 10.0;
+        let jug_w = ((rect.width() - 32.0 - gap) * 0.5).clamp(44.0, 132.0);
+        let edit_w = jug_w;
         let row_w = jug_w + edit_w + gap;
         let mut ax = rect.center().x - row_w * 0.5;
         // Jugar.
@@ -2163,6 +2163,14 @@ fn lerp_rect(a: Rect, b: Rect, t: f32) -> Rect {
     )
 }
 
+/// Resting bounds of a place sheet. Never impose desktop minimums larger
+/// than the central viewport: landscape phones can be only ~220 pt tall.
+fn expanded_card_target(canvas: Rect) -> Rect {
+    let w = (canvas.width() - 28.0).clamp(1.0, canvas.width().max(1.0));
+    let h = (canvas.height() - 20.0).clamp(1.0, canvas.height().max(1.0));
+    Rect::from_center_size(canvas.center(), Vec2::new(w.min(600.0), h.min(396.0)))
+}
+
 fn creator(e: &Experience) -> String {
     format!("{}{}", if e.creator_type == CreatorKind::User { "@" } else { "" }, e.creator_name)
 }
@@ -2754,6 +2762,18 @@ mod tests {
 
     use super::templates::{self, TemplateInfo};
     use rustudio_core::doc::Document;
+
+    #[test]
+    fn expanded_place_sheet_stays_inside_compact_landscape() {
+        for (w, h) in [(320.0, 160.0), (800.0, 260.0), (1265.0, 780.0)] {
+            let canvas = Rect::from_min_size(Pos2::new(17.0, 61.0), Vec2::new(w, h));
+            let sheet = expanded_card_target(canvas);
+            assert!(canvas.contains_rect(sheet), "{w}x{h}: {sheet:?} escaped {canvas:?}");
+            if w >= 800.0 && h >= 300.0 {
+                assert_eq!(sheet.size(), Vec2::new(600.0, 396.0));
+            }
+        }
+    }
 
     fn info(place_id: u64) -> TemplateInfo {
         templates::measured().into_iter().find(|t| t.place_id == place_id).unwrap()
