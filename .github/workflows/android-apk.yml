@@ -1218,8 +1218,10 @@ jobs:
     name: Export ${{ matrix.shot }} PNG
     # API-only coding agents cannot follow artifact redirects to Azure. Opt in
     # with "[harness] [export-shots]" to transport the original PNGs in
-    # isolated check runs, without committing generated images to Git.
-    if: always() && ((github.event_name == 'push' && contains(github.event.head_commit.message, '[harness]') && contains(github.event.head_commit.message, '[export-shots]') && needs.ruppy-harness.result == 'success') || (github.event_name == 'workflow_dispatch' && inputs.export_run_id != '') || (github.event_name == 'push' && needs.recover-shots.outputs.run_id != ''))
+    # isolated check runs, without committing generated images to Git. A
+    # completed harness still uploads per-shot evidence even if a later,
+    # independent benchmark assertion fails; that source job stays red.
+    if: always() && ((github.event_name == 'push' && contains(github.event.head_commit.message, '[harness]') && contains(github.event.head_commit.message, '[export-shots]') && (needs.ruppy-harness.result == 'success' || needs.ruppy-harness.result == 'failure')) || (github.event_name == 'workflow_dispatch' && inputs.export_run_id != '') || (github.event_name == 'push' && needs.recover-shots.outputs.run_id != ''))
     needs: [ruppy-harness, recover-shots]
     runs-on: ubuntu-latest
     timeout-minutes: 5

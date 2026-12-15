@@ -128,6 +128,16 @@ pub(crate) fn settle_popover_ui_preview(open: bool) {
     *POPOVER_CLOSING.lock().unwrap_or_else(|e| e.into_inner()) = None;
 }
 
+/// Inner scroll height that keeps the popup frame between its anchor and the
+/// nearest screen edge. `PopupKind::Popup` adds no implicit full-height menu
+/// scroller, so this is the actual outer content bound as well.
+fn account_popover_max_height(screen: Rect, anchor: Rect, opens_up: bool) -> f32 {
+    const GAP: f32 = 10.0;
+    const MARGIN: f32 = 8.0;
+    let room = if opens_up { anchor.min.y - screen.min.y } else { screen.max.y - anchor.max.y } - GAP - MARGIN;
+    room.clamp(96.0, (screen.height() - MARGIN * 2.0).max(96.0))
+}
+
 fn popover_elapsed(ctx: &egui::Context) -> Option<f32> {
     let mut at = POPOVER_AT.lock().unwrap_or_else(|e| e.into_inner());
     if at.is_none() {
@@ -307,14 +317,18 @@ impl Editor {
         } else {
             &[egui::RectAlign::BOTTOM_START, egui::RectAlign::TOP_END, egui::RectAlign::TOP_START]
         };
-        let max_h = (screen.height() * 0.94 - 12.0).max(160.0);
+        let gap = 10.0;
+        let max_h = account_popover_max_height(screen, anchor, opens_up);
         let shown = egui::Popup::new(
             egui::Id::new("account_popover"), ctx.clone(), anchor, layer,
         )
-        .kind(egui::PopupKind::Menu)
+        // `Menu` injects a second, full-window ScrollArea that ignores the
+        // space consumed by the anchor. This surface already owns dismissal
+        // and its bounded ScrollArea below.
+        .kind(egui::PopupKind::Popup)
         .align(align)
         .align_alternatives(alternatives)
-        .gap(10.0)
+        .gap(gap)
         .frame(frame)
         .show(|ui| {
             if let Some(t) = exit {
@@ -1324,4 +1338,22 @@ fn paint_signin_success(ctx: &egui::Context, account: &crate::account::Account) 
         ctx.request_repaint();
     }
     finished
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn account_popover_height_respects_top_and_bottom_anchors() {
+        for h in [360.0, 660.0, 900.0] {
+            let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, h));
+            let top = Rect::from_min_size(Pos2::new(744.0, 6.0), Vec2::splat(44.0));
+            let top_h = account_popover_max_height(screen, top, false);
+            assert!(top.max.y + 10.0 + top_h <= screen.max.y - 8.0 + 0.01);
+            let bottom = Rect::from_min_size(Pos2::new(744.0, h - 58.0), Vec2::splat(44.0));
+            let bottom_h = account_popover_max_height(screen, bottom, true);
+            assert!(bottom.min.y - 10.0 - bottom_h >= screen.min.y + 8.0 - 0.01);
+        }
+    }
 }

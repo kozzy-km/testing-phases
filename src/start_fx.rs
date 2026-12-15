@@ -138,7 +138,6 @@ pub fn metrics() -> Metrics {
     fx_lock().metrics.unwrap_or_else(|| Metrics::of(Rect::from_min_size(Pos2::ZERO, egui::vec2(1000.0, 460.0))))
 }
 
-/// Reset when the Start Page closes, so reopening replays the arrival.
 /// Settles wall-clock entrance springs for the offline `--ui-shots` Start
 /// Page fixture. Frame-count warm-up alone is not deterministic on fast GPUs.
 pub(crate) fn settle_ui_preview() {
@@ -153,6 +152,7 @@ pub(crate) fn settle_ui_preview() {
     f.hero_at = None;
 }
 
+/// Reset when the Start Page closes, so reopening replays the arrival.
 pub fn end() {
     {
         let mut f = fx_lock();

@@ -1003,7 +1003,7 @@ impl Editor {
         // transparent over the supplied wave backdrop.
         let m = crate::start_fx::begin(&ctx);
         let compact = m.compact;
-        home::paint_backdrop(&ctx);
+        home::paint_backdrop(ui);
         let chrome = egui::Frame::new().fill(Color32::TRANSPARENT).inner_margin(egui::Margin::same(0));
         egui::Panel::top("start_header")
             .exact_size(m.header_h)

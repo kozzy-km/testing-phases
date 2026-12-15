@@ -137,9 +137,14 @@ fn embedded(ctx: &Context, key: &'static str, bytes: &'static [u8]) -> egui::Tex
 
 /// Full-window waves, aspect-fitted to the width and anchored to the edges.
 /// There is no clock here: the backdrop paints only when egui repaints.
-pub(crate) fn paint_backdrop(ctx: &Context) {
+pub(crate) fn paint_backdrop(ui: &egui::Ui) {
+    let ctx = ui.ctx();
     let screen = ctx.content_rect();
-    let p = ctx.layer_painter(egui::LayerId::new(egui::Order::Background, egui::Id::new("rforge_home_backdrop")));
+    // egui 0.36's modern Panels paint in the root `LayerId::background()`.
+    // A separate, unregistered Background layer is drained *after* that root
+    // layer (vendor/egui/src/layers.rs), which would cover the whole page.
+    // Painting first on the parent Ui keeps backdrop and chrome in one order.
+    let p = ui.painter().clone();
     p.rect_filled(screen, CornerRadius::ZERO, INK);
     let waves = embedded(ctx, "waves", WAVES_PNG);
     let size = waves.size_vec2();
@@ -1532,6 +1537,23 @@ mod tests {
         assert!(Arc::ptr_eq(&original, &ctx.global_style()), "the exact editor Style must be restored");
         let active = ctx.data(|d| d.get_temp::<bool>(egui::Id::new("rforge_home_skin_active")).unwrap_or(false));
         assert!(!active, "the previous skin marker must be restored");
+    }
+
+    #[test]
+    fn backdrop_is_painted_before_home_chrome_on_the_root_layer() {
+        let ctx = Context::default();
+        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 360.0));
+        let marker = Color32::from_rgb(1, 2, 3);
+        let output = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| {
+            paint_backdrop(ui);
+            // Modern panels share this root layer; this stands in for the
+            // first opaque/text shape drawn by the header, body or dock.
+            ui.painter().rect_filled(Rect::from_min_size(Pos2::new(20.0, 20.0), Vec2::splat(40.0)), CornerRadius::ZERO, marker);
+        });
+        let find_fill = |color| output.shapes.iter().position(|cs| matches!(&cs.shape, egui::Shape::Rect(r) if r.fill == color));
+        let backdrop = find_fill(INK).expect("opaque Home backdrop");
+        let chrome = find_fill(marker).expect("Home chrome marker");
+        assert!(backdrop < chrome, "backdrop shape {backdrop} painted over Home chrome {chrome}");
     }
 
     #[test]

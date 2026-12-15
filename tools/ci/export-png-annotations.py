@@ -27,8 +27,8 @@ import sys
 PREFIX = "RUPPY_PNG"
 ANNOTATION_PATH = ".github/workflows/android-apk.yml"
 # Keep messages comfortably below the 64 KiB Checks API ceiling while allowing
-# an ~864 KiB PNG within one update's 50-annotation quota.
-CHUNK_CHARS = 24_000
+# a ~2.1 MiB PNG within one update's 50-annotation quota.
+CHUNK_CHARS = 60_000
 MAX_CHUNKS = 48
 
 
