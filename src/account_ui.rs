@@ -1371,31 +1371,31 @@ mod tests {
             let layer = egui::LayerId::new(egui::Order::Foreground, egui::Id::new("test_account_popup"));
             let mut measured = 0.0;
             for frame in 0..3 {
-                let output = ctx.run(egui::RawInput {
+                ctx.begin_pass(egui::RawInput {
                     screen_rect: Some(screen),
                     time: Some(frame as f64 * 0.1),
                     ..Default::default()
-                }, |ctx| {
-                    let shown = egui::Popup::new(egui::Id::new("test_account_popup"), ctx.clone(), anchor, layer)
-                        .kind(egui::PopupKind::Popup)
-                        .align(egui::RectAlign::BOTTOM_END)
-                        .align_alternatives(&[])
-                        .gap(10.0)
-                        .frame(egui::Frame::new())
-                        .show(|ui| {
-                            ui.set_max_height(max_h);
-                            ui.set_width(344.0);
-                            egui::ScrollArea::vertical()
-                                .auto_shrink([true, true])
-                                .max_height(max_h)
-                                .show(|ui| {
-                                    ui.allocate_exact_size(Vec2::new(320.0, 460.0), egui::Sense::hover());
-                                });
-                        })
-                        .unwrap();
-                    measured = shown.response.rect.height();
-                    assert!(screen.contains_rect(shown.response.rect), "{:?}", shown.response.rect);
                 });
+                let shown = egui::Popup::new(egui::Id::new("test_account_popup"), ctx.clone(), anchor, layer)
+                    .kind(egui::PopupKind::Popup)
+                    .align(egui::RectAlign::BOTTOM_END)
+                    .align_alternatives(&[])
+                    .gap(10.0)
+                    .frame(egui::Frame::new())
+                    .show(|ui| {
+                        ui.set_max_height(max_h);
+                        ui.set_width(344.0);
+                        egui::ScrollArea::vertical()
+                            .auto_shrink([true, true])
+                            .max_height(max_h)
+                            .show(|ui| {
+                                ui.allocate_exact_size(Vec2::new(320.0, 460.0), egui::Sense::hover());
+                            });
+                    })
+                    .unwrap();
+                measured = shown.response.rect.height();
+                assert!(screen.contains_rect(shown.response.rect), "{:?}", shown.response.rect);
+                let output = ctx.end_pass();
                 output.drop_without_applying_deltas();
             }
             assert!((measured - expected_h).abs() < 1.0, "{screen_h}: measured {measured}, expected {expected_h}");
