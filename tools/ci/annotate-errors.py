@@ -41,14 +41,17 @@ def main() -> int:
     if not chosen:
         chosen = lines[-tail:]
 
-    # GitHub keeps only the first 10 annotations per step, so emitting the whole
-    # tail buries the actual error under context lines. Send the error headers
-    # first, then as much context as fits.
-    headers = [ln for ln in chosen if re.search(r"error\[|error:|panicked|assertion|FAILED|cannot find|mismatched types|expected .*found", ln)]
-    rest = [ln for ln in chosen if ln not in headers]
-    ordered = (headers + rest)[:10] if headers else chosen[:10]
-    for ln in ordered:
-        print(f"::error::{esc(ln)}")
+    # GitHub keeps only ten annotations per step. One multiline annotation
+    # preserves rustc's `--> src/file.rs:line` locations and every related
+    # diagnostic; splitting headers from context used to drop precisely those
+    # locations when more than one error occurred. Bound the payload so a large
+    # test suite still keeps both the first failure and the final summary.
+    if len(chosen) > 140:
+        chosen = chosen[:110] + ["… diagnostics elided; see the step summary …"] + chosen[-29:]
+    payload = "\n".join(chosen)
+    if len(payload) > 48_000:
+        payload = payload[:36_000] + "\n… diagnostics elided; see the step summary …\n" + payload[-11_500:]
+    print(f"::error::{esc(payload)}")
 
     summary = os.environ.get("GITHUB_STEP_SUMMARY")
     if summary:

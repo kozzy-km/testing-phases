@@ -4861,8 +4861,10 @@ impl TabViewer for Viewer<'_> {
     }
 
     fn show_add_button(&self, tabs: &[Tab]) -> bool {
+        // Script tabs can share the document leaf; Explorer/Properties and
+        // other tool leaves never contain Viewport or a Subplace.
         self.ed.game.play_status().is_none()
-            && tabs.iter().all(|t| matches!(t, Tab::Viewport | Tab::Subplace(_)))
+            && tabs.iter().any(|t| matches!(t, Tab::Viewport | Tab::Subplace(_)))
     }
 
     fn on_add(&mut self, _path: egui_dock::NodePath) {

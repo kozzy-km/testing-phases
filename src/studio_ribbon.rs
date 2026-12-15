@@ -2,7 +2,7 @@
 //! and grouped ribbon tools. Every action and shortcut still comes from the
 //! offline Studio action table (checks/ui/studio/ribbon-*.png).
 
-use egui::{Color32, Id, Rect, Sense, Vec2};
+use egui::{Color32, Id, Pos2, Rect, Sense, Vec2};
 
 use crate::app::{Editor, Tool};
 use crate::studio_ui::{run_type_key, tab_rect_key, RibbonTab, RunType};
@@ -595,9 +595,8 @@ impl Editor {
                 font,
                 pal.text,
             );
-            if self.game.doc.dirty() {
-                p.circle_filled(egui::pos2(doc_r.max.x - 15.0, doc_r.center().y), 3.0, pal.accent);
-            }
+            // `centered_title` already carries Studio's unsaved `•`; do not
+            // paint a second dot at the capsule's edge.
             self.ui_rects.insert("studio.document", doc_r);
             let _ = if let Some(hover) = hover {
                 doc.on_hover_text(hover)
@@ -1057,7 +1056,7 @@ impl Editor {
             groups.begin(ui);
             match self.ui.tab {
                 RibbonTab::Home => {
-                    self.ribbon_tools(ui, a, groups);
+                    self.ribbon_tools(ui, a, &mut groups);
                     self.part_button(ui, a);
                     let terrain_on = self.action_state("terrain_editor").1 == Some(true);
                     self.rb(ui, "mountain", "Terrain", "terrain_editor", terrain_on, a);
@@ -1086,7 +1085,7 @@ impl Editor {
                     self.rb(ui, "folders", "Assets", "asset_manager", false, a);
                 }
                 RibbonTab::Model => {
-                    self.ribbon_tools(ui, a, groups);
+                    self.ribbon_tools(ui, a, &mut groups);
                     let pivot_on = self.action_state("pivot").1 == Some(true);
                     self.rb(ui, "focus-centered", "Pivot", "pivot", pivot_on, a);
                     self.rb(ui, "restore", "Reset", "pivot_reset", false, a);
@@ -1114,7 +1113,7 @@ impl Editor {
                     self.rb(ui, "layout-align-center", "Align", "align", align_on, a);
                 }
                 RibbonTab::Avatar => {
-                    self.ribbon_tools(ui, a, groups);
+                    self.ribbon_tools(ui, a, &mut groups);
                     let open = self.ui.panels_open.contains("Avatar Settings");
                     let r = self.rb(ui, "user-cog", "Settings", "avatar_settings", open, a);
                     self.ui_rects.insert("avatar.settings", r);
