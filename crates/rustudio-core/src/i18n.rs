@@ -238,6 +238,8 @@ mod tests {
         assert_eq!(translate(Language::Spanish, "Save"), "Guardar");
         assert_eq!(translate(Language::Spanish, "Settings"), "Ajustes");
         assert_eq!(translate(Language::Spanish, "Continue"), "Continuar");
+        assert_eq!(translate(Language::Spanish, "Switch Studio tools"), "Cambiar herramientas de Studio");
+        assert_eq!(translate(Language::Spanish, "Selection actions"), "Acciones de selección");
     }
 
     #[test]

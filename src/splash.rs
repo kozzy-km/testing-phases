@@ -21,7 +21,7 @@
 
 use std::time::Instant;
 
-use egui::{Color32, Pos2, Rect, Sense, Stroke, Vec2};
+use egui::{Pos2, Rect, Sense, Stroke, Vec2};
 
 use crate::brand_paths::{WORDMARK_LOOPS, WORDMARK_VIEW};
 
@@ -162,7 +162,7 @@ impl Splash {
         // The whole viewport, not the content rect: the intro is a splash, so it
         // covers any chrome that might already have claimed space this frame.
         let screen = ctx.viewport_rect();
-        let pal = crate::studio_ui::theme::current();
+        let pal = crate::boot_art::palette();
         let leave = self.leave_t();
         let alpha = 1.0 - leave;
         let elapsed = self.at.elapsed().as_secs_f32();
@@ -180,16 +180,10 @@ impl Splash {
                 let (rect, _) = ui.allocate_exact_size(screen.size(), Sense::click_and_drag());
                 let p = ui.painter().clone();
 
-                // Background: the theme canvas with a barely-there vertical
-                // falloff. Flat enough to look deliberate, not a stock gradient.
-                let floor = crate::motion::mix(pal.canvas, Color32::BLACK, if pal.is_light { 0.05 } else { 0.22 });
-                crate::motion::gradient(
-                    &p,
-                    rect,
-                    crate::motion::fade(pal.canvas, alpha),
-                    crate::motion::fade(floor, alpha),
-                    false,
-                );
+                // Exact same painted world as first-launch download and
+                // onboarding; the shared helper also fades its glow and dust
+                // during the hand-off so no flat grey frame peeks through.
+                crate::boot_art::paint_background_faded(&p, rect, elapsed, anim, alpha);
 
                 // The mark sits slightly above centre: optically centred, and
                 // it leaves room for the progress line without crowding.
@@ -397,7 +391,7 @@ fn paint_exit(
         x ^= x >> 13;
         (x & 0xffffff) as f32 / 0xffffff as f32
     }
-    const SPARK: egui::Color32 = egui::Color32::from_rgb(255, 238, 205);
+    const SPARK: egui::Color32 = crate::boot_art::ACCENT_HI;
 
     // The glow swells once, letting go, then dies.
     crate::motion::radial_glow(

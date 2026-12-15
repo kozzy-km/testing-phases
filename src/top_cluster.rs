@@ -1,5 +1,5 @@
 //! The Studio top row's right-hand cluster: File Sync, Ruppy, Collaborate,
-//! the sharing actions, notifications and the account.
+//! the sharing actions (notifications and the account live in the document header).
 //!
 //! ## Why this module exists
 //!
@@ -25,15 +25,15 @@
 //! tested directly rather than eyeballed on a device.
 
 /// One icon button's width.
-pub const ICON_W: f32 = 28.0;
+pub const ICON_W: f32 = 32.0;
 /// The gap between two buttons (also the layout's item spacing).
-pub const GAP: f32 = 6.0;
+pub const GAP: f32 = 4.0;
 /// The account avatar is round and slightly smaller than an action button.
-pub const AVATAR_W: f32 = 24.0;
+pub const AVATAR_W: f32 = 34.0;
 /// What one more action costs, gap included.
 pub const UNIT: f32 = ICON_W + GAP;
 /// Breathing room between the ribbon tabs and the cluster.
-pub const EDGE: f32 = 12.0;
+pub const EDGE: f32 = 10.0;
 
 /// The actions, **least important first**: the overflow menu takes them from the
 /// front, so the connection tools (File Sync, Ruppy) are the last to fold away and
@@ -128,7 +128,7 @@ impl Fit {
 
 /// The width of the cluster with every action on the bar and no overflow.
 pub fn all_width(n: usize) -> f32 {
-    AVATAR_W + GAP + n as f32 * UNIT
+    if n == 0 { 0.0 } else { n as f32 * UNIT - GAP }
 }
 
 /// Plan the cluster for `budget` points and `n` actions.
@@ -138,14 +138,15 @@ pub fn all_width(n: usize) -> f32 {
 /// it either shows all of them, or folds at least two.
 pub fn fit(budget: f32, n: usize) -> Fit {
     if n == 0 {
-        return Fit { visible: 0, overflow: false, width: AVATAR_W };
+        return Fit { visible: 0, overflow: false, width: 0.0 };
     }
     let full = all_width(n);
     if budget >= full {
         return Fit { visible: n, overflow: false, width: full };
     }
-    // The floor: the avatar and the overflow button are never folded away.
-    let base = AVATAR_W + GAP + UNIT;
+    // The account and notifications live in the document header; the floor
+    // here is just the command group's overflow button.
+    let base = ICON_W;
     let room = ((budget - base) / UNIT).floor().max(0.0) as usize;
     let visible = room.min(n.saturating_sub(2));
     Fit { visible, overflow: true, width: base + visible as f32 * UNIT }
@@ -177,7 +178,7 @@ mod tests {
     #[test]
     fn the_plan_never_overflows_a_budget_it_can_meet() {
         let n = ORDER.len();
-        let floor = AVATAR_W + GAP + UNIT;
+        let floor = ICON_W;
         for whole in 0..900 {
             let budget = whole as f32;
             let f = fit(budget, n);
@@ -193,12 +194,12 @@ mod tests {
     }
 
     #[test]
-    fn a_narrow_high_dpi_row_keeps_the_account_and_the_menu() {
+    fn a_narrow_high_dpi_row_keeps_the_action_menu() {
         // A 5-inch phone at 3x with the interface scale up: ~150 points left.
         let f = fit(150.0, ORDER.len());
         assert!(f.overflow);
         assert!(f.width <= 150.0);
-        assert!(f.width >= AVATAR_W + GAP + UNIT);
+        assert!(f.width >= ICON_W);
     }
 
     #[test]
@@ -211,11 +212,11 @@ mod tests {
     }
 
     #[test]
-    fn no_actions_means_just_the_account() {
+    fn no_actions_means_no_command_group() {
         let f = fit(10.0, 0);
         assert_eq!(f.visible, 0);
         assert!(!f.overflow);
-        assert_eq!(f.width, AVATAR_W);
+        assert_eq!(f.width, 0.0);
     }
 
     #[test]

@@ -118,7 +118,7 @@ impl Bootstrapper {
     }
 
     /// Lift the last loading frame off over the next screen — the download
-    /// screen rises away like a lid while a warm ring blooms out from the
+    /// screen rises away like a lid while a periwinkle ring blooms out from the
     /// centre, so the download screen dissolving into the wizard reads as
     /// "RForge is starting", not a cut or a plain fade. A no-op unless a
     /// hand-off is in progress. The shapes are painted on a layer above the
@@ -150,10 +150,10 @@ impl Bootstrapper {
             let clip = cs.clip_rect.translate(egui::vec2(0.0, rise));
             paint.push((clip, shape));
         }
-        // The bloom ring: a warm accent stroke that races out from the middle
+        // The bloom ring: a periwinkle accent stroke that races out from the middle
         // of the screen and thins as it goes. It sells the reveal that the
         // wizard underneath is opening, not merely fading in.
-        let pal = crate::studio_ui::theme::current();
+        let pal = crate::boot_art::palette();
         let ring_t = crate::motion::ease_out(t);
         let max_r = screen.width().hypot(screen.height()) * 0.58;
         let ring_a = (1.0 - t) * (1.0 - t) * 0.62;
@@ -219,7 +219,7 @@ impl Bootstrapper {
 
         let snap = updater.snapshot();
         let asset_prog = studio_content::download_progress();
-        let pal = crate::studio_ui::theme::current();
+        let pal = crate::boot_art::palette();
 
         let boot_panel = egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(pal.canvas))
@@ -229,13 +229,10 @@ impl Bootstrapper {
                 let boot_t = crate::motion::progress(elapsed, crate::motion::ENTER);
                 let anim = crate::motion::enabled();
 
-                // Full-screen canvas: the boot screen owns the whole viewport
-                // instead of floating a card in the middle of it. A deep warm
-                // falloff gives the panel depth, a vignette closes the edges,
-                // and dust motes drift up through it — the screen reads as a
-                // lit workshop at rest, not a download manager.
+                // Full-screen canvas: the exact shared indigo/periwinkle
+                // launch world used by the RForge splash and onboarding.
                 let painter = ui.painter().clone();
-                crate::boot_art::paint_background(&painter, screen, &pal, elapsed, anim);
+                crate::boot_art::paint_background(&painter, screen, elapsed, anim);
 
                 // Responsive hero. Ruppy scales with the viewport so it reads
                 // as a splash on a tablet and still fits a small phone. The
@@ -673,7 +670,7 @@ impl Bootstrapper {
 /// travelling pill with the same treatment. With Interface animations off it
 /// draws the exact value at once and nothing decorative.
 fn paint_meter(ui: &mut egui::Ui, fraction: Option<f32>, time: f32) {
-    let pal = crate::studio_ui::theme::current();
+    let pal = crate::boot_art::palette();
     let anim = crate::motion::enabled();
     let w = ui.available_width().max(200.0);
     let bar_h = 8.0f32;
@@ -760,7 +757,7 @@ fn paint_meter(ui: &mut egui::Ui, fraction: Option<f32>, time: f32) {
 }
 
 fn primary_button(ui: &mut egui::Ui, label: &str, width: f32) -> egui::Response {
-    let pal = crate::studio_ui::theme::current();
+    let pal = crate::boot_art::palette();
     let btn = egui::Button::new(RichText::new(label).size(13.0).strong().color(pal.text_on_accent))
         .fill(pal.accent_hero)
         .corner_radius(CornerRadius::same(12))
@@ -777,7 +774,7 @@ fn primary_button(ui: &mut egui::Ui, label: &str, width: f32) -> egui::Response 
 }
 
 fn secondary_button(ui: &mut egui::Ui, label: &str, width: f32) -> egui::Response {
-    let pal = crate::studio_ui::theme::current();
+    let pal = crate::boot_art::palette();
     let btn = egui::Button::new(RichText::new(label).size(13.0).color(pal.text))
         .fill(pal.pill_bg)
         .stroke(Stroke::new(1.0, pal.border))
@@ -823,7 +820,7 @@ fn blink_at(t: f32) -> f32 {
 /// Warm 4-point stars rising and fading around the hero: two crossed convex
 /// diamonds each, deterministic from the seed so they never pop.
 fn paint_sparkles(p: &egui::Painter, center: Pos2, mark_h: f32, elapsed: f32, alpha_mul: f32) {
-    const STAR: egui::Color32 = Color32::from_rgb(255, 238, 205);
+    const STAR: egui::Color32 = crate::boot_art::ACCENT_HI;
     for i in 0..12u32 {
         let fx = crate::boot_art::seeded(i, 101);
         let fy = crate::boot_art::seeded(i, 113);

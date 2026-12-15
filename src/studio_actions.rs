@@ -24,12 +24,16 @@ pub(crate) fn menu_item_at(ui: &mut egui::Ui, label: &str, shortcut: &str, enabl
     let label_cow = rustudio_core::i18n::t(label);
     let label = label_cow.as_ref();
     let sense = if enabled { Sense::click() } else { Sense::hover() };
-    let (r, resp) = ui.allocate_exact_size(Vec2::new(w, 22.0), sense);
+    let (r, resp) = ui.allocate_exact_size(Vec2::new(w, 28.0), sense);
     let p = ui.painter();
-    if enabled && resp.hovered() {
-        p.rect_filled(r, 2.0, crate::studio_ui::theme::current().hover);
+    let pal = crate::studio_ui::theme::current();
+    let h = crate::motion::hover(ui.ctx(), resp.id.with("hover"), enabled && resp.hovered());
+    let a = crate::motion::press(ui.ctx(), resp.id.with("press"), enabled && resp.is_pointer_button_down_on());
+    if h > 0.0 || a > 0.0 {
+        let draw = crate::motion::scale(r.shrink(1.0), crate::motion::press_scale(a * 0.45));
+        p.rect_filled(draw, 8.0, crate::motion::fade(crate::motion::mix(pal.hover, pal.selection, a * 0.45), h.max(a)));
     }
-    let c = if enabled { crate::studio_ui::theme::current().text } else { crate::studio_ui::theme::current().text_dim };
+    let c = if enabled { pal.text } else { pal.text_dim };
     if checked == Some(true) {
         let cr = Rect::from_center_size(egui::pos2(r.min.x + 11.0, r.center().y), Vec2::splat(14.0));
         crate::plush::paint(p, cr, "check", c);
@@ -1416,29 +1420,71 @@ impl Editor {
         self.switch_to_viewport = true;
     }
 
-    /// The menu bar: Studio's menus in Studio's order.
-    pub fn studio_menu_bar(&mut self, ui: &mut egui::Ui) {
-        let ctx = ui.ctx().clone();
+    /// RForge's compact app menu. All of Studio's menus and actions remain in
+    /// their original order, but the desktop menu strip no longer occupies the
+    /// document header. `anchor` is the brand button in `studio_header`.
+    pub fn studio_app_menu(&mut self, anchor: &egui::Response) {
+        let ctx = anchor.ctx.clone();
+        let pal = theme::current();
         let mut chosen: Option<String> = None;
-        egui::MenuBar::new().ui(ui, |ui| {
-            for (title, items) in MENUS {
-                let max_h = (ctx.content_rect().height() - 48.0).max(160.0);
-                let r = ui.menu_button(rustudio_core::i18n::t(*title), |ui| {
-                    egui::ScrollArea::vertical()
-                        .id_salt(("menu_bar_scroll", *title))
-                        .max_height(max_h)
-                        .auto_shrink([true, true])
-                        .show(ui, |ui| {
-                            self.menu_items(ui, items, &mut chosen);
-                            if *title == "Plugins" {
-                                // One submenu per plugin toolbar (src/plugin_host/ui_ribbon.rs).
-                                self.plugins_menu_toolbars(ui);
-                            }
-                        });
-                });
-                self.ui_rects.insert(menu_rect_key(title), r.response.rect);
-            }
-        });
+        let frame = egui::Frame::new()
+            .fill(pal.popup_bg)
+            .stroke(egui::Stroke::new(1.0, pal.border_strong))
+            .corner_radius(egui::CornerRadius::same(15))
+            .inner_margin(egui::Margin::same(7))
+            .shadow(egui::Shadow { offset: [0, 8], blur: 24, spread: 0, color: pal.overlay_scrim.gamma_multiply(0.55) });
+        let popup = egui::Popup::menu(anchor)
+            .id(egui::Id::new("studio_app_menu_popup"))
+            .frame(frame)
+            .gap(7.0)
+            .show(|ui| {
+                ui.set_min_width(204.0);
+                ui.spacing_mut().item_spacing = egui::vec2(4.0, 3.0);
+                for (title, items) in MENUS {
+                    let icon = match *title {
+                        "File" => "folder",
+                        "Edit" => "edit",
+                        "View" => "eye",
+                        "Plugins" => "puzzle",
+                        "Test" => "player-play",
+                        "Window" => "layout-grid",
+                        _ => "help",
+                    };
+                    let max_h = (ctx.content_rect().height() - 64.0).max(160.0);
+                    let label = crate::app::tab_title_with_icon(icon, &rustudio_core::i18n::t(*title), None);
+                    let r = ui.menu_button(label, |ui| {
+                        egui::ScrollArea::vertical()
+                            .id_salt(("menu_bar_scroll", *title))
+                            .max_height(max_h)
+                            .auto_shrink([true, true])
+                            .show(ui, |ui| {
+                                self.menu_items(ui, items, &mut chosen);
+                                if *title == "Plugins" {
+                                    self.plugins_menu_toolbars(ui);
+                                }
+                            });
+                    });
+                    self.ui_rects.insert(menu_rect_key(title), r.response.rect);
+                }
+                ui.add_space(3.0);
+                ui.separator();
+                ui.add_space(3.0);
+                let settings = egui::Button::new(crate::app::tab_title_with_icon(
+                    "settings",
+                    &rustudio_core::i18n::t("Studio Settings"),
+                    Some(pal.accent),
+                ))
+                .fill(pal.pill_bg)
+                .corner_radius(egui::CornerRadius::same(10))
+                .min_size(egui::vec2(204.0, 34.0));
+                if ui.add(settings).on_hover_text("Alt+S").clicked() {
+                    chosen = Some("studio_settings".into());
+                    ui.close();
+                }
+            });
+        if let Some(popup) = popup {
+            self.ui_rects.insert("studio.app_menu.popup", popup.response.rect);
+        }
         if let Some(a) = chosen {
             self.ui_action(&ctx, &a);
         }

@@ -738,13 +738,9 @@ impl Editor {
         // Layout: x of every cell from the strip's left edge.
         let mut cells: Vec<(usize, usize, f32, f32, String)> = Vec::new();
         let mut failed_cells: Vec<(usize, f32, f32, String)> = Vec::new();
-        let mut dividers: Vec<f32> = Vec::new();
         let mut x = 0.0;
         ui.fonts_mut(|f| {
             for (gi, g) in groups.iter().enumerate() {
-                if gi > 0 {
-                    dividers.push(x);
-                }
                 x += if gi > 0 { GROUP_LEFT } else { GROUP_LEFT - 2.0 };
                 let measure_col = theme::current().text;
                 for (bi, b) in g.buttons.iter().enumerate() {
@@ -758,7 +754,6 @@ impl Editor {
             }
             if !failed.is_empty() {
                 if !groups.is_empty() {
-                    dividers.push(x);
                     x += GROUP_LEFT;
                 } else {
                     x += GROUP_LEFT - 2.0;
@@ -824,9 +819,34 @@ impl Editor {
         let ox = strip.min.x - self.plugin_bar.scroll;
         let painter = ui.painter_at(strip);
         let pal = theme::current();
-        for d in dividers {
-            let r = Rect::from_min_size(egui::pos2(ox + d, strip.min.y + 4.0), Vec2::new(1.0, STRIP_H - 6.0));
-            painter.rect_filled(r, 0.0, pal.divider);
+        let group_fill = crate::motion::mix(pal.pill_bg, pal.card_hover, 0.22);
+        // Every plugin toolbar is its own raised capsule. Geometry for scroll,
+        // drag suppression and overflow stays unchanged; only the desktop rule
+        // between groups becomes a soft app-style surface.
+        for gi in 0..groups.len() {
+            let mut edges = cells
+                .iter()
+                .filter(|(group, ..)| *group == gi)
+                .map(|(.., cx, w, _)| (*cx, *cx + *w));
+            let Some((first_left, first_right)) = edges.next() else { continue };
+            let (left, right) = edges.fold((first_left, first_right), |(left, right), (x0, x1)| {
+                (left.min(x0), right.max(x1))
+            });
+            let r = Rect::from_min_max(
+                egui::pos2(ox + left - 3.0, strip.min.y + 1.0),
+                egui::pos2(ox + right + 3.0, strip.max.y - 1.0),
+            );
+            painter.rect_filled(r, 12.0, group_fill);
+            painter.rect_stroke(r, 12.0, egui::Stroke::new(1.0, pal.border_subtle), egui::StrokeKind::Inside);
+        }
+        if let Some((.., first_x, _, _)) = failed_cells.first() {
+            let right = failed_cells.iter().map(|(.., cx, w, _)| *cx + *w).fold(*first_x, f32::max);
+            let r = Rect::from_min_max(
+                egui::pos2(ox + *first_x - 3.0, strip.min.y + 1.0),
+                egui::pos2(ox + right + 3.0, strip.max.y - 1.0),
+            );
+            painter.rect_filled(r, 12.0, group_fill);
+            painter.rect_stroke(r, 12.0, egui::Stroke::new(1.0, pal.border_subtle), egui::StrokeKind::Inside);
         }
         enum RibbonPluginAction {
             SetEnabled { store_id: String, enabled: bool },
@@ -852,12 +872,31 @@ impl Editor {
             let usable = b.enabled && (!hidden || b.clickable_when_viewport_hidden);
             let id = egui::Id::new(("plugin_button", b.r));
             let resp = ui.interact(cell.intersect(strip), id, Sense::click());
-            let boxr = Rect::from_center_size(egui::pos2(cell.center().x, strip.min.y + 2.0 + BOX / 2.0), Vec2::splat(BOX));
-            if b.active {
-                painter.rect_filled(boxr, 4.0, pal.tab_active);
-            } else if usable && resp.hovered() {
-                painter.rect_filled(boxr, 4.0, pal.hover);
+            let h = crate::motion::hover(&ctx, id.with("hover"), usable && resp.hovered());
+            let press = crate::motion::press(&ctx, id.with("press"), usable && resp.is_pointer_button_down_on());
+            let on = crate::motion::flip(&ctx, id.with("active"), b.active, crate::motion::CARD);
+            let squeeze = crate::motion::press_scale(press);
+            let draw = crate::motion::scale(cell.shrink(1.0), squeeze);
+            if on > 0.01 {
+                painter.rect_filled(draw, 10.0, crate::motion::fade(crate::motion::mix(pal.tab_active, pal.selection, 0.55), on));
+                painter.rect_stroke(
+                    draw,
+                    10.0,
+                    egui::Stroke::new(1.0, crate::motion::fade(pal.accent_secondary, on * 0.75)),
+                    egui::StrokeKind::Inside,
+                );
             }
+            if usable && h * (1.0 - on) > 0.01 {
+                painter.rect_filled(draw, 10.0, crate::motion::fade(pal.hover, h * (1.0 - on)));
+            }
+            let boxr = crate::motion::scale(
+                crate::motion::lift(
+                    Rect::from_center_size(egui::pos2(cell.center().x, strip.min.y + 2.0 + BOX / 2.0), Vec2::splat(BOX)),
+                    h,
+                    1.5,
+                ),
+                squeeze,
+            );
             let dim = |c: Color32| if usable { c } else { c.gamma_multiply(0.45) };
             self.paint_plugin_icon(&ctx, &painter, boxr, &b.icon, dim(Color32::WHITE), dim(pal.text));
             painter.text(

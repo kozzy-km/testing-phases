@@ -642,6 +642,26 @@ jobs:
             exit 1
           fi
 
+      # Shared launch artwork plus the responsive Studio header, command
+      # bubbles, grouped ribbon painter, Creator dock cards and viewport corners.
+      - name: RForge launch and Studio shell unit tests
+        env:
+          CARGO_PROFILE_TEST_DEBUG: 0
+          CARGO_INCREMENTAL: 0
+        run: |
+          set -o pipefail
+          for filter in boot_art::tests:: studio_ribbon::tests:: theme::tests::creator_carries viewport::chrome_tests::; do
+            log="/tmp/${filter//:/-}.log"
+            if ! cargo test --locked --lib "$filter" 2>&1 | tee "$log"; then
+              python3 tools/ci/annotate-errors.py "$log"
+              exit 1
+            fi
+            if ! grep -q "test result: ok. [1-9][0-9]* passed" "$log"; then
+              echo "::error::$filter ran no tests: the Studio shell filter is stale"
+              exit 1
+            fi
+          done
+
       # Step navigation and the screen-size draft of the first-launch wizard.
       # This env must match every other cargo invocation in the job: dropping it
       # flips the fingerprint (debug assertions on, incremental on) and makes
@@ -920,6 +940,24 @@ jobs:
             target/debug/rustudio --demo --ui-shots harness/floating-shots --window 1265x900 \
             2>&1 | tee harness/floating-ui-shots.log
 
+      - name: Capture Studio shell and real popup navigation at desktop/phone sizes
+        run: |
+          set -euo pipefail
+          for size in 1265x900 800x360 360x740; do
+            out="harness/studio-shots-${size}"
+            mkdir -p "$out"
+            timeout 240s xvfb-run -a -s "-screen 0 1600x1000x24" \
+              env RUSTUDIO_UI_SHOTS=shell RUSTUDIO_NO_SESSION=1 RUSTUDIO_NO_RECENT=1 \
+              target/debug/rustudio --demo --ui-shots "$out" --window "$size" \
+              2>&1 | tee "harness/studio-ui-shots-${size}.log"
+            for shot in studio-shell studio-sections studio-section-model studio-app-menu studio-test-menu studio-account; do
+              test -s "$out/${shot}.png" || {
+                echo "::error::Missing Studio shell capture $out/${shot}.png"
+                exit 1
+              }
+            done
+          done
+
       - name: Capture Start Page and Profile in desktop and landscape-phone sizes
         run: |
           set -euo pipefail
@@ -1034,6 +1072,56 @@ jobs:
               assert (w, h) == (1265, 900), f"{name}: unexpected window {w}x{h}"
               dimensions[name] = {"window": [w, h], "png_bytes": len(data), "sha256": digest}
 
+          studio_dimensions = {}
+          studio_names = ["studio-shell", "studio-sections", "studio-section-model", "studio-app-menu", "studio-test-menu", "studio-account"]
+          studio_tabs = ["tab.Home", "tab.Model", "tab.Avatar", "tab.UI", "tab.Script", "tab.Plugins"]
+          def inside_window(r, size, label):
+              assert r and r[0] >= -1 and r[1] >= -1 and r[2] <= size[0] + 1 and r[3] <= size[1] + 1, f"{label}: outside {size}: {r}"
+              assert r[2] > r[0] and r[3] > r[1], f"{label}: collapsed rect {r}"
+          def disjoint(a, b, label):
+              separate = a[2] <= b[0] + 1 or b[2] <= a[0] + 1 or a[3] <= b[1] + 1 or b[3] <= a[1] + 1
+              assert separate, f"{label}: interactive lanes overlap: {a} vs {b}"
+          for size in [(1265, 900), (800, 360), (360, 740)]:
+              label = f"{size[0]}x{size[1]}"
+              studio_root = root / f"studio-shots-{label}"
+              studio_rects = json.loads((studio_root / "rects.json").read_text())
+              for name in studio_names:
+                  data = (studio_root / f"{name}.png").read_bytes()
+                  assert data[:8] == b"\x89PNG\r\n\x1a\n" and len(data) >= 20_000, f"{label}/{name}: missing or blank Studio PNG"
+                  digest = hashlib.sha256(data).hexdigest()
+                  assert digest not in seen_shots, f"{label}/{name}: duplicate scene capture"
+                  seen_shots.add(digest)
+                  assert struct.unpack(">II", data[16:24]) == size, f"{label}/{name}: wrong window"
+                  info = studio_rects[name]
+                  for key in ["studio.header", "studio.app_menu", "studio.document", "top.notifications", "account", "ribbon.sections", "test.play", "test.stop"]:
+                      inside_window(info.get(key), size, f"{label}/{name}/{key}")
+                  for key in ["studio.app_menu", "top.notifications", "account", "ribbon.sections", "test.play", "test.stop"]:
+                      r = info[key]
+                      assert r[2] - r[0] >= 24 and r[3] - r[1] >= 24, f"{label}/{name}: undersized {key}: {r}"
+                  disjoint(info["studio.app_menu"], info["studio.document"], f"{label}/{name} brand/document")
+                  disjoint(info["studio.document"], info["top.notifications"], f"{label}/{name} document/bell")
+                  disjoint(info["top.notifications"], info["account"], f"{label}/{name} bell/account")
+                  if name == "studio-shell":
+                      assert "start.dock" not in info, f"{label}: Start Page navigation bubble leaked into Studio"
+                      doc_tab = info.get("studio.document.tab")
+                      inside_window(doc_tab, size, f"{label}/document tab")
+                      assert doc_tab[3] - doc_tab[1] >= 22, f"{label}: Baseplate document tab bar is hidden/collapsed: {doc_tab}"
+                  if name == "studio-sections":
+                      popup = info.get("studio.sections.popup")
+                      inside_window(popup, size, f"{label}/section popup")
+                      for key in studio_tabs:
+                          card = info.get(key)
+                          inside_window(card, size, f"{label}/{key}")
+                          contained(popup, card, key)
+                          assert card[2] - card[0] >= 48 and card[3] - card[1] >= 54, f"{label}/{key}: undersized card {card}"
+                  if name in ["studio-app-menu", "studio-test-menu"]:
+                      popup = info.get("studio.app_menu.popup")
+                      inside_window(popup, size, f"{label}/{name}/app menu")
+                      contained(popup, info["anchor"], "app menu entry")
+                  if name == "studio-account":
+                      inside_window(info.get("account.popover"), size, f"{label}/account popover")
+                  studio_dimensions[f"{label}/{name}"] = {"png_bytes": len(data), "sha256": digest}
+
           start_dimensions = {}
           for size in [(1265, 900), (1080, 660), (800, 360)]:
               label = f"{size[0]}x{size[1]}"
@@ -1137,6 +1225,7 @@ jobs:
           summary = {
               "screenshots": dimensions,
               "start_screenshots": start_dimensions,
+              "studio_screenshots": studio_dimensions,
               "self_test": {"passed": True, "steps": len(report["steps"]), "elapsed_ms": report["elapsed_ms"]},
               "bench": {"baseline": baseline, "ruppy_open": opened,
                         "delta_avg_work_ms": round(opened["avg_work_ms"] - baseline["avg_work_ms"], 4),
@@ -1232,7 +1321,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shot: [ruppy-chat, ruppy-approval, ruppy-question, ruppy-settings, floating-entrance, floating-collapse, floating-expanded, start-home, start-profile, start-marketplace, start-learn, start-activity, compact-start-home, compact-start-profile, phone-start-home, phone-start-profile, phone-start-marketplace, phone-start-activity]
+        shot: [ruppy-chat, ruppy-approval, ruppy-question, ruppy-settings, floating-entrance, floating-collapse, floating-expanded, studio-shell, studio-sections, studio-app-menu, landscape-studio-shell, portrait-studio-shell, portrait-studio-sections, start-home, start-profile, start-marketplace, start-learn, start-activity, compact-start-home, compact-start-profile, phone-start-home, phone-start-profile, phone-start-marketplace, phone-start-activity]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
@@ -1261,6 +1350,9 @@ jobs:
           shot="${{ matrix.shot }}"
           case "$shot" in
             floating-*) shots_dir=harness/floating-shots ;;
+            landscape-studio-*) shots_dir=harness/studio-shots-800x360; shot="${shot#landscape-}" ;;
+            portrait-studio-*) shots_dir=harness/studio-shots-360x740; shot="${shot#portrait-}" ;;
+            studio-*) shots_dir=harness/studio-shots-1265x900 ;;
             compact-start-*) shots_dir=harness/start-shots-1080x660; shot="${shot#compact-}" ;;
             phone-start-*) shots_dir=harness/start-shots-800x360; shot="${shot#phone-}" ;;
             start-*) shots_dir=harness/start-shots-1265x900 ;;

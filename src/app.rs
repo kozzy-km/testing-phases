@@ -1040,7 +1040,7 @@ fn display_refresh_hz() -> f32 {
 /// holding the editor awake, once per arm per app run.
 /// The centered document title, shortened symmetrically when the panel is
 /// too narrow for it: "A very long place nam…e" style, so both ends stay.
-fn elide_middle(s: &str, max_w: f32, measure: &dyn Fn(&str) -> f32) -> String {
+pub(crate) fn elide_middle(s: &str, max_w: f32, measure: &dyn Fn(&str) -> f32) -> String {
     if measure(s) <= max_w {
         return s.to_string();
     }
@@ -4600,7 +4600,7 @@ struct Viewer<'a> {
     windows: &'a [(String, String)],
 }
 
-fn tab_title_with_icon(icon_name: &str, text: &str, color_override: Option<egui::Color32>) -> egui::WidgetText {
+pub(crate) fn tab_title_with_icon(icon_name: &str, text: &str, color_override: Option<egui::Color32>) -> egui::WidgetText {
     let mut job = egui::text::LayoutJob::default();
     let color = color_override.unwrap_or(egui::Color32::PLACEHOLDER);
     if let Some((ch, family)) = rustudio_engine::ti::glyph(icon_name) {
@@ -4847,9 +4847,26 @@ impl TabViewer for Viewer<'_> {
         }
     }
 
-    fn no_tab_bar(&self, tabs: &[Tab]) -> bool {
-        // The 3D view alone: no strip with the place's name over it.
-        tabs == [Tab::Viewport]
+    fn on_tab_button(&mut self, tab: &mut Self::Tab, response: &egui::Response) {
+        if matches!(*tab, Tab::Viewport) && self.window.is_none() {
+            self.ed.ui_rects.insert("studio.document.tab", response.rect);
+        }
+    }
+
+    fn no_tab_bar(&self, _tabs: &[Tab]) -> bool {
+        // Keep the document strip above the 3D viewport even when Baseplate is
+        // its only tab: its name, close button and real `+ New place` action
+        // are part of the document, not of the ribbon's section switcher.
+        false
+    }
+
+    fn show_add_button(&self, tabs: &[Tab]) -> bool {
+        self.ed.game.play_status().is_none()
+            && tabs.iter().all(|t| matches!(t, Tab::Viewport | Tab::Subplace(_)))
+    }
+
+    fn on_add(&mut self, _path: egui_dock::NodePath) {
+        self.ed.request(PendingAction::New);
     }
 
     fn show_eject_in_context_menu(&self, _tab: &Tab) -> bool {
@@ -4911,8 +4928,23 @@ impl TabViewer for Viewer<'_> {
         [false, false]
     }
 
-    fn clear_background(&self, tab: &Tab) -> bool {
-        !matches!(*tab, Tab::Viewport | Tab::Subplace(_))
+    fn tab_style_override(&self, tab: &Tab, global: &egui_dock::TabStyle) -> Option<egui_dock::TabStyle> {
+        if !matches!(*tab, Tab::Viewport | Tab::Subplace(_)) {
+            return None;
+        }
+        let pal = theme::current();
+        let mut style = global.clone();
+        style.tab_body.bg_fill = pal.canvas;
+        style.tab_body.stroke = egui::Stroke::new(1.0, pal.border_subtle);
+        style.tab_body.corner_radius = egui::CornerRadius::same(14);
+        // A slim top gutter remains the hidden document drag handle when the
+        // viewport is alone; left/right/bottom stay edge-to-edge in the card.
+        style.tab_body.inner_margin = egui::Margin { top: 4, left: 0, right: 0, bottom: 0 };
+        Some(style)
+    }
+
+    fn clear_background(&self, _tab: &Tab) -> bool {
+        true
     }
 }
 
@@ -4977,7 +5009,7 @@ impl RustudioApp {
                         DockArea::new(&mut w.dock)
                             .id(egui::Id::new(("panel_window_dock", &key)))
                             .style(theme::dock_style(ui.ctx()))
-                            .show_add_buttons(false)
+                            .show_add_buttons(true)
                             .show_leaf_collapse_buttons(false)
                             .show_leaf_close_all_buttons(false)
                             .show_inside(ui, &mut Viewer { ed: &mut *ed, window: Some(&key), windows });
@@ -6280,69 +6312,25 @@ impl RustudioApp {
 
         {
             let _p = rustudio_core::bench::scope("editor_chrome");
-            let menu_resp = egui::Panel::top("menu")
+            let screen = ctx.viewport_rect();
+            theme::paint_studio_backdrop(&ui.painter().with_clip_rect(screen), screen);
+            egui::Panel::top("menu")
                 .frame(
                     egui::Frame::new()
-                        .fill(theme::current().bar)
-                        .inner_margin(egui::Margin::symmetric(10, 4)),
+                        .fill(egui::Color32::TRANSPARENT)
+                        .inner_margin(egui::Margin::symmetric(12, 4)),
                 )
                 .show(ui, |ui| {
+                    // Keep the historical profiler key (`Cat::Ui` and comparable
+                    // captures) even though the desktop menu strip is gone.
                     let _p = rustudio_core::bench::scope("menu_bar");
-                    let row = ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 6.0;
-                        // RF monogram: the crab is too detailed to read at 18 px.
-                        crate::icons::monogram(ui, 18.0);
-                        ui.label(
-                            RichText::new("RForge")
-                                .size(14.0)
-                                .strong()
-                                .color(theme::current().text),
-                        );
-                        ui.add_space(6.0);
-                        ed.studio_menu_bar(ui);
-                    });
-                    // The document title, centered on the chrome — just the
-                    // place's name, no brand on it. Painted absolute so it is
-                    // exactly centered regardless of the menus' width; only
-                    // shown when there is room for it beside them.
-                    let panel_rect = ui.max_rect();
-                    const MIN_CENTER_TITLE_W: f32 = 620.0;
-                    if panel_rect.width() >= MIN_CENTER_TITLE_W {
-                        let (title, hover) = ed.centered_title();
-                        let font = egui::FontId::proportional(12.5);
-                        let color = theme::current().text_dim;
-                        let max_w = panel_rect.width() * 0.52;
-                        let measure = |s: &str| {
-                            ui.fonts_mut(|f| f.layout_no_wrap(s.to_string(), font.clone(), color)).size().x
-                        };
-                        let text = elide_middle(&title, max_w, &measure);
-                        let text_w = measure(&text);
-                        let cy = row.response.rect.center().y;
-                        let trect = egui::Rect::from_center_size(
-                            egui::Pos2::new(panel_rect.center().x, cy),
-                            egui::Vec2::new(text_w + 16.0, row.response.rect.height()),
-                        );
-                        let mut resp = ui.interact(trect, ui.id().with("doc_title_center"), egui::Sense::hover());
-                        ui.painter().text(
-                            egui::Pos2::new(panel_rect.center().x, cy),
-                            egui::Align2::CENTER_CENTER,
-                            &text,
-                            font,
-                            color,
-                        );
-                        if let Some(h) = hover {
-                            resp = resp.on_hover_text(h);
-                        }
-                        let _ = resp;
-                    }
+                    ed.studio_header(ui);
                 });
-            let mr = menu_resp.response.rect;
-            ui.painter().hline(mr.x_range(), mr.max.y, egui::Stroke::new(1.0, theme::current().divider));
             egui::Panel::top("testbar")
                 .frame(
                     egui::Frame::new()
-                        .fill(theme::current().chrome)
-                        .inner_margin(egui::Margin::symmetric(10, 5)),
+                        .fill(egui::Color32::TRANSPARENT)
+                        .inner_margin(egui::Margin::symmetric(12, 3)),
                 )
                 .show(ui, |ui| {
                     let _p = rustudio_core::bench::scope("test_toolbar");
@@ -6356,8 +6344,8 @@ impl RustudioApp {
                 const RIBBON_MARGIN_Y: f32 = 8.0;
                 let mut ribbon_panel = egui::Panel::top("toolbar").frame(
                     egui::Frame::new()
-                        .fill(theme::current().chrome)
-                        .inner_margin(egui::Margin::symmetric(8, 4)),
+                        .fill(egui::Color32::TRANSPARENT)
+                        .inner_margin(egui::Margin::symmetric(12, 4)),
                 );
                 if let Some(h) = crate::layout_fx::height(&ctx, "studio_ribbon") {
                     ribbon_panel = ribbon_panel.exact_size(h);
@@ -6369,15 +6357,21 @@ impl RustudioApp {
                     // shorter than the panel; keep it inside so it does not
                     // spill over the viewport for a few frames.
                     ui.set_clip_rect(ui.clip_rect().intersect(ui.max_rect()));
-                    ribbon_content_h = ed.studio_ribbon(ui);
+                    let pal = theme::current();
+                    let card = egui::Frame::new()
+                        .fill(crate::motion::mix(pal.panel, pal.card, 0.38))
+                        .stroke(egui::Stroke::new(1.0, pal.border_subtle))
+                        .corner_radius(egui::CornerRadius::same(16))
+                        .inner_margin(egui::Margin::symmetric(8, 5))
+                        .show(ui, |ui| ed.studio_ribbon(ui));
+                    ribbon_content_h = card.response.rect.height();
                 });
                 crate::layout_fx::report_height(
                     &ctx,
                     "studio_ribbon",
                     ribbon_content_h + RIBBON_MARGIN_Y,
                 );
-                let tr = toolbar_resp.response.rect;
-                ui.painter().hline(tr.x_range(), tr.max.y, egui::Stroke::new(1.0, theme::current().divider));
+                let _ = &toolbar_resp;
                 #[cfg(target_os = "android")]
                 {
                     let tb_rect = toolbar_resp.response.rect;
@@ -6468,15 +6462,15 @@ impl RustudioApp {
 
                 let pal = theme::current();
 
-                // Bottom-Left Corner Tab Strip (compact ~24px height).
+                // Restored-panel chips: compact app-style surfaces, not a navigation dock.
                 if !bottom_items.is_empty() {
                     let rail_resp = egui::Panel::bottom("bottom_collapse_rail")
-                        .exact_size(24.0)
+                        .exact_size(32.0)
                         .resizable(false)
                         .frame(
                             egui::Frame::new()
-                                .fill(pal.bar)
-                                .inner_margin(egui::Margin::symmetric(6, 2)),
+                                .fill(egui::Color32::TRANSPARENT)
+                                .inner_margin(egui::Margin::symmetric(12, 3)),
                         )
                         .show(ui, |ui| {
                             egui::ScrollArea::horizontal()
@@ -6504,7 +6498,7 @@ impl RustudioApp {
                                             let text_w = ui.fonts_mut(|f| {
                                                 f.layout_no_wrap(label.to_string(), font.clone(), pal.text).size().x
                                             });
-                                            let chip_sz = egui::vec2(text_w + 26.0, 20.0);
+                                            let chip_sz = egui::vec2(text_w + 30.0, 26.0);
                                             let (r, resp) = ui.allocate_exact_size(chip_sz, egui::Sense::click());
                                             let resp = resp.on_hover_text(format!("Restore {label}"));
                                             // Restoring a panel is a primary action, so the
@@ -6518,15 +6512,15 @@ impl RustudioApp {
                                             );
                                             let plate = crate::motion::scale(crate::motion::lift(r, h, 1.5), crate::motion::press_scale(a));
                                             let p = ui.painter();
-                                            p.rect_filled(plate, egui::CornerRadius::same(4), bg);
+                                            p.rect_filled(plate, egui::CornerRadius::same(10), bg);
                                             p.rect_stroke(
                                                 plate,
-                                                egui::CornerRadius::same(4),
+                                                egui::CornerRadius::same(10),
                                                 egui::Stroke::new(1.0, crate::motion::mix(pal.border_subtle, pal.accent_hero, h)),
                                                 egui::StrokeKind::Inside,
                                             );
                                             let icon_r = egui::Rect::from_center_size(
-                                                egui::pos2(plate.min.x + 11.0, plate.center().y),
+                                                egui::pos2(plate.min.x + 13.0, plate.center().y),
                                                 egui::Vec2::splat(13.0 + 1.5 * h),
                                             );
                                             crate::plush::paint(
@@ -6536,7 +6530,7 @@ impl RustudioApp {
                                                 live_tint.unwrap_or_else(|| crate::motion::mix(pal.text_muted, pal.accent_hero, h)),
                                             );
                                             p.text(
-                                                egui::pos2(plate.min.x + 21.0, plate.center().y),
+                                                egui::pos2(plate.min.x + 24.0, plate.center().y),
                                                 egui::Align2::LEFT_CENTER,
                                                 label,
                                                 font,
@@ -6553,19 +6547,18 @@ impl RustudioApp {
                                 });
                         });
                     let rr = rail_resp.response.rect;
-                    ui.painter().hline(rr.x_range(), rr.min.y, egui::Stroke::new(1.0, pal.divider));
                     self.ed.game.touch.zones.ui.push(rr);
                 }
 
                 // Left Edge Icon Rail (~34px wide).
                 if !left_items.is_empty() {
                     let rail_resp = egui::Panel::left("left_collapse_rail")
-                        .exact_size(34.0)
+                        .exact_size(40.0)
                         .resizable(false)
                         .frame(
                             egui::Frame::new()
-                                .fill(pal.bar)
-                                .inner_margin(egui::Margin::symmetric(3, 6)),
+                                .fill(egui::Color32::TRANSPARENT)
+                                .inner_margin(egui::Margin::symmetric(4, 8)),
                         )
                         .show(ui, |ui| {
                             ui.vertical_centered(|ui| {
@@ -6575,7 +6568,7 @@ impl RustudioApp {
                                         RailEntry::Docked { label, icon, .. }
                                         | RailEntry::Floating { label, icon, .. } => (label.as_str(), *icon),
                                     };
-                                    let (r, resp) = ui.allocate_exact_size(egui::vec2(28.0, 28.0), egui::Sense::click());
+                                    let (r, resp) = ui.allocate_exact_size(egui::vec2(32.0, 32.0), egui::Sense::click());
                                     let resp = resp.on_hover_text(format!("Restore {label}"));
                                     // Same feedback as the bottom chips: lift on hover,
                                     // squeeze and accent bloom on press.
@@ -6588,10 +6581,10 @@ impl RustudioApp {
                                     );
                                     let plate = crate::motion::scale(crate::motion::lift(r, h, 1.5), crate::motion::press_scale(a));
                                     let p = ui.painter();
-                                    p.rect_filled(plate, egui::CornerRadius::same(6), bg);
+                                    p.rect_filled(plate, egui::CornerRadius::same(10), bg);
                                     p.rect_stroke(
                                         plate,
-                                        egui::CornerRadius::same(6),
+                                        egui::CornerRadius::same(10),
                                         egui::Stroke::new(1.0, crate::motion::mix(pal.border_subtle, pal.accent_hero, h)),
                                         egui::StrokeKind::Inside,
                                     );
@@ -6611,19 +6604,18 @@ impl RustudioApp {
                             });
                         });
                     let rr = rail_resp.response.rect;
-                    ui.painter().vline(rr.max.x, rr.y_range(), egui::Stroke::new(1.0, pal.divider));
                     self.ed.game.touch.zones.ui.push(rr);
                 }
 
                 // Right Edge Icon Rail (~34px wide).
                 if !right_items.is_empty() {
                     let rail_resp = egui::Panel::right("right_collapse_rail")
-                        .exact_size(34.0)
+                        .exact_size(40.0)
                         .resizable(false)
                         .frame(
                             egui::Frame::new()
-                                .fill(pal.bar)
-                                .inner_margin(egui::Margin::symmetric(3, 6)),
+                                .fill(egui::Color32::TRANSPARENT)
+                                .inner_margin(egui::Margin::symmetric(4, 8)),
                         )
                         .show(ui, |ui| {
                             ui.vertical_centered(|ui| {
@@ -6633,7 +6625,7 @@ impl RustudioApp {
                                         RailEntry::Docked { label, icon, .. }
                                         | RailEntry::Floating { label, icon, .. } => (label.as_str(), *icon),
                                     };
-                                    let (r, resp) = ui.allocate_exact_size(egui::vec2(28.0, 28.0), egui::Sense::click());
+                                    let (r, resp) = ui.allocate_exact_size(egui::vec2(32.0, 32.0), egui::Sense::click());
                                     let resp = resp.on_hover_text(format!("Restore {label}"));
                                     // Same feedback as the bottom chips: lift on hover,
                                     // squeeze and accent bloom on press.
@@ -6646,10 +6638,10 @@ impl RustudioApp {
                                     );
                                     let plate = crate::motion::scale(crate::motion::lift(r, h, 1.5), crate::motion::press_scale(a));
                                     let p = ui.painter();
-                                    p.rect_filled(plate, egui::CornerRadius::same(6), bg);
+                                    p.rect_filled(plate, egui::CornerRadius::same(10), bg);
                                     p.rect_stroke(
                                         plate,
-                                        egui::CornerRadius::same(6),
+                                        egui::CornerRadius::same(10),
                                         egui::Stroke::new(1.0, crate::motion::mix(pal.border_subtle, pal.accent_hero, h)),
                                         egui::StrokeKind::Inside,
                                     );
@@ -6669,7 +6661,6 @@ impl RustudioApp {
                             });
                         });
                     let rr = rail_resp.response.rect;
-                    ui.painter().vline(rr.min.x, rr.y_range(), egui::Stroke::new(1.0, pal.divider));
                     self.ed.game.touch.zones.ui.push(rr);
                 }
 
@@ -6720,7 +6711,7 @@ impl RustudioApp {
         rustudio_engine::touch_input::set_modal_open(dock_modal_open);
         let mut dock_rect = egui::Rect::NOTHING;
         egui::CentralPanel::default()
-            .frame(egui::Frame::new().fill(theme::current().canvas))
+            .frame(egui::Frame::new().fill(egui::Color32::TRANSPARENT))
             .show(ui, |ui| {
                 dock_rect = ui.max_rect();
                 self.ed.ui.floating_tabs.clear();
@@ -6734,7 +6725,7 @@ impl RustudioApp {
                 crate::panels::clamp_dock_splits(&mut self.dock, dock_rect.size());
                 DockArea::new(&mut self.dock)
                     .style(theme::dock_style(ui.ctx()))
-                    .show_add_buttons(false)
+                    .show_add_buttons(true)
                     .show_leaf_collapse_buttons(false)
                     .show_leaf_close_all_buttons(false)
                     .show_inside(ui, &mut Viewer { ed: &mut self.ed, window: None, windows: &windows });

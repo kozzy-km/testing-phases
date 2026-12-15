@@ -337,8 +337,13 @@ impl<Tab> DockArea<'_, Tab> {
                 (px, style.tab_bar.hline_color),
             );
 
-            // Add button at the ends of the tab bar.
-            if self.show_add_buttons {
+            // Add button at the ends of the tab bar. A leaf can opt out when
+            // its tab family has no meaningful "new document" action.
+            let show_add = self.show_add_buttons
+                && self.dock_state[path]
+                    .get_leaf()
+                    .is_some_and(|leaf| tab_viewer.show_add_button(&leaf.tabs));
+            if show_add {
                 let offset = match style.buttons.add_tab_align {
                     TabAddAlign::Left => {
                         (clip_rect.width() - tabs_ui.min_rect().width()).at_least(0.0)
