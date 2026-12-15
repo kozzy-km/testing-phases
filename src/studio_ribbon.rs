@@ -2,7 +2,7 @@
 //! and grouped ribbon tools. Every action and shortcut still comes from the
 //! offline Studio action table (checks/ui/studio/ribbon-*.png).
 
-use egui::{Color32, Id, Pos2, Rect, Sense, Vec2};
+use egui::{Color32, Id, Rect, Sense, Vec2};
 
 use crate::app::{Editor, Tool};
 use crate::studio_ui::{run_type_key, tab_rect_key, RibbonTab, RunType};
@@ -1029,7 +1029,7 @@ impl Editor {
         groups.divider(ui);
     }
 
-    /// The selected ribbon tab's buttons, grouped with dividers like Studio's.
+    /// The selected ribbon tab's buttons, grouped into soft tool capsules.
     /// Draws the ribbon and returns the height its content actually wants, in
     /// points, excluding the panel's own margins.
     ///
@@ -1050,169 +1050,169 @@ impl Editor {
             .auto_shrink([false, true])
             .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded)
             .show(ui, |ui| {
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing = egui::vec2(2.0, 0.0);
-            let mut groups = ToolGroupFrame::default();
-            groups.begin(ui);
-            match self.ui.tab {
-                RibbonTab::Home => {
-                    self.ribbon_tools(ui, a, &mut groups);
-                    self.part_button(ui, a);
-                    let terrain_on = self.action_state("terrain_editor").1 == Some(true);
-                    self.rb(ui, "mountain", "Terrain", "terrain_editor", terrain_on, a);
-                    let char_on = self.action_state("character").1 == Some(true);
-                    let r = self.rb(ui, "user-plus", "Character", "character", char_on, a);
-                    self.ui_rects.insert("home.character", r);
-                    self.rb(ui, "app-window", "GUI", "gui", false, a);
-                    self.rb(ui, "file-code", "Script", "script", false, a);
-                    self.import_button(ui, a);
-                    groups.divider(ui);
-                    self.material_quick_button(ui, a);
-                    self.color_quick_button(ui);
-                    self.rb(ui, "box-multiple", "Group", "group", false, a);
-                    let lock = self.action_state("lock").1 == Some(true);
-                    self.rb(ui, "lock", "Lock", "lock", lock, a);
-                    let anchored = self.action_state("anchor").1 == Some(true);
-                    let r = self.rb(ui, "anchor", "Anchor", "anchor", anchored, a);
-                    self.ui_rects.insert("home.anchor", r);
-                    groups.divider(ui);
-                    let e = self.ui.panels_open.contains("Explorer");
-                    self.rb(ui, "list-tree", "Explorer", "panel_explorer", e, a);
-                    let p = self.ui.panels_open.contains("Properties");
-                    self.rb(ui, "list-details", "Properties", "panel_properties", p, a);
-                    let tb_on = self.action_state("toolbox").1 == Some(true);
-                    self.rb(ui, "tools", "Toolbox", "toolbox", tb_on, a);
-                    self.rb(ui, "folders", "Assets", "asset_manager", false, a);
-                }
-                RibbonTab::Model => {
-                    self.ribbon_tools(ui, a, &mut groups);
-                    let pivot_on = self.action_state("pivot").1 == Some(true);
-                    self.rb(ui, "focus-centered", "Pivot", "pivot", pivot_on, a);
-                    self.rb(ui, "restore", "Reset", "pivot_reset", false, a);
-                    groups.divider(ui);
-                    self.part_button(ui, a);
-                    let fx = ["ParticleEmitter", "Beam", "Trail", "Fire", "Smoke", "Sparkles", "Highlight"];
-                    self.class_menu_button(ui, "sparkles", "Effect", "effect", &fx, a);
-                    groups.divider(ui);
-                    self.attachment_button(ui, a);
-                    self.constraint_button(ui, a);
-                    let weld_on = self.action_state("weld").1 == Some(true);
-                    self.rb(ui, "link-plus", "Weld", "weld", weld_on, a);
-                    groups.divider(ui);
-                    self.material_quick_button(ui, a);
-                    self.color_quick_button(ui);
-                    let tex = ["Texture", "Decal", "SurfaceAppearance"];
-                    self.class_menu_button(ui, "photo", "Texture", "texture_tool", &tex, a);
-                    self.rb(ui, "box-multiple", "Group", "group", false, a);
-                    let lock = self.action_state("lock").1 == Some(true);
-                    self.rb(ui, "lock", "Lock", "lock", lock, a);
-                    let anchored = self.action_state("anchor").1 == Some(true);
-                    self.rb(ui, "anchor", "Anchor", "anchor", anchored, a);
-                    groups.divider(ui);
-                    let align_on = self.action_state("align").1 == Some(true);
-                    self.rb(ui, "layout-align-center", "Align", "align", align_on, a);
-                }
-                RibbonTab::Avatar => {
-                    self.ribbon_tools(ui, a, &mut groups);
-                    let open = self.ui.panels_open.contains("Avatar Settings");
-                    let r = self.rb(ui, "user-cog", "Settings", "avatar_settings", open, a);
-                    self.ui_rects.insert("avatar.settings", r);
-                    groups.divider(ui);
-                    let char_on = self.action_state("character").1 == Some(true);
-                    let r = self.rb(ui, "user-plus", "Character", "character", char_on, a);
-                    self.ui_rects.insert("avatar.character", r);
-                    let setup_on = self.action_state("avatar_setup").1 == Some(true);
-                    self.rb(ui, "accessible", "Setup", "avatar_setup", setup_on, a);
-                    let acc_on = self.action_state("accessory_editor").1 == Some(true);
-                    self.rb(ui, "hanger", "Accessory", "accessory_editor", acc_on, a);
-                    let adap_on = self.action_state("adaptive").1 == Some(true);
-                    self.rb(ui, "shirt", "Adaptive…", "adaptive", adap_on, a);
-                    let ugc_on = self.action_state("ugc_validation").1 == Some(true);
-                    self.rb(ui, "checklist", "UGC Validati…", "ugc_validation", ugc_on, a);
-                    groups.divider(ui);
-                    let clip_on = self.action_state("clip_editor").1 == Some(true);
-                    self.rb(ui, "movie", "Clip Editor", "clip_editor", clip_on, a);
-                    let graph_on = self.action_state("graph_editor").1 == Some(true);
-                    self.rb(ui, "chart-line", "Graph Editor", "graph_editor", graph_on, a);
-                    let ruanim_on = self.action_state("ru_animator").1 == Some(true);
-                    self.rb(ui, "sparkles", "RuANIMATOR", "ru_animator", ruanim_on, a);
-                }
-                RibbonTab::Ui => {
-                    let guis = ["ScreenGui", "BillboardGui", "SurfaceGui"];
-                    self.class_split_button(ui, "app-window", "GUI", "gui", "ScreenGui", &guis, a);
-                    let frames = ["Frame", "ScrollingFrame", "CanvasGroup", "ViewportFrame", "VideoFrame"];
-                    self.class_split_button(ui, "square", "Frame", "ui_frame", "Frame", &frames, a);
-                    let labels = ["TextLabel", "ImageLabel"];
-                    self.class_split_button(ui, "typography", "Label", "ui_label", "TextLabel", &labels, a);
-                    let buttons = ["TextButton", "ImageButton"];
-                    self.class_split_button(ui, "click", "Button", "ui_button", "TextButton", &buttons, a);
-                    let inputs = ["TextBox", "UIDragDetector", "Path2D"];
-                    self.class_split_button(ui, "forms", "Input", "ui_input", "TextBox", &inputs, a);
-                    groups.divider(ui);
-                    let ap = ["UICorner", "UIStroke", "UIShadow", "UIGradient", "UIPadding", "UIScale", "UIBlur"];
-                    self.class_menu_button(ui, "border-corner-rounded", "Appearance", "ui_appearance", &ap, a);
-                    let la = ["UIListLayout", "UIGridLayout", "UIPageLayout", "UITableLayout", "UIFlexItem"];
-                    self.class_menu_button(ui, "layout-list", "Layout", "ui_layout", &la, a);
-                    let co = ["UIAspectRatioConstraint", "UISizeConstraint", "UITextSizeConstraint"];
-                    self.class_menu_button(ui, "aspect-ratio", "Constraint", "ui_constraint", &co, a);
-                    let st = ["StyleSheet", "StyleRule", "StyleLink", "StyleDerive", "StyleQuery"];
-                    self.class_menu_button(ui, "palette", "Styling", "ui_styling", &st, a);
-                    groups.divider(ui);
-                    self.ui_anchor_button(ui);
-                    groups.divider(ui);
-                    // The Interactive mode tool: only the UI tab owns it —
-                    // the StarterGui is live while it is on (drag
-                    // ScrollingFrames, press buttons, type in TextBoxes);
-                    // the 2D editing overlay pauses too.
-                    let inter_on = self.action_state("tool_interact").1 == Some(true);
-                    let r = self.rb(ui, "hand-click", "Interact", "tool_interact", inter_on, a);
-                    self.ui_rects.insert("tool_interact", r);
-                    self.hud.toolbar_buttons += 1;
-                    groups.divider(ui);
-                    let style_on = self.action_state("style_editor").1 == Some(true);
-                    self.rb(ui, "brush", "Style Editor", "style_editor", style_on, a);
-                }
-                RibbonTab::Script => {
-                    self.rb(ui, "chevron-left", "Back", "script_back", false, a);
-                    self.rb(ui, "chevron-right", "Fwd", "script_fwd", false, a);
-                    groups.divider(ui);
-                    self.rb(ui, "file-code", "Script", "script", false, a);
-                    groups.divider(ui);
-                    self.rb(ui, "indent-increase", "Format", "format_document", false, a);
-                    self.rb(ui, "search", "Find", "find_in_place", false, a);
-                    self.rb(ui, "list-numbers", "Go to Line", "goto_line", false, a);
-                    groups.divider(ui);
-                    self.rb(ui, "terminal-2", "Command", "command_bar", false, a);
-                    let o = self.ui.panels_open.contains("Output");
-                    self.rb(ui, "terminal", "Output", "panel_output", o, a);
-                    groups.divider(ui);
-                    self.rb(ui, "point", "Breakpoints", "breakpoints", false, a);
-                    self.rb(ui, "stack-2", "Call Stack", "call_stack", false, a);
-                    self.rb(ui, "eye", "Watch", "watch", false, a);
-                    groups.divider(ui);
-                    self.rb(ui, "chart-bar", "Analysis", "script_analysis", false, a);
-                    self.rb(ui, "activity", "Script Activity", "script_activity", false, a);
-                }
-                // Only plugin toolbars, as Studio's (Manage Plugins and
-                // Plugins Folder are in the Plugins menu): src/plugin_host/ui_ribbon.rs.
-                RibbonTab::Plugins => {
-                    self.rb(ui, "file-import", "Import Plugin", "import_local_plugin", false, a);
-                    let pm_enabled = self.game.play.is_none();
-                    let pm_resp = ribbon_button(ui, "arrows-maximize", "Plugin Mode", self.plugin_mode, pm_enabled)
-                        .on_hover_text(rustudio_core::i18n::t("Fullscreen viewport & plugins (hides Studio GUI)"));
-                    self.ui_rects.insert("plugins.plugin_mode", pm_resp.rect);
-                    if pm_enabled && pm_resp.clicked() {
-                        self.plugin_mode = !self.plugin_mode;
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing = egui::vec2(2.0, 0.0);
+                    let mut groups = ToolGroupFrame::default();
+                    groups.begin(ui);
+                    match self.ui.tab {
+                        RibbonTab::Home => {
+                            self.ribbon_tools(ui, a, &mut groups);
+                            self.part_button(ui, a);
+                            let terrain_on = self.action_state("terrain_editor").1 == Some(true);
+                            self.rb(ui, "mountain", "Terrain", "terrain_editor", terrain_on, a);
+                            let char_on = self.action_state("character").1 == Some(true);
+                            let r = self.rb(ui, "user-plus", "Character", "character", char_on, a);
+                            self.ui_rects.insert("home.character", r);
+                            self.rb(ui, "app-window", "GUI", "gui", false, a);
+                            self.rb(ui, "file-code", "Script", "script", false, a);
+                            self.import_button(ui, a);
+                            groups.divider(ui);
+                            self.material_quick_button(ui, a);
+                            self.color_quick_button(ui);
+                            self.rb(ui, "box-multiple", "Group", "group", false, a);
+                            let lock = self.action_state("lock").1 == Some(true);
+                            self.rb(ui, "lock", "Lock", "lock", lock, a);
+                            let anchored = self.action_state("anchor").1 == Some(true);
+                            let r = self.rb(ui, "anchor", "Anchor", "anchor", anchored, a);
+                            self.ui_rects.insert("home.anchor", r);
+                            groups.divider(ui);
+                            let e = self.ui.panels_open.contains("Explorer");
+                            self.rb(ui, "list-tree", "Explorer", "panel_explorer", e, a);
+                            let p = self.ui.panels_open.contains("Properties");
+                            self.rb(ui, "list-details", "Properties", "panel_properties", p, a);
+                            let tb_on = self.action_state("toolbox").1 == Some(true);
+                            self.rb(ui, "tools", "Toolbox", "toolbox", tb_on, a);
+                            self.rb(ui, "folders", "Assets", "asset_manager", false, a);
+                        }
+                        RibbonTab::Model => {
+                            self.ribbon_tools(ui, a, &mut groups);
+                            let pivot_on = self.action_state("pivot").1 == Some(true);
+                            self.rb(ui, "focus-centered", "Pivot", "pivot", pivot_on, a);
+                            self.rb(ui, "restore", "Reset", "pivot_reset", false, a);
+                            groups.divider(ui);
+                            self.part_button(ui, a);
+                            let fx = ["ParticleEmitter", "Beam", "Trail", "Fire", "Smoke", "Sparkles", "Highlight"];
+                            self.class_menu_button(ui, "sparkles", "Effect", "effect", &fx, a);
+                            groups.divider(ui);
+                            self.attachment_button(ui, a);
+                            self.constraint_button(ui, a);
+                            let weld_on = self.action_state("weld").1 == Some(true);
+                            self.rb(ui, "link-plus", "Weld", "weld", weld_on, a);
+                            groups.divider(ui);
+                            self.material_quick_button(ui, a);
+                            self.color_quick_button(ui);
+                            let tex = ["Texture", "Decal", "SurfaceAppearance"];
+                            self.class_menu_button(ui, "photo", "Texture", "texture_tool", &tex, a);
+                            self.rb(ui, "box-multiple", "Group", "group", false, a);
+                            let lock = self.action_state("lock").1 == Some(true);
+                            self.rb(ui, "lock", "Lock", "lock", lock, a);
+                            let anchored = self.action_state("anchor").1 == Some(true);
+                            self.rb(ui, "anchor", "Anchor", "anchor", anchored, a);
+                            groups.divider(ui);
+                            let align_on = self.action_state("align").1 == Some(true);
+                            self.rb(ui, "layout-align-center", "Align", "align", align_on, a);
+                        }
+                        RibbonTab::Avatar => {
+                            self.ribbon_tools(ui, a, &mut groups);
+                            let open = self.ui.panels_open.contains("Avatar Settings");
+                            let r = self.rb(ui, "user-cog", "Settings", "avatar_settings", open, a);
+                            self.ui_rects.insert("avatar.settings", r);
+                            groups.divider(ui);
+                            let char_on = self.action_state("character").1 == Some(true);
+                            let r = self.rb(ui, "user-plus", "Character", "character", char_on, a);
+                            self.ui_rects.insert("avatar.character", r);
+                            let setup_on = self.action_state("avatar_setup").1 == Some(true);
+                            self.rb(ui, "accessible", "Setup", "avatar_setup", setup_on, a);
+                            let acc_on = self.action_state("accessory_editor").1 == Some(true);
+                            self.rb(ui, "hanger", "Accessory", "accessory_editor", acc_on, a);
+                            let adap_on = self.action_state("adaptive").1 == Some(true);
+                            self.rb(ui, "shirt", "Adaptive…", "adaptive", adap_on, a);
+                            let ugc_on = self.action_state("ugc_validation").1 == Some(true);
+                            self.rb(ui, "checklist", "UGC Validati…", "ugc_validation", ugc_on, a);
+                            groups.divider(ui);
+                            let clip_on = self.action_state("clip_editor").1 == Some(true);
+                            self.rb(ui, "movie", "Clip Editor", "clip_editor", clip_on, a);
+                            let graph_on = self.action_state("graph_editor").1 == Some(true);
+                            self.rb(ui, "chart-line", "Graph Editor", "graph_editor", graph_on, a);
+                            let ruanim_on = self.action_state("ru_animator").1 == Some(true);
+                            self.rb(ui, "sparkles", "RuANIMATOR", "ru_animator", ruanim_on, a);
+                        }
+                        RibbonTab::Ui => {
+                            let guis = ["ScreenGui", "BillboardGui", "SurfaceGui"];
+                            self.class_split_button(ui, "app-window", "GUI", "gui", "ScreenGui", &guis, a);
+                            let frames = ["Frame", "ScrollingFrame", "CanvasGroup", "ViewportFrame", "VideoFrame"];
+                            self.class_split_button(ui, "square", "Frame", "ui_frame", "Frame", &frames, a);
+                            let labels = ["TextLabel", "ImageLabel"];
+                            self.class_split_button(ui, "typography", "Label", "ui_label", "TextLabel", &labels, a);
+                            let buttons = ["TextButton", "ImageButton"];
+                            self.class_split_button(ui, "click", "Button", "ui_button", "TextButton", &buttons, a);
+                            let inputs = ["TextBox", "UIDragDetector", "Path2D"];
+                            self.class_split_button(ui, "forms", "Input", "ui_input", "TextBox", &inputs, a);
+                            groups.divider(ui);
+                            let ap = ["UICorner", "UIStroke", "UIShadow", "UIGradient", "UIPadding", "UIScale", "UIBlur"];
+                            self.class_menu_button(ui, "border-corner-rounded", "Appearance", "ui_appearance", &ap, a);
+                            let la = ["UIListLayout", "UIGridLayout", "UIPageLayout", "UITableLayout", "UIFlexItem"];
+                            self.class_menu_button(ui, "layout-list", "Layout", "ui_layout", &la, a);
+                            let co = ["UIAspectRatioConstraint", "UISizeConstraint", "UITextSizeConstraint"];
+                            self.class_menu_button(ui, "aspect-ratio", "Constraint", "ui_constraint", &co, a);
+                            let st = ["StyleSheet", "StyleRule", "StyleLink", "StyleDerive", "StyleQuery"];
+                            self.class_menu_button(ui, "palette", "Styling", "ui_styling", &st, a);
+                            groups.divider(ui);
+                            self.ui_anchor_button(ui);
+                            groups.divider(ui);
+                            // The Interactive mode tool: only the UI tab owns it —
+                            // the StarterGui is live while it is on (drag
+                            // ScrollingFrames, press buttons, type in TextBoxes);
+                            // the 2D editing overlay pauses too.
+                            let inter_on = self.action_state("tool_interact").1 == Some(true);
+                            let r = self.rb(ui, "hand-click", "Interact", "tool_interact", inter_on, a);
+                            self.ui_rects.insert("tool_interact", r);
+                            self.hud.toolbar_buttons += 1;
+                            groups.divider(ui);
+                            let style_on = self.action_state("style_editor").1 == Some(true);
+                            self.rb(ui, "brush", "Style Editor", "style_editor", style_on, a);
+                        }
+                        RibbonTab::Script => {
+                            self.rb(ui, "chevron-left", "Back", "script_back", false, a);
+                            self.rb(ui, "chevron-right", "Fwd", "script_fwd", false, a);
+                            groups.divider(ui);
+                            self.rb(ui, "file-code", "Script", "script", false, a);
+                            groups.divider(ui);
+                            self.rb(ui, "indent-increase", "Format", "format_document", false, a);
+                            self.rb(ui, "search", "Find", "find_in_place", false, a);
+                            self.rb(ui, "list-numbers", "Go to Line", "goto_line", false, a);
+                            groups.divider(ui);
+                            self.rb(ui, "terminal-2", "Command", "command_bar", false, a);
+                            let o = self.ui.panels_open.contains("Output");
+                            self.rb(ui, "terminal", "Output", "panel_output", o, a);
+                            groups.divider(ui);
+                            self.rb(ui, "point", "Breakpoints", "breakpoints", false, a);
+                            self.rb(ui, "stack-2", "Call Stack", "call_stack", false, a);
+                            self.rb(ui, "eye", "Watch", "watch", false, a);
+                            groups.divider(ui);
+                            self.rb(ui, "chart-bar", "Analysis", "script_analysis", false, a);
+                            self.rb(ui, "activity", "Script Activity", "script_activity", false, a);
+                        }
+                        // Only plugin toolbars, as Studio's (Manage Plugins and
+                        // Plugins Folder are in the Plugins menu): src/plugin_host/ui_ribbon.rs.
+                        RibbonTab::Plugins => {
+                            self.rb(ui, "file-import", "Import Plugin", "import_local_plugin", false, a);
+                            let pm_enabled = self.game.play.is_none();
+                            let pm_resp = ribbon_button(ui, "arrows-maximize", "Plugin Mode", self.plugin_mode, pm_enabled)
+                                .on_hover_text(rustudio_core::i18n::t("Fullscreen viewport & plugins (hides Studio GUI)"));
+                            self.ui_rects.insert("plugins.plugin_mode", pm_resp.rect);
+                            if pm_enabled && pm_resp.clicked() {
+                                self.plugin_mode = !self.plugin_mode;
+                            }
+                            groups.finish(ui);
+                            ui.add_space(8.0);
+                            self.plugins_ribbon(ui);
+                        }
                     }
                     groups.finish(ui);
-                    ui.add_space(8.0);
-                    self.plugins_ribbon(ui);
-                }
-            }
-            groups.finish(ui);
-        });
-        ui.min_rect().height()
-        });
+                });
+                ui.min_rect().height()
+            });
         // The row's own height plus the horizontal scroll bar's allowance when
         // this tab overflows: the bar allocates space below the content, and
         // leaving it out would clip it.
@@ -2045,6 +2045,7 @@ impl Editor {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use egui::Pos2;
 
     #[test]
     fn studio_header_lanes_never_overlap_from_small_phones_to_desktop() {
@@ -2135,6 +2136,72 @@ mod tests {
         assert!(found.iter().all(|r| r.rect.width() >= 50.0 && r.rect.height() >= 52.0));
         assert!(found[0].rect.max.x < found[2].rect.min.x, "group capsules overlap");
         output.drop_without_applying_deltas();
+    }
+
+    #[test]
+    fn section_card_receives_a_real_click_after_popup_and_grid_sizing() {
+        let ctx = egui::Context::default();
+        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(640.0, 360.0));
+        let popup_id = Id::new("test_visible_section_popup");
+        let anchor = Rect::from_min_size(Pos2::new(20.0, 20.0), Vec2::new(120.0, 32.0));
+        let mut rects = [Pos2::ZERO; 6];
+        let mut picked = None;
+        let mut press_origin = None;
+        for frame in 0..6u32 {
+            let mut events = Vec::new();
+            let button = |pos, pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            match frame {
+                0 => {
+                    events.push(egui::Event::PointerMoved(anchor.center()));
+                    events.push(button(anchor.center(), true));
+                }
+                1 => events.push(button(anchor.center(), false)),
+                // Frame 1 opens and sizes the Area/Grid; frame 2 is their first
+                // visible interactive layout. Press only after that layout.
+                3 => {
+                    let p = rects[RibbonTab::Model as usize];
+                    press_origin = Some(p);
+                    events.push(egui::Event::PointerMoved(p));
+                    events.push(button(p, true));
+                }
+                4 => events.push(button(press_origin.expect("card press origin"), false)),
+                _ => {}
+            }
+            ctx.begin_pass(egui::RawInput {
+                screen_rect: Some(screen),
+                time: Some(100.0 + frame as f64 / 60.0),
+                events,
+                ..Default::default()
+            });
+            egui::Area::new(Id::new("test_section_anchor_area"))
+                .fixed_pos(anchor.min)
+                .show(&ctx, |ui| {
+                    let (_, response) = ui.allocate_exact_size(anchor.size(), Sense::click());
+                    egui::Popup::menu(&response).id(popup_id).show(|ui| {
+                        egui::Grid::new("test_visible_sections_grid").num_columns(3).show(ui, |ui| {
+                            for (i, tab) in RibbonTab::ALL.into_iter().enumerate() {
+                                let card = section_card(ui, tab, tab == RibbonTab::Home, 1.0, 90.0);
+                                rects[tab as usize] = card.rect.center();
+                                if card.clicked() {
+                                    picked = Some(tab);
+                                    ui.close();
+                                }
+                                if i % 3 == 2 {
+                                    ui.end_row();
+                                }
+                            }
+                        });
+                    });
+                });
+            ctx.end_pass().drop_without_applying_deltas();
+        }
+        assert_eq!(picked, Some(RibbonTab::Model));
+        assert!(!egui::Popup::is_id_open(&ctx, popup_id));
     }
 
     #[test]

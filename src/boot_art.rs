@@ -140,9 +140,15 @@ mod tests {
         assert_eq!(p.accent_hero, ACCENT);
         assert_eq!(p.slider_fill, ACCENT);
         assert!(p.accent_hero.r() > 160 && p.accent_hero.g() > 150, "launch accent regressed to saturated blue: {:?}", p.accent_hero);
-        let luminance = |c: Color32| 0.2126 * c.r() as f32 + 0.7152 * c.g() as f32 + 0.0722 * c.b() as f32;
-        let contrast = (luminance(TEXT) + 5.0) / (luminance(INK_TOP) + 5.0);
-        assert!(contrast > 10.0, "launch text contrast {contrast}");
+        // WCAG relative luminance linearizes sRGB first; averaging the encoded
+        // channels understates dark-indigo contrast substantially.
+        let channel = |v: u8| {
+            let v = v as f32 / 255.0;
+            if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+        };
+        let luminance = |c: Color32| 0.2126 * channel(c.r()) + 0.7152 * channel(c.g()) + 0.0722 * channel(c.b());
+        let contrast = (luminance(TEXT) + 0.05) / (luminance(INK_TOP) + 0.05);
+        assert!(contrast >= 12.0, "launch text WCAG contrast {contrast}:1");
     }
 
     #[test]

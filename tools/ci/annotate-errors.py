@@ -41,17 +41,36 @@ def main() -> int:
     if not chosen:
         chosen = lines[-tail:]
 
-    # GitHub keeps only ten annotations per step. One multiline annotation
-    # preserves rustc's `--> src/file.rs:line` locations and every related
-    # diagnostic; splitting headers from context used to drop precisely those
-    # locations when more than one error occurred. Bound the payload so a large
-    # test suite still keeps both the first failure and the final summary.
-    if len(chosen) > 140:
-        chosen = chosen[:110] + ["… diagnostics elided; see the step summary …"] + chosen[-29:]
-    payload = "\n".join(chosen)
-    if len(payload) > 48_000:
-        payload = payload[:36_000] + "\n… diagnostics elided; see the step summary …\n" + payload[-11_500:]
-    print(f"::error::{esc(payload)}")
+    # The runner truncates one workflow-command message around 4 KiB and keeps
+    # ten annotations per step. Pack complete diagnostic lines into bounded
+    # multiline annotations instead: rustc's `--> src/file.rs:line` locations
+    # survive, and up to ten chunks remain readable through the Checks API.
+    if len(chosen) > 180:
+        chosen = chosen[:140] + ["… diagnostics elided; see the step summary …"] + chosen[-39:]
+    chunks: list[str] = []
+    current = ""
+    for ln in chosen:
+        # A pathological single line is split too; ordinary rustc diagnostics
+        # always break on their original line boundaries.
+        while len(ln) > 2800:
+            if current:
+                chunks.append(current)
+                current = ""
+            chunks.append(ln[:2800])
+            ln = ln[2800:]
+        candidate = f"{current}\n{ln}" if current else ln
+        if current and len(esc(candidate)) > 3700:
+            chunks.append(current)
+            current = ln
+        else:
+            current = candidate
+    if current:
+        chunks.append(current)
+    if len(chunks) > 10:
+        chunks = chunks[:10]
+        chunks[-1] += "\n… further diagnostics elided; see the step summary …"
+    for chunk in chunks:
+        print(f"::error::{esc(chunk)}")
 
     summary = os.environ.get("GITHUB_STEP_SUMMARY")
     if summary:

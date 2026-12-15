@@ -66,6 +66,8 @@ pub struct UiShots {
     t: u32,
     queue: Vec<Event>,
     asked: bool,
+    /// Exact press origin for a two-frame click inside a newly opened popup.
+    press_pos: Option<Pos2>,
     rects: serde_json::Map<String, serde_json::Value>,
     view_baseline: Option<(rustudio_render::camera::Camera, Vec<rbx_dom_weak::types::Ref>)>,
     pub done: bool,
@@ -85,7 +87,7 @@ impl UiShots {
                 ("studio-test-menu".into(), Show::Click("menu.Test")),
                 ("studio-account".into(), Show::Click("account")),
             ];
-            return UiShots { dir, shots, i: 0, t: 0, queue: Vec::new(), asked: false, rects: Default::default(), view_baseline: None, done: false };
+            return UiShots { dir, shots, i: 0, t: 0, queue: Vec::new(), asked: false, press_pos: None, rects: Default::default(), view_baseline: None, done: false };
         }
         if std::env::var("RUSTUDIO_UI_SHOTS").as_deref() == Ok("start") {
             let _ = std::fs::create_dir_all(&dir);
@@ -93,11 +95,11 @@ impl UiShots {
                 .into_iter()
                 .map(|name| (format!("start-{name}"), Show::Start(name)))
                 .collect();
-            return UiShots { dir, shots, i: 0, t: 0, queue: Vec::new(), asked: false, rects: Default::default(), view_baseline: None, done: false };
+            return UiShots { dir, shots, i: 0, t: 0, queue: Vec::new(), asked: false, press_pos: None, rects: Default::default(), view_baseline: None, done: false };
         }
         if std::env::var("RUSTUDIO_UI_SHOTS").as_deref()==Ok("live") {
             let _=std::fs::create_dir_all(&dir);
-            return UiShots {dir,shots:vec![("live-collaborators".into(),Show::LiveCollaborators),("live-script-draft".into(),Show::LiveDraft)],i:0,t:0,queue:Vec::new(),asked:false,rects:Default::default(),view_baseline: None, done:false};
+            return UiShots {dir,shots:vec![("live-collaborators".into(),Show::LiveCollaborators),("live-script-draft".into(),Show::LiveDraft)],i:0,t:0,queue:Vec::new(),asked:false, press_pos: None,rects:Default::default(),view_baseline: None, done:false};
         }
         if std::env::var("RUSTUDIO_UI_SHOTS").as_deref() == Ok("views") {
             let _ = std::fs::create_dir_all(&dir);
@@ -105,7 +107,7 @@ impl UiShots {
                 ("right", glam::Vec3::X), ("bottom", -glam::Vec3::Y),
                 ("back", glam::Vec3::Z), ("left", -glam::Vec3::X)]
                 .into_iter().map(|(n,d)| (format!("view-{n}"), Show::View(n,d))).collect();
-            return UiShots { dir, shots, i:0, t:0, queue:Vec::new(), asked:false,
+            return UiShots { dir, shots, i:0, t:0, queue:Vec::new(), asked:false, press_pos: None,
                 rects:Default::default(), view_baseline:None, done:false };
         }
         // RUSTUDIO_UI_SHOTS=props: the Properties panel for the objects
@@ -116,13 +118,13 @@ impl UiShots {
                 .map(|n| (format!("props-{n}"), Show::Props(n)))
                 .collect();
             let _ = std::fs::create_dir_all(&dir);
-            return UiShots { dir, shots, i: 0, t: 0, queue: Vec::new(), asked: false, rects: Default::default(), view_baseline: None, done: false };
+            return UiShots { dir, shots, i: 0, t: 0, queue: Vec::new(), asked: false, press_pos: None, rects: Default::default(), view_baseline: None, done: false };
         }
         // RUSTUDIO_UI_SHOTS=editors: the Properties editors (round 18).
         if std::env::var("RUSTUDIO_UI_SHOTS").as_deref() == Ok("editors") {
             let _ = std::fs::create_dir_all(&dir);
             let shots = ["brickcolor", "color", "slider", "material-enum", "ribbon-material", "ribbon-color"].into_iter().map(|n| (format!("edit-{n}"), Show::Editor(n))).collect();
-            return UiShots { dir, shots, i: 0, t: 0, queue: Vec::new(), asked: false, rects: Default::default(), view_baseline: None, done: false };
+            return UiShots { dir, shots, i: 0, t: 0, queue: Vec::new(), asked: false, press_pos: None, rects: Default::default(), view_baseline: None, done: false };
         }
         // RUSTUDIO_UI_SHOTS=terrain: the Terrain Editor with Draw, then Generate.
         if std::env::var("RUSTUDIO_UI_SHOTS").as_deref() == Ok("terrain") {
@@ -146,7 +148,7 @@ impl UiShots {
                 .into_iter()
                 .map(|(n, t)| (format!("terrain-{n}"), Show::Terrain(t)))
                 .collect();
-            return UiShots { dir, shots, i: 0, t: 0, queue: Vec::new(), asked: false, rects: Default::default(), view_baseline: None, done: false };
+            return UiShots { dir, shots, i: 0, t: 0, queue: Vec::new(), asked: false, press_pos: None, rects: Default::default(), view_baseline: None, done: false };
         }
         // RUSTUDIO_UI_SHOTS=plugins: plugin toolbars, menus, shortcuts.
         if std::env::var("RUSTUDIO_UI_SHOTS").as_deref() == Ok("plugins") {
@@ -158,7 +160,7 @@ impl UiShots {
                 ("plugins-popup".to_string(), Show::PluginPopup),
                 ("plugins-shortcuts".to_string(), Show::Shortcuts),
             ];
-            return UiShots { dir, shots, i: 0, t: 0, queue: Vec::new(), asked: false, rects: Default::default(), view_baseline: None, done: false };
+            return UiShots { dir, shots, i: 0, t: 0, queue: Vec::new(), asked: false, press_pos: None, rects: Default::default(), view_baseline: None, done: false };
         }
         // RUSTUDIO_UI_SHOTS=ruppy: deterministic agent states, with all Ruppy
         // network entry points disabled by Ruppy::begin_ui_preview.
@@ -170,7 +172,7 @@ impl UiShots {
                 ("ruppy-question", RuppyPreview::Question),
                 ("ruppy-settings", RuppyPreview::Settings),
             ].into_iter().map(|(n, p)| (n.into(), Show::Ruppy(p))).collect();
-            return UiShots { dir, shots, i: 0, t: 0, queue: Vec::new(), asked: false, rects: Default::default(), view_baseline: None, done: false };
+            return UiShots { dir, shots, i: 0, t: 0, queue: Vec::new(), asked: false, press_pos: None, rects: Default::default(), view_baseline: None, done: false };
         }
         // RUSTUDIO_UI_SHOTS=floating: real in-viewport Explorer + Properties
         // during entrance, half-way through collapse, and settled expanded.
@@ -181,13 +183,13 @@ impl UiShots {
                 ("floating-collapse".to_string(), Show::Floating(FloatingPreview::Collapse)),
                 ("floating-expanded".to_string(), Show::Floating(FloatingPreview::Settled)),
             ];
-            return UiShots { dir, shots, i: 0, t: 0, queue: Vec::new(), asked: false, rects: Default::default(), view_baseline: None, done: false };
+            return UiShots { dir, shots, i: 0, t: 0, queue: Vec::new(), asked: false, press_pos: None, rects: Default::default(), view_baseline: None, done: false };
         }
         // RUSTUDIO_UI_SHOTS=output: the Output after Studio's test script.
         if std::env::var("RUSTUDIO_UI_SHOTS").as_deref() == Ok("output") {
             let _ = std::fs::create_dir_all(&dir);
             let shots = vec![("output-run-ts".to_string(), Show::OutputRun)];
-            return UiShots { dir, shots, i: 0, t: 0, queue: Vec::new(), asked: false, rects: Default::default(), view_baseline: None, done: false };
+            return UiShots { dir, shots, i: 0, t: 0, queue: Vec::new(), asked: false, press_pos: None, rects: Default::default(), view_baseline: None, done: false };
         }
         let mut shots: Vec<(String, Show)> = RibbonTab::ALL
             .iter()
@@ -200,7 +202,7 @@ impl UiShots {
         shots.push(("test-dropdown".into(), Show::Click("test.type")));
         shots.push(("account-menu".into(), Show::Click("account")));
         let _ = std::fs::create_dir_all(&dir);
-        UiShots { dir, shots, i: 0, t: 0, queue: Vec::new(), asked: false, rects: Default::default(), view_baseline: None, done: false }
+        UiShots { dir, shots, i: 0, t: 0, queue: Vec::new(), asked: false, press_pos: None, rects: Default::default(), view_baseline: None, done: false }
     }
 
     pub(crate) fn is_start_preview(&self) -> bool {
@@ -520,17 +522,23 @@ impl Editor {
                 s.queue.push(Event::PointerButton { pos: p, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
             }
             (2, Show::SectionSelect(tab)) => {
+                // Popup + Grid each have an invisible, non-interactive sizing
+                // pass. Wait for the first visible layout before pressing.
                 assert!(egui::Popup::is_id_open(ctx, egui::Id::new("studio_ribbon_sections_popup")), "section switcher did not open from its real button");
-                let p = click_at(tab_rect_key(*tab), self).expect("selected section card must be laid out");
+                assert!(self.ui_rects.contains_key(tab_rect_key(*tab)), "selected section card must be laid out");
+            }
+            (3, Show::SectionSelect(tab)) => {
+                let p = click_at(tab_rect_key(*tab), self).expect("selected section card must be visible");
+                s.press_pos = Some(p);
                 s.queue.push(Event::PointerMoved(p));
                 s.queue.push(Event::PointerButton { pos: p, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
             }
-            (3, Show::SectionSelect(tab)) => {
-                let p = click_at(tab_rect_key(*tab), self).expect("selected section card must remain laid out");
+            (4, Show::SectionSelect(_)) => {
+                let p = s.press_pos.take().expect("section card press origin");
                 s.queue.push(Event::PointerButton { pos: p, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
                 s.queue.push(Event::PointerMoved(Pos2::new(p.x + 2.0, p.y)));
             }
-            (6, Show::SectionSelect(tab)) => {
+            (7, Show::SectionSelect(tab)) => {
                 assert_eq!(self.ui.tab, *tab, "clicking the section card did not switch the ribbon");
                 assert!(!egui::Popup::is_id_open(ctx, egui::Id::new("studio_ribbon_sections_popup")), "section switcher stayed open after selection");
             }
@@ -555,12 +563,16 @@ impl Editor {
             }
             (2, Show::Click(k)) if k.starts_with("menu.") => {
                 assert!(egui::Popup::is_id_open(ctx, egui::Id::new("studio_app_menu_popup")), "RForge app menu did not open from the brand button");
-                let p = click_at(k, self).expect("app menu entry must be laid out");
+                assert!(self.ui_rects.contains_key(k), "app menu entry must be laid out");
+            }
+            (3, Show::Click(k)) if k.starts_with("menu.") => {
+                let p = click_at(k, self).expect("app menu entry must be visible");
+                s.press_pos = Some(p);
                 s.queue.push(Event::PointerMoved(p));
                 s.queue.push(Event::PointerButton { pos: p, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
             }
-            (3, Show::Click(k)) if k.starts_with("menu.") => {
-                let p = click_at(k, self).expect("app menu entry must remain laid out");
+            (4, Show::Click(k)) if k.starts_with("menu.") => {
+                let p = s.press_pos.take().expect("app menu press origin");
                 s.queue.push(Event::PointerButton { pos: p, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
                 s.queue.push(Event::PointerMoved(Pos2::new(p.x + 2.0, p.y)));
             }
@@ -696,6 +708,7 @@ impl Editor {
             s.i += 1;
             s.t = 0;
             s.asked = false;
+            s.press_pos = None;
         } else {
             s.t += 1;
         }
