@@ -849,7 +849,7 @@ jobs:
     # Opt-in: normal APK pushes keep their existing cost. Put [harness] in a
     # commit message (or dispatch the workflow) to build the desktop binary,
     # capture Ruppy, run its real-Editor regression and measure its UI cost.
-    if: !contains(github.event.head_commit.message, '[recover-shots:') && ((github.event_name == 'workflow_dispatch' && inputs.export_run_id == '') || contains(github.event.head_commit.message, '[harness]'))
+    if: contains(github.event.head_commit.message, '[recover-shots:') == false && ((github.event_name == 'workflow_dispatch' && inputs.export_run_id == '') || contains(github.event.head_commit.message, '[harness]'))
     runs-on: ubuntu-latest
     timeout-minutes: 60
     env:
