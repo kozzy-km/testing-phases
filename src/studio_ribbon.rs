@@ -2112,6 +2112,7 @@ mod tests {
             }
         }
         let ctx = egui::Context::default();
+        rustudio_engine::ti::install(&ctx);
         let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(640.0, 120.0));
         // Match the ribbon's real visible root `Ui`. A new `Area` would spend
         // its only pass invisible while measuring, producing no shapes.
@@ -2140,6 +2141,8 @@ mod tests {
     #[test]
     fn section_card_receives_a_real_click_after_popup_and_grid_sizing() {
         let ctx = egui::Context::default();
+        // `section_card` paints Plush/Tabler fallbacks and Epilogue semibold.
+        rustudio_engine::ti::install(&ctx);
         let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(640.0, 360.0));
         let popup_id = Id::new("test_visible_section_popup");
         let anchor = Rect::from_min_size(Pos2::new(20.0, 20.0), Vec2::new(120.0, 32.0));
