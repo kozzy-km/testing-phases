@@ -452,7 +452,14 @@ impl Editor {
             // squeezing the 114 pt central leaf into toolbar + Console + zero
             // code. Collapsing Output grows the central leaf and removes this
             // lane; the inline compact branch below takes over in that case.
-            let height = self.scripts.run.height.clamp(72.0, lower_lane.min(132.0));
+            let default_h = lower_lane.min(132.0);
+            let max_h = (screen.height() * 0.5).max(default_h);
+            let sheet_id = Id::new(("script_console_sheet_height", script));
+            let height = ui
+                .ctx()
+                .data(|d| d.get_temp::<f32>(sheet_id))
+                .unwrap_or(default_h)
+                .clamp(72.0, max_h);
             let width = dock_rect.width().min(screen.right() - dock_rect.left() - 4.0).max(120.0);
             let rect = Rect::from_min_size(
                 egui::pos2(dock_rect.left(), screen.bottom() - 4.0 - height),
@@ -469,7 +476,7 @@ impl Editor {
                     );
                     ui.set_clip_rect(rect);
                     let _backdrop = ui.allocate_rect(rect, Sense::click());
-                    console_card(self, ui, rect, script, pal);
+                    console_card(self, ui, rect, script, pal, Some((sheet_id, max_h)));
                 });
             self.ui_rects.insert("script.console", rect);
             return;
@@ -499,13 +506,20 @@ impl Editor {
             .frame(egui::Frame::new().inner_margin(egui::Margin { left: side as i8, right: side as i8, top: 2, bottom: 5 }))
             .show(ui, |ui| {
                 let rect = ui.available_rect_before_wrap();
-                console_card(self, ui, rect, script, pal);
+                console_card(self, ui, rect, script, pal, None);
             });
         self.ui_rects.insert("script.console", panel.response.rect);
     }
 }
 
-fn console_card(ed: &mut Editor, ui: &mut egui::Ui, rect: Rect, script: Ref, pal: &ThemePalette) {
+fn console_card(
+    ed: &mut Editor,
+    ui: &mut egui::Ui,
+    rect: Rect,
+    script: Ref,
+    pal: &ThemePalette,
+    sheet: Option<(Id, f32)>,
+) {
     let handle_rect = Rect::from_min_max(
         egui::pos2(rect.left() + 28.0, rect.top() - 3.0),
         egui::pos2(rect.right() - 28.0, rect.top() + 5.0),
@@ -516,7 +530,12 @@ fn console_card(ed: &mut Editor, ui: &mut egui::Ui, rect: Rect, script: Ref, pal
     }
     if handle.dragged() {
         let dy = ui.ctx().input(|i| i.pointer.delta().y);
-        ed.scripts.run.height = (ed.scripts.run.height - dy).clamp(96.0, 250.0);
+        if let Some((id, max_h)) = sheet {
+            let current = ui.ctx().data(|d| d.get_temp::<f32>(id)).unwrap_or(rect.height());
+            ui.ctx().data_mut(|d| d.insert_temp(id, (current - dy).clamp(72.0, max_h)));
+        } else {
+            ed.scripts.run.height = (ed.scripts.run.height - dy).clamp(96.0, 250.0);
+        }
     }
     let p = ui.painter().clone();
     p.rect_filled(rect, egui::CornerRadius::same(14), pal.chrome);
@@ -542,11 +561,15 @@ fn console_icon(ui: &mut egui::Ui, id: &'static str, rect: Rect, icon: &str, too
 
 fn console_contents(ed: &mut Editor, ui: &mut egui::Ui, script: Ref, pal: &ThemePalette) {
     let width = ui.available_width();
-    let (header, _) = ui.allocate_exact_size(Vec2::new(width, 30.0), Sense::hover());
+    let compact = ui.available_height() < 100.0;
+    let header_h = if compact { 22.0 } else { 30.0 };
+    let icon_size = if compact { 24.0 } else { 30.0 };
+    let icon_step = if compact { 27.0 } else { 34.0 };
+    let (header, _) = ui.allocate_exact_size(Vec2::new(width, header_h), Sense::hover());
     let p = ui.painter().clone();
     crate::plush::paint(
         &p,
-        Rect::from_center_size(egui::pos2(header.left() + 10.0, header.center().y), Vec2::splat(17.0)),
+        Rect::from_center_size(egui::pos2(header.left() + 10.0, header.center().y), Vec2::splat(if compact { 14.0 } else { 17.0 })),
         "terminal-2",
         pal.accent,
     );
@@ -557,11 +580,12 @@ fn console_contents(ed: &mut Editor, ui: &mut egui::Ui, script: Ref, pal: &Theme
         crate::display::semibold(12.0),
         pal.text,
     );
-    let close_rect = Rect::from_center_size(egui::pos2(header.right() - 15.0, header.center().y), Vec2::splat(30.0));
-    let clear_rect = Rect::from_center_size(egui::pos2(close_rect.left() - 34.0, header.center().y), Vec2::splat(30.0));
-    let copy_rect = Rect::from_center_size(egui::pos2(clear_rect.left() - 34.0, header.center().y), Vec2::splat(30.0));
-    let output_rect = Rect::from_center_size(egui::pos2(copy_rect.left() - 34.0, header.center().y), Vec2::splat(30.0));
-    let text_right = if width >= 520.0 { output_rect.left() - 8.0 } else { copy_rect.left() - 8.0 };
+    let close_rect = Rect::from_center_size(egui::pos2(header.right() - icon_size * 0.5, header.center().y), Vec2::splat(icon_size));
+    let clear_rect = Rect::from_center_size(egui::pos2(close_rect.left() - icon_step, header.center().y), Vec2::splat(icon_size));
+    let copy_rect = Rect::from_center_size(egui::pos2(clear_rect.left() - icon_step, header.center().y), Vec2::splat(icon_size));
+    let output_rect = Rect::from_center_size(egui::pos2(copy_rect.left() - icon_step, header.center().y), Vec2::splat(icon_size));
+    let show_output = compact || width >= 520.0;
+    let text_right = if show_output { output_rect.left() - 6.0 } else { copy_rect.left() - 8.0 };
     let status = ed.scripts.run.summary.clone().unwrap_or_else(|| "Ready".into());
     let status_color = match ed.scripts.run.phase {
         RunPhase::Running => pal.accent,
@@ -585,7 +609,7 @@ fn console_contents(ed: &mut Editor, ui: &mut egui::Ui, script: Ref, pal: &Theme
             pal.text_dim,
         );
     }
-    if width >= 520.0
+    if show_output
         && console_icon(ui, "script_console_output", output_rect, "layout-bottombar", "Open full Output panel", pal.text_muted)
     {
         if ed.maximized_script() == Some(script) {
@@ -611,12 +635,12 @@ fn console_contents(ed: &mut Editor, ui: &mut egui::Ui, script: Ref, pal: &Theme
     if close {
         ed.scripts.run.open = false;
     }
-    ui.add_space(3.0);
+    ui.add_space(if compact { 1.0 } else { 3.0 });
     p.line_segment(
         [egui::pos2(header.left(), header.bottom() + 1.0), egui::pos2(header.right(), header.bottom() + 1.0)],
         Stroke::new(1.0, pal.border_subtle),
     );
-    ui.add_space(4.0);
+    ui.add_space(if compact { 1.0 } else { 4.0 });
     if ed.scripts.run.lines.is_empty() {
         ui.centered_and_justified(|ui| {
             ui.label(RichText::new("Run this script or a selection — print, warn and errors appear here.").size(11.0).color(pal.text_dim));
@@ -624,45 +648,61 @@ fn console_contents(ed: &mut Editor, ui: &mut egui::Ui, script: Ref, pal: &Theme
         return;
     }
     let mut jump = None;
-    // `stick_to_bottom` shows the newest entry; older hitboxes can be clipped.
-    // Recompute every frame and keep the newest fully visible diagnostic so a
-    // short sheet never exposes a rect pointing at empty/clipped space.
+    // Recompute the diagnostic hit target every frame: only a row whose centre
+    // is inside the clip is clickable, and the newest one wins (matching
+    // `editor_console_diagnostic`).
     ed.ui_rects.remove("script.console.diagnostic");
-    let compact = ui.available_height() < 56.0;
-    egui::ScrollArea::vertical()
-        .id_salt(("script_console_lines", script))
-        .auto_shrink([false, false])
-        .stick_to_bottom(true)
-        .show(ui, |ui| {
-            ui.spacing_mut().item_spacing.y = 3.0;
-            for line in &ed.scripts.run.lines {
-                let (glyph, color) = match line.level {
-                    Level::Info => ("›", pal.output_info),
-                    Level::Warn => ("!", pal.output_warn),
-                    Level::Error => ("×", pal.output_error),
-                };
-                let text = format!("{glyph}  {}", line.text);
-                let rich = RichText::new(text).monospace().size(11.5).color(color);
-                let sense = if line.line.is_some() { Sense::click() } else { Sense::hover() };
-                // One line per entry in short landscape; elided text remains
-                // available on hover and through Copy all.
-                let label = if compact { egui::Label::new(rich).truncate() } else { egui::Label::new(rich).wrap() };
-                let response = ui.add(label.sense(sense));
-                if let Some(line_no) = line.line {
-                    let clip = ui.clip_rect();
-                    if clip.min.y <= response.rect.min.y && clip.max.y >= response.rect.max.y {
-                        ed.ui_rects.insert("script.console.diagnostic", response.rect);
+    if compact {
+        // A short landscape sheet has room for only a couple of rows. Anchor
+        // the newest row to the bottom immediately instead of relying on
+        // `ScrollArea::stick_to_bottom`, which applies its offset one frame
+        // after new output arrives (the same frame a finished Run is clicked).
+        let mut diagnostic = None;
+        let area = ui.available_rect_before_wrap();
+        ui.scope_builder(
+            egui::UiBuilder::new().max_rect(area).layout(egui::Layout::bottom_up(egui::Align::Min)),
+            |ui| {
+                ui.set_clip_rect(area);
+                ui.spacing_mut().item_spacing.y = 3.0;
+                for line in ed.scripts.run.lines.iter().rev().take(120) {
+                    if ui.available_height() < 15.0 {
+                        break;
                     }
-                    let response = response.on_hover_text(format!("Go to line {line_no}"));
-                    if response.hovered() {
-                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                    let (row_diag, clicked) = console_line(ui, line, true, pal);
+                    if diagnostic.is_none() {
+                        diagnostic = row_diag;
                     }
-                    if response.clicked() {
-                        jump = Some(line_no);
+                    if clicked.is_some() {
+                        jump = clicked;
                     }
                 }
-            }
-        });
+            },
+        );
+        if let Some(rect) = diagnostic {
+            ed.ui_rects.insert("script.console.diagnostic", rect);
+        }
+    } else {
+        let mut diagnostic = None;
+        egui::ScrollArea::vertical()
+            .id_salt(("script_console_lines", script))
+            .auto_shrink([false, false])
+            .stick_to_bottom(true)
+            .show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 3.0;
+                for line in &ed.scripts.run.lines {
+                    let (row_diag, clicked) = console_line(ui, line, false, pal);
+                    if row_diag.is_some() {
+                        diagnostic = row_diag;
+                    }
+                    if clicked.is_some() {
+                        jump = clicked;
+                    }
+                }
+            });
+        if let Some(rect) = diagnostic {
+            ed.ui_rects.insert("script.console.diagnostic", rect);
+        }
+    }
     if let Some(line) = jump {
         let target = ed.scripts.run.subject.unwrap_or(script);
         ed.open_script.push(target);
@@ -673,6 +713,37 @@ fn console_contents(ed: &mut Editor, ui: &mut egui::Ui, script: Ref, pal: &Theme
         ed.scripts.goto.insert(target, line);
         ui.ctx().memory_mut(|m| m.request_focus(Id::new(("script_text", target))));
     }
+}
+
+/// Paints one Console entry. Returns the diagnostic rect only when its centre
+/// is actually clickable, plus any source-line jump queued by this row.
+fn console_line(
+    ui: &mut egui::Ui,
+    line: &ConsoleLine,
+    compact: bool,
+    pal: &ThemePalette,
+) -> (Option<Rect>, Option<usize>) {
+    let (glyph, color) = match line.level {
+        Level::Info => ("›", pal.output_info),
+        Level::Warn => ("!", pal.output_warn),
+        Level::Error => ("×", pal.output_error),
+    };
+    let text = format!("{glyph}  {}", line.text);
+    let rich = RichText::new(text).monospace().size(11.5).color(color);
+    let sense = if line.line.is_some() { Sense::click() } else { Sense::hover() };
+    // One line per entry in short landscape; elided text remains available on
+    // hover and through Copy all.
+    let label = if compact { egui::Label::new(rich).truncate() } else { egui::Label::new(rich).wrap() };
+    let response = ui.add(label.sense(sense));
+    let Some(line_no) = line.line else {
+        return (None, None);
+    };
+    let visible = ui.clip_rect().contains(response.rect.center()).then_some(response.rect);
+    let response = response.on_hover_text(format!("Go to line {line_no}"));
+    if response.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    (visible, response.clicked().then_some(line_no))
 }
 
 #[cfg(test)]
