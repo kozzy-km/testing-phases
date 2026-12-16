@@ -132,6 +132,7 @@ impl Editor {
     }
 
     pub(super) fn close_fullscreen_document(&mut self, ctx: &Context, script: Ref) {
+        crate::plugin_host::script_docs::close(script, true);
         if self.maximized_script() != Some(script) {
             self.close_script.push(script);
             ctx.request_repaint();

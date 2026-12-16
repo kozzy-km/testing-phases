@@ -21,6 +21,7 @@ mod run;
 use chrome::{apply_history, ChromeAction, HistoryAction, ScriptChrome};
 use fullscreen::FullscreenState;
 use minimap::MinimapCache;
+pub(crate) use run::RunPhase;
 use run::ScriptRunState;
 
 const KEYWORDS: &[&str] = &[
@@ -1221,7 +1222,7 @@ fn find_disclosure(ui: &mut egui::Ui, find: &mut FindReplaceState) {
 }
 
 /// `(query changed, Enter navigation, Escape)`.
-fn find_query_edit(ui: &mut egui::Ui, find: &mut FindReplaceState, id: egui::Id, width: f32) -> (bool, Option<isize>, bool) {
+fn find_query_edit(ui: &mut egui::Ui, find: &mut FindReplaceState, id: egui::Id, width: f32) -> (egui::Rect, bool, Option<isize>, bool) {
     let mut changed = false;
     let mut jump = None;
     let mut escape = false;
@@ -1249,7 +1250,7 @@ fn find_query_edit(ui: &mut egui::Ui, find: &mut FindReplaceState, id: egui::Id,
             ui.ctx().memory_mut(|m| m.request_focus(id));
         }
     }
-    (changed, jump, escape)
+    (response.rect, changed, jump, escape)
 }
 
 /// `(match case changed, previous/next match)`.
@@ -1747,14 +1748,14 @@ impl Editor {
         let mut close_outline = false;
         if self.scripts.outline_open {
             let narrow_outline = ui.available_width() < 560.0;
-            let outline_panel = if narrow_outline {
+            let outline_side_panel = if narrow_outline {
                 let h = (ui.available_height() * 0.30).clamp(104.0, 168.0);
                 egui::Panel::top(egui::Id::new(("script_outline", r))).exact_size(h)
             } else {
                 let outline_w = (ui.available_width() * 0.36).clamp(164.0, 230.0);
                 egui::Panel::right(egui::Id::new(("script_outline", r))).exact_size(outline_w)
             };
-            outline_panel
+            outline_side_panel
                 .frame(
                     egui::Frame::new()
                         .fill(pal.chrome)
@@ -1963,7 +1964,7 @@ impl Editor {
             let mut query_changed = false;
 
             let find_width = ui.available_width();
-            egui::Frame::new()
+            let find_card = egui::Frame::new()
                 .fill(pal.chrome)
                 .stroke(Stroke::new(1.0, pal.border_subtle))
                 .corner_radius(egui::CornerRadius::same(14))
@@ -1983,7 +1984,8 @@ impl Editor {
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = spacing;
                             find_disclosure(ui, &mut buf.find);
-                            let (edited, jump, esc) = find_query_edit(ui, &mut buf.find, find_id, query_width);
+                            let (query_rect, edited, jump, esc) = find_query_edit(ui, &mut buf.find, find_id, query_width);
+                            self.ui_rects.insert("script.find.query".into(), query_rect);
                             query_changed |= edited;
                             if jump.is_some() { jump_delta = jump; }
                             close_find |= esc || find_close_button(ui);
@@ -1999,7 +2001,8 @@ impl Editor {
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = spacing;
                             find_disclosure(ui, &mut buf.find);
-                            let (edited, jump, esc) = find_query_edit(ui, &mut buf.find, find_id, query_width);
+                            let (query_rect, edited, jump, esc) = find_query_edit(ui, &mut buf.find, find_id, query_width);
+                            self.ui_rects.insert("script.find.query".into(), query_rect);
                             query_changed |= edited;
                             if jump.is_some() { jump_delta = jump; }
                             close_find |= esc;
@@ -2029,6 +2032,7 @@ impl Editor {
                                     .hint_text("Replace with…")
                                     .desired_width(width),
                             );
+                            self.ui_rects.insert("script.find.replace".into(), repl_resp.rect);
                             if buf.find.focus_replace {
                                 ui.ctx().memory_mut(|m| m.request_focus(replace_id));
                                 buf.find.focus_replace = false;
@@ -2087,6 +2091,7 @@ impl Editor {
                         }
                     }
                 });
+            self.ui_rects.insert("script.find.card".into(), find_card.response.rect);
             ui.add_space(5.0);
 
             if query_changed {

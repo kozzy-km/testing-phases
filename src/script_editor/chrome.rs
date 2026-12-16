@@ -262,7 +262,7 @@ fn menu_toggle(ui: &mut egui::Ui, title: &str, value: &mut bool, width: f32) -> 
 
 fn tool_button(
     ui: &mut egui::Ui,
-    key: &str,
+    key: &'static str,
     placed: Placed,
     icon: &str,
     label: &str,
@@ -326,7 +326,20 @@ fn tool_button(
             );
         }
     }
-    ed.ui_rects.insert(format!("script.{key}"), placed.rect);
+    let rect_key = match key {
+        "undo" => "script.undo",
+        "redo" => "script.redo",
+        "stop" => "script.stop",
+        "format" => "script.format",
+        "find" => "script.find",
+        "replace" => "script.replace",
+        "more" => "script.more",
+        "document" => "script.document",
+        "console.toggle" => "script.console.toggle",
+        "maximize" => "script.maximize",
+        _ => unreachable!("static Script Editor tool key"),
+    };
+    ed.ui_rects.insert(rect_key, placed.rect);
     if enabled { response.on_hover_text(tooltip) } else { response.on_disabled_hover_text(tooltip) }
 }
 
@@ -451,6 +464,7 @@ fn split_run_button(
             }
             ui.add_space(2.0);
             ui.label(RichText::new("Isolated Run is synchronous: waits, players and game loops need Play.").size(10.0).color(pal.text_dim));
+            ed.ui_rects.insert("script.run.popup".into(), ui.min_rect());
         });
     let requested = if main.clicked() { Some(RunRequest::Script) } else { requested };
     (requested, play_requested, arrow)
@@ -493,6 +507,10 @@ fn fullscreen_tabs(
     child.set_opacity(opacity);
     let refs = if interactive { ordered_open_scripts(ed, active) } else { vec![active] };
     let height = 44.0;
+    let active_token = format!("{active:?}");
+    let active_memory = Id::new("script_fullscreen_active_document");
+    let reveal_active = interactive
+        && ui.ctx().data(|d| d.get_temp::<String>(active_memory)).as_deref() != Some(active_token.as_str());
     let plus_side = if cfg!(target_os = "android") { 44.0 } else { 40.0 };
     let tabs_w = (rect.width() - plus_side - 8.0).max(80.0);
     let tabs_rect = Rect::from_min_size(rect.min, Vec2::new(tabs_w, height));
@@ -538,6 +556,9 @@ fn fullscreen_tabs(
                     }
                     crate::plush::paint(ui.painter(), Rect::from_center_size(close_rect.center(), Vec2::splat(14.0)), "x", pal.text_muted);
                     if is_active {
+                        if reveal_active {
+                            ui.scroll_to_rect(tab_rect, Some(egui::Align::Center));
+                        }
                         ed.ui_rects.insert("script.tab".into(), tab_rect);
                         ed.ui_rects.insert("script.tab.close".into(), close_rect);
                     }
@@ -550,6 +571,9 @@ fn fullscreen_tabs(
                 }
             });
         });
+    if interactive {
+        ui.ctx().data_mut(|d| d.insert_temp(active_memory, active_token));
+    }
     let plus_rect = Rect::from_center_size(
         egui::pos2(rect.right() - plus_side * 0.5, rect.top() + height * 0.5),
         Vec2::splat(plus_side),
@@ -773,10 +797,12 @@ impl Editor {
                         {
                             action.format = true; ui.close();
                         }
-                        if !layout_ref.has(Slot::Replace)
-                            && menu_action(ui, Id::new("script_more_replace"), "replace", "Replace", "Find and Replace · Ctrl+H", true, popup_width - 14.0).clicked()
-                        {
-                            action.find = Some(true); ui.close();
+                        if !layout_ref.has(Slot::Replace) {
+                            let replace = menu_action(ui, Id::new("script_more_replace"), "replace", "Replace", "Find and Replace · Ctrl+H", true, popup_width - 14.0);
+                            self.ui_rects.insert("script.more.replace".into(), replace.rect);
+                            if replace.clicked() {
+                                action.find = Some(true); ui.close();
+                            }
                         }
                         if menu_action(ui, Id::new("script_more_goto"), "list-details", "Go to Line", "Ctrl+G", true, popup_width - 14.0).clicked() {
                             self.scripts.open_goto_line(script); ui.close();
@@ -824,6 +850,7 @@ impl Editor {
                             self.ui.studio_settings.open_at("Script Editor", cfg!(target_os = "android")); ui.close();
                         }
                     });
+                    self.ui_rects.insert("script.more.menu".into(), ui.min_rect());
                 });
         }
 

@@ -26,7 +26,7 @@ pub(super) enum RunRequest {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(super) enum RunPhase {
+pub(crate) enum RunPhase {
     #[default]
     Idle,
     Running,
@@ -232,6 +232,7 @@ impl Editor {
             Ok(worker) => {
                 let run = &mut self.scripts.run;
                 run.lines.clear();
+                self.ui_rects.remove("script.console.diagnostic");
                 run.phase = RunPhase::Running;
                 run.summary = Some("Running in a disposable copy…".into());
                 run.title = title.clone();
@@ -265,6 +266,19 @@ impl Editor {
         }
     }
 
+    pub(crate) fn editor_run_phase(&self) -> RunPhase {
+        self.scripts.run.phase
+    }
+
+    pub(crate) fn set_script_console_open(&mut self, open: bool) {
+        self.scripts.run.open = open;
+    }
+
+    pub(crate) fn editor_console_diagnostic(&self) -> Option<(Ref, usize)> {
+        let line = self.scripts.run.lines.iter().find_map(|line| line.line)?;
+        Some((self.scripts.run.subject?, line))
+    }
+
     pub(super) fn stop_editor_run(&mut self) -> bool {
         let title = {
             let Some(active) = self.scripts.run.active.as_mut() else {
@@ -293,7 +307,7 @@ impl Editor {
         if self.game.is_playing() || self.game.is_starting_play() {
             self.stop_editor_run();
         }
-        let outcome = {
+        let outcome: Option<Result<serde_json::Value, String>> = {
             let Some(active) = self.scripts.run.active.as_ref() else {
                 return;
             };
@@ -533,6 +547,9 @@ fn console_contents(ed: &mut Editor, ui: &mut egui::Ui, script: Ref, pal: &Theme
                 let sense = if line.line.is_some() { Sense::click() } else { Sense::hover() };
                 let response = ui.add(egui::Label::new(rich).wrap().sense(sense));
                 if let Some(line_no) = line.line {
+                    if !ed.ui_rects.contains_key("script.console.diagnostic") {
+                        ed.ui_rects.insert("script.console.diagnostic", response.rect);
+                    }
                     let response = response.on_hover_text(format!("Go to line {line_no}"));
                     if response.hovered() {
                         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);

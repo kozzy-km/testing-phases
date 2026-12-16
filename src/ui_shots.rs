@@ -26,6 +26,18 @@ pub(crate) enum FloatingPreview {
     Settled,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ScriptPreview {
+    Editor,
+    RunMenu,
+    Console,
+    Selection,
+    Error,
+    Find,
+    Fullscreen,
+    Travel,
+}
+
 enum Show {
     /// Offline Start Page / Profile states (`RUSTUDIO_UI_SHOTS=start`).
     Start(&'static str),
@@ -33,6 +45,8 @@ enum Show {
     Floating(FloatingPreview),
     LiveCollaborators,
     LiveDraft,
+    /// Real Script Editor controls; bool = phone/portrait fullscreen set.
+    Script(ScriptPreview, bool),
     Tab(RibbonTab),
     /// Open the adaptive section switcher and leave its 3x2 sheet visible.
     SectionPicker,
@@ -191,6 +205,22 @@ impl UiShots {
             let shots = vec![("output-run-ts".to_string(), Show::OutputRun)];
             return UiShots { dir, shots, i: 0, t: 0, queue: Vec::new(), asked: false, press_pos: None, rects: Default::default(), view_baseline: None, done: false };
         }
+        if let Ok(mode) = std::env::var("RUSTUDIO_UI_SHOTS").as_deref() {
+            if matches!(mode, "script" | "script-portrait") {
+                let portrait = mode == "script-portrait";
+                let previews: &[ScriptPreview] = if portrait {
+                    &[ScriptPreview::Fullscreen, ScriptPreview::RunMenu, ScriptPreview::Console, ScriptPreview::Selection, ScriptPreview::Error, ScriptPreview::Find]
+                } else {
+                    &[ScriptPreview::Editor, ScriptPreview::RunMenu, ScriptPreview::Console, ScriptPreview::Selection, ScriptPreview::Error, ScriptPreview::Find, ScriptPreview::Fullscreen, ScriptPreview::Travel]
+                };
+                let shots = previews.iter().map(|preview| {
+                    let name = format!("script-{preview:?}").to_lowercase();
+                    (name, Show::Script(*preview, portrait))
+                }).collect();
+                let _ = std::fs::create_dir_all(&dir);
+                return UiShots { dir, shots, i: 0, t: 0, queue: Vec::new(), asked: false, press_pos: None, rects: Default::default(), view_baseline: None, done: false };
+            }
+        }
         let mut shots: Vec<(String, Show)> = RibbonTab::ALL
             .iter()
             .map(|t| (format!("ribbon-{}", t.label()), Show::Tab(*t)))
@@ -213,7 +243,7 @@ impl UiShots {
         // Check the set, not `shots.get(i)`: after the last PNG `i == len()` for
         // one closing frame, and falling back to wall time there would move
         // egui's clock backwards (emath's History asserts).
-        if matches!(self.shots.first(), Some((_, Show::Floating(_) | Show::Start(_)))) {
+        if matches!(self.shots.first(), Some((_, Show::Floating(_) | Show::Start(_) | Show::Script(_, _)))) {
             // A fixed 60 Hz timeline captures the same point of the spring on
             // a fast GPU and on llvmpipe. Ten virtual seconds between shots
             // flush any previous shot's native egui animations.
@@ -288,6 +318,170 @@ impl Editor {
             }
             _ => self.game.doc.find_child(root, "Lighting")?,
         })
+    }
+
+    /// Create deterministic real Luau documents for the Script Editor set.
+    /// Returns `(main, module, target)`.
+    fn ui_shots_script_documents(&mut self, error: bool) -> (rbx_dom_weak::types::Ref, rbx_dom_weak::types::Ref, rbx_dom_weak::types::Ref) {
+        use rbx_dom_weak::types::{Ref, Variant};
+        use rbx_dom_weak::InstanceBuilder;
+        use std::fmt::Write as _;
+
+        fn ensure(ed: &mut Editor, parent: Ref, class: &str, name: &str, source: &str) -> Ref {
+            let existing = ed.game.doc.dom.get_by_ref(parent).and_then(|inst| {
+                inst.children().iter().copied().find(|&child| {
+                    ed.game.doc.dom.get_by_ref(child).is_some_and(|i| i.name == name && i.class.as_str() == class)
+                })
+            });
+            if let Some(r) = existing {
+                let same = matches!(ed.game.doc.prop(r, "Source"), Some(Variant::String(ref current)) if current == source);
+                if !same {
+                    ed.game.doc.set_props(
+                        "Update Script Editor preview",
+                        vec![(r, "Source".into(), Variant::String(source.to_string()))],
+                        None,
+                    );
+                    ed.scripts.bufs.remove(&r);
+                }
+                return r;
+            }
+            ed.game.doc.insert(
+                parent,
+                InstanceBuilder::new(class).with_name(name).with_property("Source", Variant::String(source.to_string())),
+            )
+        }
+
+        let root = self.game.doc.dom.root_ref();
+        let sss = self.game.doc.find_child(root, "ServerScriptService").expect("ServerScriptService");
+        let replicated = self.game.doc.find_child(root, "ReplicatedStorage").expect("ReplicatedStorage");
+        let module_source = "local PreviewMath = {}\n\nfunction PreviewMath.double(value: number): number\n    return value * 2\nend\n\nreturn PreviewMath\n";
+        let module = ensure(self, replicated, "ModuleScript", "PreviewMath", module_source);
+        let mut main_source = String::from(
+            "-- RForge Script Editor · disposable Run preview\nlocal Players = game:GetService(\"Players\")\nlocal ReplicatedStorage = game:GetService(\"ReplicatedStorage\")\nlocal PreviewMath = require(ReplicatedStorage:FindFirstChild(\"PreviewMath\"))\n\nlocal CONFIG = {\n    defaultRadius = 12,\n    maxCheckpoints = 24,\n    accent = Color3.fromRGB(126, 146, 255),\n}\n\nlocal Checkpoint = {}\nCheckpoint.__index = Checkpoint\n\ntype Checkpoint = {\n    name: string,\n    radius: number,\n    enabled: boolean,\n}\n\nfunction Checkpoint.new(name: string, radius: number?)\n    local self = setmetatable({}, Checkpoint)\n    self.name = name\n    self.radius = radius or CONFIG.defaultRadius\n    self.enabled = true\n    return self\nend\n\nfunction Checkpoint:describe(): string\n    return string.format(\"%s · %d studs\", self.name, self.radius)\nend\n\n",
+        );
+        for index in 1..=16 {
+            writeln!(
+                main_source,
+                "local function checkpoint_{index:02}(index: number): (string, number)\n    local checkpoint = Checkpoint.new(string.format(\"Checkpoint %02d\", index), 6 + index)\n    if checkpoint.radius > CONFIG.defaultRadius then\n        return checkpoint:describe(), checkpoint.radius\n    end\n    return checkpoint.name, CONFIG.defaultRadius\nend\n"
+            ).unwrap();
+        }
+        main_source.push_str(
+            "local checkpoints = {}\nfor index = 1, 3 do\n    local checkpoint = Checkpoint.new(string.format(\"Checkpoint %02d\", index), 8 + index)\n    table.insert(checkpoints, checkpoint)\nend\n\nprint(\"selection-ok\", 42)\n\n-- This mutation must exist only inside the disposable DataModel.\nlocal marker = Instance.new(\"Folder\")\nmarker.Name = \"DisposableRunMarker\"\nmarker.Parent = ReplicatedStorage\n\nprint(\"RForge preview ready\", PreviewMath.double(21), #checkpoints)\nwarn(\"Preview warning: synchronous Run has no live players\")\nreturn { status = \"ready\", answer = PreviewMath.double(21), count = #checkpoints }\n",
+        );
+        let main = ensure(self, sss, "Script", "RForgeScriptPreview", &main_source);
+        let error_source = "-- Error diagnostic preview\nlocal function explode()\n    print(\"before failure\")\n    error(\"Checkpoint preview exploded\")\nend\n\nexplode()\n";
+        let diagnostic = ensure(self, sss, "Script", "RForgeErrorPreview", error_source);
+        let target = if error { diagnostic } else { main };
+        (main, module, target)
+    }
+
+    fn ui_shots_script_ref(&self, error: bool) -> rbx_dom_weak::types::Ref {
+        let name = if error { "RForgeErrorPreview" } else { "RForgeScriptPreview" };
+        self.game.doc.dom.descendants().find(|inst| inst.name == name).map(|inst| inst.referent()).expect("Script preview document")
+    }
+
+    fn ui_shots_script_reset(&mut self, ctx: &egui::Context, preview: ScriptPreview, portrait: bool) -> (rbx_dom_weak::types::Ref, rbx_dom_weak::types::Ref) {
+        let (main, module, target) = self.ui_shots_script_documents(matches!(preview, ScriptPreview::Error));
+        self.ui_rects.retain(|key, _| !key.starts_with("script."));
+        egui::Popup::close_all(ctx);
+        self.set_script_maximized(None);
+        crate::plugin_host::script_docs::open(module, None, true);
+        self.open_script.push(module);
+        self.open_script.push(target);
+        crate::plugin_host::script_docs::set_active(Some(target));
+        if portrait && !matches!(preview, ScriptPreview::Travel) {
+            self.set_script_maximized(Some(target));
+        }
+        self.set_script_console_open(false);
+        if matches!(preview, ScriptPreview::Console | ScriptPreview::Selection | ScriptPreview::Error) {
+            self.game.log.clear();
+            self.output_view.log_cleared();
+        }
+        let text = self.game.doc.prop(target, "Source").and_then(|v| match v {
+            rbx_dom_weak::types::Variant::String(text) => Some(text),
+            _ => None,
+        }).unwrap_or_default();
+        let editor_id = egui::Id::new(("script_text", target));
+        let mut state = egui::TextEdit::load_state(ctx, editor_id).unwrap_or_default();
+        let selection = match preview {
+            ScriptPreview::RunMenu | ScriptPreview::Selection => text.find("print(\"selection-ok\", 42)").map(|at| (at, "print(\"selection-ok\", 42)".len())),
+            ScriptPreview::Find => text.find("Checkpoint").map(|at| (at, "Checkpoint".len())),
+            _ => None,
+        };
+        if let Some((start, len)) = selection {
+            let lo = text[..start].chars().count();
+            let hi = lo + text[start..start + len].chars().count();
+            state.cursor.set_char_range(Some(egui::text::CCursorRange::two(
+                egui::text::CCursor::new(lo),
+                egui::text::CCursor::new(hi),
+            )));
+        } else {
+            state.cursor.set_char_range(Some(egui::text::CCursorRange::one(egui::text::CCursor::new(0))));
+        }
+        state.store(ctx, editor_id);
+        (main, target)
+    }
+
+    fn validate_script_shot(&self, ctx: &egui::Context, preview: ScriptPreview, portrait: bool) {
+        let viewport = ctx.viewport_rect();
+        let rect = |key: &str| -> egui::Rect {
+            let r = *self.ui_rects.get(key).unwrap_or_else(|| panic!("{preview:?}: missing {key}"));
+            assert!(viewport.contains_rect(r), "{preview:?}: {key} outside {viewport:?}: {r:?}");
+            assert!(r.width() > 1.0 && r.height() > 1.0, "{preview:?}: collapsed {key}: {r:?}");
+            r
+        };
+        let toolbar = rect("script.toolbar");
+        let code = rect("script.code");
+        let status = rect("script.status");
+        rect("script.settings");
+        rect("script.language");
+        let controls = ["script.run", "script.stop", "script.find", "script.more", "script.maximize"];
+        for (index, key) in controls.iter().enumerate() {
+            let r = rect(key);
+            assert!(toolbar.contains_rect(r), "{preview:?}: {key} escapes toolbar");
+            assert!(r.width() >= 34.0 && r.height() >= 34.0, "{preview:?}: undersized {key}: {r:?}");
+            for other in controls.iter().skip(index + 1) {
+                let b = rect(other);
+                let overlap = r.intersect(b);
+                assert!(overlap.width() <= 0.5 || overlap.height() <= 0.5, "{preview:?}: {key} overlaps {other}");
+            }
+        }
+        assert!(rect("script.run.menu").width() >= 30.0, "split Run arrow target shrank");
+        assert!(status.top() >= code.bottom() - 1.0, "status bar overlaps code");
+        let minimap = self.ui_rects.get("script.minimap").copied();
+        if code.width() >= 500.0 {
+            let mini = minimap.expect("wide code must keep its syntax minimap");
+            assert!(code.contains_rect(mini), "minimap escapes code card");
+            assert!(mini.width() >= 64.0 && mini.height() >= 40.0);
+        } else {
+            assert!(minimap.is_none(), "narrow phone must fold minimap before compressing code");
+        }
+        match preview {
+            ScriptPreview::RunMenu => {
+                let popup = rect("script.run.popup");
+                for key in ["script.run.menu.script", "script.run.menu.selection", "script.run.menu.play"] {
+                    assert!(popup.contains_rect(rect(key)), "{key} escapes Run popup");
+                }
+            }
+            ScriptPreview::Find => {
+                let card = rect("script.find.card");
+                assert!(card.contains_rect(rect("script.find.query")));
+                assert!(card.contains_rect(rect("script.find.replace")));
+            }
+            ScriptPreview::Console | ScriptPreview::Selection | ScriptPreview::Error => {
+                rect("script.console");
+            }
+            ScriptPreview::Fullscreen => {
+                rect("script.tab");
+                if portrait {
+                    assert!(self.ui_rects.get("script.header").is_none(), "360pt header should yield to code");
+                } else if viewport.height() >= 500.0 {
+                    rect("script.header");
+                }
+            }
+            ScriptPreview::Travel => assert!(!self.is_script_maximized(), "travel captured after hand-off"),
+            ScriptPreview::Editor => {}
+        }
     }
 
     /// One step of `--ui-shots` per frame.
@@ -481,6 +675,142 @@ impl Editor {
                 self.game.log.retain(|l| l.text.contains("RefScript") || l.text.contains('\u{2063}'));
                 self.output_view.log_cleared();
             }
+            (0, Show::Script(preview, portrait)) => {
+                let _ = self.ui_shots_script_reset(ctx, *preview, *portrait);
+            }
+            (2, Show::Script(preview, portrait)) if !matches!(preview, ScriptPreview::Editor) && !(*portrait && matches!(preview, ScriptPreview::Fullscreen)) => {
+                let key = match preview {
+                    ScriptPreview::Console | ScriptPreview::Selection | ScriptPreview::Error => {
+                        ctx.data_mut(|d| d.insert_temp(egui::Id::new("ui_shots_script_revision"), self.game.doc.revision));
+                        if matches!(preview, ScriptPreview::Selection) { "script.run.menu" } else { "script.run" }
+                    }
+                    ScriptPreview::RunMenu => "script.run.menu",
+                    ScriptPreview::Find => if self.ui_rects.contains_key("script.replace") { "script.replace" } else { "script.more" },
+                    ScriptPreview::Fullscreen | ScriptPreview::Travel => "script.maximize",
+                    ScriptPreview::Editor => unreachable!(),
+                };
+                let p = click_at(key, self).unwrap_or_else(|| panic!("{preview:?}: {key} must be laid out"));
+                s.press_pos = Some(p);
+                s.queue.push(Event::PointerMoved(p));
+                s.queue.push(Event::PointerButton { pos: p, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
+            }
+            (3, Show::Script(preview, portrait)) if !matches!(preview, ScriptPreview::Editor) && !(*portrait && matches!(preview, ScriptPreview::Fullscreen)) => {
+                let p = s.press_pos.take().expect("Script toolbar press origin");
+                s.queue.push(Event::PointerButton { pos: p, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
+                s.queue.push(Event::PointerMoved(Pos2::new(p.x + 2.0, p.y)));
+            }
+            (5, Show::Script(ScriptPreview::RunMenu | ScriptPreview::Selection, _)) => {
+                assert!(egui::Popup::is_id_open(ctx, egui::Id::new("script_run_menu")), "split Run popup did not open");
+                let r = click_at("script.run.menu.selection", self).expect("Run selection row");
+                assert!(r.width() > 120.0 && r.height() >= 40.0, "Run popup is still in its sizing pass: {r:?}");
+                if matches!(show, Show::Script(ScriptPreview::Selection, _)) {
+                    s.press_pos = Some(r);
+                    s.queue.push(Event::PointerMoved(r));
+                    s.queue.push(Event::PointerButton { pos: r, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
+                }
+            }
+            (5, Show::Script(ScriptPreview::Find, _)) => {
+                if egui::Popup::is_id_open(ctx, egui::Id::new("script_more_menu")) {
+                    let r = click_at("script.more.replace", self).expect("Replace must move into More when hidden");
+                    s.press_pos = Some(r);
+                    s.queue.push(Event::PointerMoved(r));
+                    s.queue.push(Event::PointerButton { pos: r, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
+                }
+            }
+            (6, Show::Script(ScriptPreview::Selection | ScriptPreview::Find, _)) => {
+                if let Some(p) = s.press_pos.take() {
+                    s.queue.push(Event::PointerButton { pos: p, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
+                    s.queue.push(Event::PointerMoved(Pos2::new(p.x + 2.0, p.y)));
+                }
+            }
+            (6, Show::Script(ScriptPreview::Console | ScriptPreview::Error, _)) => {
+                let wait_id = egui::Id::new("ui_shots_script_run_wait");
+                if self.editor_run_phase() == crate::script_editor::RunPhase::Running {
+                    let began = ctx.data(|d| d.get_temp::<std::time::Instant>(wait_id)).unwrap_or_else(|| {
+                        let now = std::time::Instant::now();
+                        ctx.data_mut(|d| d.insert_temp(wait_id, now));
+                        now
+                    });
+                    assert!(began.elapsed().as_secs() < 20, "isolated Run did not finish");
+                    self.harness.ui_shots = Some(s);
+                    return;
+                }
+                ctx.data_mut(|d| d.remove::<std::time::Instant>(wait_id));
+                let before = ctx.data(|d| d.get_temp::<u64>(egui::Id::new("ui_shots_script_revision"))).expect("Run revision baseline");
+                assert_eq!(self.game.doc.revision, before, "isolated Run mutated the live Document");
+                let root = self.game.doc.dom.root_ref();
+                let replicated = self.game.doc.find_child(root, "ReplicatedStorage").unwrap();
+                assert!(self.game.doc.find_child(replicated, "DisposableRunMarker").is_none(), "copied Instance leaked into the live place");
+                if matches!(show, Show::Script(ScriptPreview::Console, _)) {
+                    assert_eq!(self.editor_run_phase(), crate::script_editor::RunPhase::Succeeded);
+                    for expected in ["RForge preview ready", "Preview warning", "↳", "ready"] {
+                        assert!(self.game.log.iter().any(|line| line.text.contains(expected)), "Console missing {expected}");
+                    }
+                } else {
+                    assert_eq!(self.editor_run_phase(), crate::script_editor::RunPhase::Failed);
+                    assert!(self.game.log.iter().any(|line| line.text.contains("Checkpoint preview exploded")));
+                    let (owner, source_line) = self.editor_console_diagnostic().expect("runtime error diagnostic");
+                    assert_eq!(owner, self.ui_shots_script_ref(true));
+                    assert_eq!(source_line, 4, "runtime error must link to source line 4");
+                    let p = click_at("script.console.diagnostic", self).expect("clickable diagnostic rect");
+                    s.press_pos = Some(p);
+                    s.queue.push(Event::PointerMoved(p));
+                    s.queue.push(Event::PointerButton { pos: p, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
+                }
+            }
+            (7, Show::Script(ScriptPreview::Error, _)) => {
+                let p = s.press_pos.take().expect("diagnostic press origin");
+                s.queue.push(Event::PointerButton { pos: p, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
+                s.queue.push(Event::PointerMoved(Pos2::new(p.x + 2.0, p.y)));
+            }
+            (8, Show::Script(ScriptPreview::Selection, _)) => {
+                let wait_id = egui::Id::new("ui_shots_script_run_wait");
+                if self.editor_run_phase() == crate::script_editor::RunPhase::Running {
+                    let began = ctx.data(|d| d.get_temp::<std::time::Instant>(wait_id)).unwrap_or_else(|| {
+                        let now = std::time::Instant::now();
+                        ctx.data_mut(|d| d.insert_temp(wait_id, now));
+                        now
+                    });
+                    assert!(began.elapsed().as_secs() < 20, "Run selection did not finish");
+                    self.harness.ui_shots = Some(s);
+                    return;
+                }
+                ctx.data_mut(|d| d.remove::<std::time::Instant>(wait_id));
+                assert_eq!(self.editor_run_phase(), crate::script_editor::RunPhase::Succeeded);
+                assert!(self.game.log.iter().any(|line| line.text.contains("selection-ok") && line.text.contains("42")));
+                assert!(!self.game.log.iter().any(|line| line.text.contains("RForge preview ready")), "Run selection executed the whole script");
+                let before = ctx.data(|d| d.get_temp::<u64>(egui::Id::new("ui_shots_script_revision"))).unwrap();
+                assert_eq!(self.game.doc.revision, before, "Run selection mutated the live Document");
+            }
+            (8, Show::Script(ScriptPreview::Error, _)) => {
+                let target = self.ui_shots_script_ref(true);
+                let cursor = egui::TextEdit::load_state(ctx, egui::Id::new(("script_text", target)))
+                    .and_then(|state| state.cursor.char_range()).expect("error click caret").primary.index.0;
+                let text = &self.scripts.bufs.get(&target).expect("error ScriptBuf").text;
+                let line = text.chars().take(cursor).filter(|&ch| ch == '\n').count() + 1;
+                assert_eq!(line, 4, "clicking Console diagnostic did not move the caret");
+            }
+            (8, Show::Script(ScriptPreview::Find, _)) => {
+                assert!(self.ui_rects.contains_key("script.find.replace"), "Find/Replace card did not open from its button");
+            }
+            (4, Show::Script(ScriptPreview::Travel, _)) if !s.asked => {
+                assert!(!self.is_script_maximized(), "fullscreen travel finished before its mid-frame capture");
+                s.asked = true;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(Default::default()));
+            }
+            (9, Show::Script(ScriptPreview::Console | ScriptPreview::Selection | ScriptPreview::Error, _)) if !s.asked => {
+                s.asked = true;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(Default::default()));
+            }
+            (10, Show::Script(ScriptPreview::Editor | ScriptPreview::RunMenu | ScriptPreview::Find, _)) if !s.asked => {
+                s.asked = true;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(Default::default()));
+            }
+            (32, Show::Script(ScriptPreview::Fullscreen, _)) if !s.asked => {
+                assert!(self.is_script_maximized(), "maximize button did not reach settled fullscreen");
+                s.asked = true;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(Default::default()));
+            }
             (0, Show::Tab(t)) => self.ui.tab = *t,
             (0, Show::PluginsTab | Show::PluginPopup) => self.ui.tab = RibbonTab::Plugins,
             (0, Show::Shortcuts) => self.plugin_bar.shortcuts.open = true,
@@ -621,7 +951,7 @@ impl Editor {
                 s.asked = true;
                 ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(Default::default()));
             }
-            (8, show) if !s.asked && !matches!(show, Show::SectionPicker | Show::SectionSelect(_) | Show::OutputRun | Show::Ruppy(_) | Show::Floating(_) | Show::Start(_)) => {
+            (8, show) if !s.asked && !matches!(show, Show::SectionPicker | Show::SectionSelect(_) | Show::OutputRun | Show::Ruppy(_) | Show::Floating(_) | Show::Start(_) | Show::Script(_, _)) => {
                 s.asked = true;
                 ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(Default::default()));
             }
@@ -638,6 +968,9 @@ impl Editor {
             })
         });
         if let Some(image) = shot.filter(|_| s.asked) {
+            if let Show::Script(preview, portrait) = show {
+                self.validate_script_shot(ctx, *preview, *portrait);
+            }
             let _ = crate::app::save_png(&image, &s.dir.join(format!("{name}.png")));
             let ppp = ctx.pixels_per_point();
             let rect_json = |r: egui::Rect| serde_json::json!([r.min.x * ppp, r.min.y * ppp, r.max.x * ppp, r.max.y * ppp]);
@@ -654,6 +987,12 @@ impl Editor {
                 "start.bell", "start.dock", "start.activity", "start.coming_soon",
                 "explorer.search", "props.panel", "output.panel", "brick.popup", "color.dialog",
                 "props.slider", "props.spin", "ruppy.window",
+                "script.header", "script.tab", "script.toolbar", "script.run", "script.run.menu",
+                "script.stop", "script.find", "script.more", "script.maximize", "script.code",
+                "script.minimap", "script.console", "script.status", "script.settings", "script.language",
+                "script.run.popup", "script.run.menu.script", "script.run.menu.selection", "script.run.menu.play",
+                "script.more.menu", "script.more.replace", "script.find", "script.find.card", "script.find.query", "script.find.replace",
+                "script.console.diagnostic", "script.add",
             ] {
                 if let Some(r) = self.ui_rects.get(k) {
                     info.insert(k.into(), rect_json(*r));
@@ -694,7 +1033,7 @@ impl Editor {
             s.rects.insert(name, serde_json::Value::Object(info));
             // Close whatever opened, next picture. The app menu contains a
             // nested menu, so close both levels deterministically.
-            if matches!(show, Show::SectionPicker)
+            if matches!(show, Show::SectionPicker | Show::Script(_, _))
                 || matches!(show, Show::Click(k) if k.starts_with("menu."))
             {
                 egui::Popup::close_all(ctx);
