@@ -171,7 +171,7 @@ mod tests {
         fn focused_widget() -> (Context, egui::Id) {
             let ctx = Context::default();
             let mut focused = None;
-            let _ = ctx.run_ui(
+            ctx.run_ui(
                 RawInput {
                     screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 400.0))),
                     ..Default::default()
@@ -181,7 +181,8 @@ mod tests {
                     focused = Some(response.id);
                     response.request_focus();
                 },
-            );
+            )
+            .drop_without_applying_deltas();
             (ctx, focused.expect("button id"))
         }
         fn outside_click() -> RawInput {
@@ -208,21 +209,23 @@ mod tests {
         }
 
         let (direct, direct_id) = focused_widget();
-        let _ = direct.run_ui(outside_click(), |_| {
+        direct.run_ui(outside_click(), |_| {
             assert!(direct.memory(|m| m.has_focus(direct_id)));
             assert!(direct.read_response(direct_id).is_some());
             assert!(
                 !direct.memory(|m| m.has_focus(direct_id)),
                 "fixture must exercise egui's read_response focus side effect"
             );
-        });
+        })
+        .drop_without_applying_deltas();
 
         let (peeked, peeked_id) = focused_widget();
-        let _ = peeked.run_ui(outside_click(), |_| {
+        peeked.run_ui(outside_click(), |_| {
             assert!(peeked.memory(|m| m.has_focus(peeked_id)));
             assert!(peek_response(&peeked, peeked_id).is_some());
             assert!(peeked.memory(|m| m.has_focus(peeked_id)));
             assert!(peeked.options(|o| o.input_options.surrender_focus_on == egui::SurrenderFocusOn::Clicks));
-        });
+        })
+        .drop_without_applying_deltas();
     }
 }
