@@ -506,13 +506,13 @@ impl Editor {
             return;
         };
         let name = name.clone();
-        if let Show::Script(preview, portrait) = show
-            && (s.t == 0 || s.t % 60 == 0)
-        {
-            eprintln!(
-                "ui-shots {name} (index {}, t={}, asked={}, maximized={}, {preview:?}, portrait={portrait})",
-                s.i, s.t, s.asked, self.is_script_maximized()
-            );
+        if let Show::Script(preview, portrait) = show {
+            if s.t == 0 || s.t % 60 == 0 {
+                eprintln!(
+                    "ui-shots {name} (index {}, t={}, asked={}, maximized={}, {preview:?}, portrait={portrait})",
+                    s.i, s.t, s.asked, self.is_script_maximized()
+                );
+            }
         }
         if matches!(show,Show::LiveCollaborators | Show::LiveDraft) && self.live_team_create_place().is_none() {
             if self.harness.run.started.elapsed().as_secs()>120 {self.error("Live UI capture could not join the test place");ctx.send_viewport_cmd(egui::ViewportCommand::Close);}
