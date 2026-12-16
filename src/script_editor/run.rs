@@ -287,7 +287,7 @@ impl Editor {
     }
 
     pub(crate) fn editor_console_diagnostic(&self) -> Option<(Ref, usize)> {
-        let line = self.scripts.run.lines.iter().find_map(|line| line.line)?;
+        let line = self.scripts.run.lines.iter().rev().find_map(|line| line.line)?;
         Some((self.scripts.run.subject?, line))
     }
 
@@ -415,7 +415,17 @@ impl Editor {
                     buf.checked = Some(buf.text.clone());
                 }
             }
-            self.emit_script_console(if cancelled { Level::Warn } else { Level::Error }, error, line, true);
+            // Luau's runtime error is already present in `world.output` on
+            // most failures. Do not print the identical final `error` twice:
+            // besides the noise, a short Console needs its last visible row
+            // to be the actionable diagnostic rather than a duplicate.
+            let already_emitted = !cancelled
+                && self.scripts.run.lines.last().is_some_and(|last| {
+                    last.level == Level::Error && last.text == error && last.line == line
+                });
+            if !already_emitted {
+                self.emit_script_console(if cancelled { Level::Warn } else { Level::Error }, error, line, true);
+            }
         }
         ctx.request_repaint();
     }
@@ -614,6 +624,11 @@ fn console_contents(ed: &mut Editor, ui: &mut egui::Ui, script: Ref, pal: &Theme
         return;
     }
     let mut jump = None;
+    // `stick_to_bottom` shows the newest entry; older hitboxes can be clipped.
+    // Recompute every frame and keep the newest fully visible diagnostic so a
+    // short sheet never exposes a rect pointing at empty/clipped space.
+    ed.ui_rects.remove("script.console.diagnostic");
+    let compact = ui.available_height() < 56.0;
     egui::ScrollArea::vertical()
         .id_salt(("script_console_lines", script))
         .auto_shrink([false, false])
@@ -629,9 +644,12 @@ fn console_contents(ed: &mut Editor, ui: &mut egui::Ui, script: Ref, pal: &Theme
                 let text = format!("{glyph}  {}", line.text);
                 let rich = RichText::new(text).monospace().size(11.5).color(color);
                 let sense = if line.line.is_some() { Sense::click() } else { Sense::hover() };
-                let response = ui.add(egui::Label::new(rich).wrap().sense(sense));
+                // One line per entry in short landscape; elided text remains
+                // available on hover and through Copy all.
+                let label = if compact { egui::Label::new(rich).truncate() } else { egui::Label::new(rich).wrap() };
+                let response = ui.add(label.sense(sense));
                 if let Some(line_no) = line.line {
-                    if !ed.ui_rects.contains_key("script.console.diagnostic") {
+                    if ui_contains_rect(ui, &response.rect) {
                         ed.ui_rects.insert("script.console.diagnostic", response.rect);
                     }
                     let response = response.on_hover_text(format!("Go to line {line_no}"));
