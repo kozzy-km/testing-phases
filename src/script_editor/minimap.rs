@@ -80,6 +80,7 @@ impl MinimapCache {
         let stride = self.lines.div_ceil(MAX_SAMPLED_LINES).max(1);
         self.rows.clear();
         let mut index = 0usize;
+        let mut token_cursor = 0usize;
         while index < source_lines.len() {
             // In a sampled bucket, prefer a non-empty source line so a large
             // file's overview does not disappear into its blank-line rhythm.
@@ -93,10 +94,12 @@ impl MinimapCache {
                 let mut segments: Vec<Segment> = Vec::new();
                 let line_start = line_starts[chosen];
                 let line_end = line_start + line.len();
-                for (range, tok) in &tokens {
-                    if range.end <= line_start {
-                        continue;
-                    }
+                while tokens.get(token_cursor).is_some_and(|(range, _)| range.end <= line_start) {
+                    token_cursor += 1;
+                }
+                // Sampled rows advance monotonically, so each token is skipped
+                // at most once instead of rescanning the document per row.
+                for (range, tok) in &tokens[token_cursor..] {
                     if range.start >= line_end {
                         break;
                     }

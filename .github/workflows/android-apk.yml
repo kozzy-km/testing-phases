@@ -935,7 +935,12 @@ jobs:
             vkcube --c 10 2>&1 | tee harness/vulkan-preflight.log
 
       - name: Build desktop harness binary
-        run: cargo build --locked --bin rustudio
+        run: |
+          set -o pipefail
+          if ! cargo build --locked --bin rustudio 2>&1 | tee /tmp/cargo-harness.log; then
+            python3 tools/ci/annotate-errors.py /tmp/cargo-harness.log
+            exit 1
+          fi
 
       - name: Capture Ruppy chat, approval, question and Settings
         run: |
@@ -1434,7 +1439,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shot: [ruppy-chat, ruppy-approval, ruppy-question, ruppy-settings, floating-entrance, floating-collapse, floating-expanded, script-editor, script-console, script-fullscreen, script-travel, landscape-script-editor, landscape-script-console, portrait-script-fullscreen, portrait-script-runmenu, portrait-script-console, portrait-script-error, portrait-script-find, studio-shell, studio-sections, studio-app-menu, landscape-studio-shell, portrait-studio-shell, portrait-studio-sections, start-home, start-profile, start-marketplace, start-learn, start-activity, compact-start-home, compact-start-profile, phone-start-home, phone-start-profile, phone-start-marketplace, phone-start-activity]
+        shot: [ruppy-chat, ruppy-approval, ruppy-question, ruppy-settings, floating-entrance, floating-collapse, floating-expanded, script-editor, script-runmenu, script-console, script-selection, script-error, script-find, script-fullscreen, script-travel, landscape-script-editor, landscape-script-runmenu, landscape-script-console, landscape-script-selection, landscape-script-error, landscape-script-find, landscape-script-fullscreen, landscape-script-travel, portrait-script-fullscreen, portrait-script-runmenu, portrait-script-console, portrait-script-selection, portrait-script-error, portrait-script-find, studio-shell, studio-sections, studio-app-menu, landscape-studio-shell, portrait-studio-shell, portrait-studio-sections, start-home, start-profile, start-marketplace, start-learn, start-activity, compact-start-home, compact-start-profile, phone-start-home, phone-start-profile, phone-start-marketplace, phone-start-activity]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4

@@ -154,11 +154,14 @@ pub fn start_with_context(
         .name("isolated-luau".into())
         .stack_size(4 * 1024 * 1024)
         .spawn(move || {
-            let _active = ActiveGuard;
+            let active = ActiveGuard;
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 execute(copy, &code, limits, worker_cancel, context)
             }))
             .unwrap_or_else(|_| json!({"ok": false, "error": "The isolated Luau VM crashed; the open place was not touched."}));
+            // Release the single-VM slot before publishing the result: an
+            // immediate Run after completion must never race the guard's drop.
+            drop(active);
             let _ = tx.send(result);
             worker_finished.store(true, Ordering::Release);
         })

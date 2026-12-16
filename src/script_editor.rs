@@ -237,10 +237,17 @@ fn outline_panel(ui: &mut egui::Ui, symbols: &[ScriptSymbol], pal: &crate::studi
         });
 }
 
-/// Indent (`dedent = false`) / outdent the lines `start..end` spans (char
-/// indices) by one 4-space stop. Returns (new text, new start, new end) in
-/// char indices. Blank lines are not padded when indenting.
+/// Legacy four-space fixtures for the pure editing tests.
+#[cfg(test)]
 fn indent_lines(text: &str, start: usize, end: usize, dedent: bool) -> (String, usize, usize) {
+    indent_lines_with(text, start, end, dedent, "    ")
+}
+
+/// Indent (`dedent = false`) / outdent the lines `start..end` spans (char
+/// indices) by `unit`. Returns (new text, new start, new end) in char indices.
+/// Blank lines are not padded when indenting.
+fn indent_lines_with(text: &str, start: usize, end: usize, dedent: bool, unit: &str) -> (String, usize, usize) {
+    let unit_width = unit.chars().count().max(1);
     let total_chars = text.chars().count();
     let lo = start.min(end).min(total_chars);
     let hi = start.max(end).min(total_chars);
@@ -271,22 +278,24 @@ fn indent_lines(text: &str, start: usize, end: usize, dedent: bool) -> (String, 
             continue;
         }
         if dedent {
-            let lead = line.bytes().take_while(|&b| b == b' ').count();
-            let n = lead.min(4);
-            if n > 0 {
-                out.push(line[n..].to_string());
-                removed[i] = n;
+            let removed_chars: usize = if line.starts_with('\t') {
+                1
+            } else {
+                line.chars().take(unit_width).take_while(|&c| c == ' ').count()
+            };
+            if removed_chars > 0 {
+                let byte_cut = line.char_indices().nth(removed_chars).map_or(line.len(), |(i, _)| i);
+                out.push(line[byte_cut..].to_string());
+                removed[i] = removed_chars;
             } else {
                 out.push(line.to_string());
             }
+        } else if line.trim().is_empty() {
+            // Leave visually-blank lines untouched.
+            out.push(line.to_string());
         } else {
-            if line.trim().is_empty() {
-                // Leave visually-blank lines untouched.
-                out.push(line.to_string());
-            } else {
-                out.push(format!("    {line}"));
-                added[i] = 4;
-            }
+            out.push(format!("{unit}{line}"));
+            added[i] = unit_width;
         }
     }
     let new_text = out.join("\n");
@@ -626,6 +635,16 @@ fn apply_auto_edit(
     new_text: &str,
     new_cursor: usize,
 ) -> Option<(String, usize)> {
+    apply_auto_edit_with_unit(prev_text, prev_cursor, new_text, new_cursor, &editor_indent_unit())
+}
+
+fn apply_auto_edit_with_unit(
+    prev_text: &str,
+    prev_cursor: usize,
+    new_text: &str,
+    new_cursor: usize,
+    indent_unit: &str,
+) -> Option<(String, usize)> {
     let prev_chars: Vec<char> = prev_text.chars().collect();
     let mut new_chars: Vec<char> = new_text.chars().collect();
 
@@ -673,8 +692,6 @@ fn apply_auto_edit(
                 .chars()
                 .take_while(|c| *c == ' ' || *c == '\t')
                 .collect();
-            let indent_unit = if parent_indent.contains('\t') { "\t" } else { "    " };
-
             if let Some(closer) = line_block_closer(&prev_line) {
                 let (end_bal, repeat_bal) = block_balance(new_text);
                 let unbalanced = match closer {
@@ -2264,7 +2281,7 @@ impl Editor {
             }
         }
 
-        // Tab / Shift+Tab: 4-space indent of the lines the selection spans
+        // Tab / Shift+Tab: indent using Studio's Tab Width and Tabs/Spaces.
         // (egui would insert a literal TAB / only dedent the caret line).
         // Runs after the autocomplete popup has had first claim on Tab.
         let mut do_indent: Option<bool> = None;
@@ -2284,16 +2301,16 @@ impl Editor {
                 .unwrap_or_else(|| egui::text::CCursorRange::one(egui::text::CCursor::new(total_chars)));
             let [lo_c, hi_c] = cur_range.sorted_cursors();
             let (a, b) = (lo_c.index.0.min(total_chars), hi_c.index.0.min(total_chars));
+            let indent_unit = editor_indent_unit();
             let (new_text, na, nb) = if a == b && !dedent {
-                // A single 4-space stop at the caret (empty selection).
                 let mut chars: Vec<char> = buf.text.chars().collect();
                 let at = a.min(chars.len());
-                let ins: Vec<char> = "    ".chars().collect();
+                let ins: Vec<char> = indent_unit.chars().collect();
                 let new_cur = at + ins.len();
                 chars.splice(at..at, ins.iter().copied());
                 (chars.into_iter().collect(), new_cur, new_cur)
             } else {
-                indent_lines(&buf.text, a, b, dedent)
+                indent_lines_with(&buf.text, a, b, dedent, &indent_unit)
             };
             if new_text != buf.text {
                 let mut u = te_state.undoer();
@@ -2824,14 +2841,14 @@ impl Editor {
                         }
                         if ui
                             .add(egui::Button::new(RichText::new("Tab").size(12.0)).min_size(egui::vec2(42.0, btn_h)))
-                            .on_hover_text("Insert 4-space indent")
+                            .on_hover_text("Indent using Studio's Tab Width setting")
                             .clicked()
                         {
                             let [lo, hi] = cur_range.sorted_cursors();
                             let chars: Vec<char> = buf.text.chars().collect();
                             let a = lo.index.0.min(chars.len());
                             let b = hi.index.0.min(chars.len());
-                            let ins: Vec<char> = "    ".chars().collect();
+                            let ins: Vec<char> = editor_indent_unit().chars().collect();
                             let new_cur = a + ins.len();
                             let mut u = te_state.undoer();
                             u.add_undo(&(cur_range, buf.text.clone()));
@@ -3601,6 +3618,12 @@ fn buf_needs_repaint(b: Option<&ScriptBuf>) -> bool {
 mod tests {
     use super::*;
 
+    // These pure text fixtures predate the Settings menu and use four spaces;
+    // keep them independent from process-global Studio settings.
+    fn apply_auto_edit(prev_text: &str, prev_cursor: usize, new_text: &str, new_cursor: usize) -> Option<(String, usize)> {
+        apply_auto_edit_with_unit(prev_text, prev_cursor, new_text, new_cursor, "    ")
+    }
+
     #[test]
     fn tokens() {
         let t = tokenize("local x = 5 -- hi\nprint(\"a\")");
@@ -3644,6 +3667,21 @@ mod tests {
         let src = "local mySpeed = 16\nfunction jumpBoost(power)\nend\nmyS";
         let (_, items) = build_completions(src, src.len(), &[]).unwrap();
         assert!(items.iter().any(|i| i.label == "mySpeed" && i.kind == AcKind::Local));
+    }
+
+    #[test]
+    fn configured_indent_handles_spaces_and_tabs() {
+        let (spaced, _, _) = indent_lines_with("local a = 1\n\nlocal b = 2", 0, 30, false, "  ");
+        assert_eq!(spaced, "  local a = 1\n\n  local b = 2");
+        let (outdented, _, _) = indent_lines_with(&spaced, 0, spaced.len(), true, "  ");
+        assert_eq!(outdented, "local a = 1\n\nlocal b = 2");
+        let (tabbed, _, _) = indent_lines_with("local a = 1", 0, 11, false, "\t");
+        assert_eq!(tabbed, "\tlocal a = 1");
+        let (outdented, _, _) = indent_lines_with(&tabbed, 0, tabbed.len(), true, "\t");
+        assert_eq!(outdented, "local a = 1");
+        let (block, cursor) = apply_auto_edit_with_unit("if x then", 9, "if x then\n", 10, "\t").unwrap();
+        assert_eq!(block, "if x then\n\t\nend");
+        assert_eq!(cursor, 11);
     }
 
     #[test]

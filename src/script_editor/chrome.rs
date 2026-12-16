@@ -558,7 +558,7 @@ fn fullscreen_tabs(
                     let text_left = tab_rect.left() + 39.0;
                     let measure = |s: &str| ui.painter().layout_no_wrap(s.to_string(), font.clone(), pal.text).size().x;
                     let label = crate::app::elide_middle(&title, (dot_x - text_left - 8.0).max(28.0), &measure);
-                    ui.painter().text(egui::pos2(text_left, tab_rect.center().y), egui::Align2::LEFT_CENTER, label, font, if is_active { pal.text } else { pal.text_muted });
+                    ui.painter().text(egui::pos2(text_left, tab_rect.center().y), egui::Align2::LEFT_CENTER, label, font.clone(), if is_active { pal.text } else { pal.text_muted });
                     ui.painter().circle_filled(egui::pos2(dot_x, tab_rect.center().y), 3.2, if clean { pal.success } else { pal.danger });
                     let close = ui.interact(close_rect, Id::new(("script_tab_close", script)), if interactive { Sense::click() } else { Sense::hover() });
                     if close.hovered() && interactive {

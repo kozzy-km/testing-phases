@@ -43,6 +43,8 @@ pub(super) struct ConsoleLine {
 }
 
 struct ActiveRun {
+    /// Immutable owner of this worker; console UI state may change later.
+    script: Ref,
     title: String,
     chunk_name: String,
     worker: Running,
@@ -183,16 +185,30 @@ impl Editor {
         request: RunRequest,
     ) {
         self.scripts.run.open = true;
-        self.scripts.run.subject = Some(script);
         if self.scripts.run.is_running() {
+            // Keep the active run's subject and diagnostics intact.
             self.emit_script_console(Level::Warn, "A script is already running. Stop it before starting another run.", None, true);
             return;
         }
+        // Every accepted attempt is a fresh console session, including one
+        // rejected by pre-flight validation. Old clickable lines must never
+        // be reinterpreted against a different script.
+        let title = self.script_title(script);
+        {
+            let run = &mut self.scripts.run;
+            run.subject = Some(script);
+            run.title = title.clone();
+            run.phase = RunPhase::Idle;
+            run.summary = None;
+            run.lines.clear();
+        }
+        self.ui_rects.remove("script.console.diagnostic");
         if self.game.is_playing() || self.game.is_starting_play() {
             self.emit_script_console(Level::Warn, "Stop Play before an isolated script run, or use the viewport while Play is active.", None, true);
             return;
         }
         let Some(text) = self.scripts.bufs.get(&script).map(|b| b.text.clone()) else {
+            self.emit_script_console(Level::Error, "This script is no longer open in the editor.", None, true);
             return;
         };
         let (source, selection_line) = match request {
@@ -220,19 +236,20 @@ impl Editor {
             self.emit_script_console(Level::Error, "This script is no longer in the open DataModel.", None, true);
             return;
         };
-        let title = self.script_title(script);
         let chunk_name = self.full_name(script);
         let context = ChunkContext { instance_path, chunk_name: chunk_name.clone() };
         let limits = sandbox::Limits::for_device(rustudio_core::platform::low_memory());
         match sandbox::start_with_context(&self.game.doc, &source, limits, Some(context)) {
             Ok(worker) => {
+                if let Some(buf) = self.scripts.bufs.get_mut(&script) {
+                    buf.error = None;
+                }
                 let run = &mut self.scripts.run;
-                run.lines.clear();
-                self.ui_rects.remove("script.console.diagnostic");
                 run.phase = RunPhase::Running;
                 run.summary = Some("Running in a disposable copy…".into());
                 run.title = title.clone();
                 run.active = Some(ActiveRun {
+                    script,
                     title: title.clone(),
                     chunk_name,
                     worker,
@@ -244,7 +261,7 @@ impl Editor {
                 self.emit_script_console(
                     Level::Info,
                     format!("Running {title} ({what}) — isolated copy; live-place changes are discarded."),
-                    selection_line,
+                    None,
                     true,
                 );
                 ctx.request_repaint_after(std::time::Duration::from_millis(40));
@@ -333,9 +350,10 @@ impl Editor {
         let value = match outcome {
             Ok(value) => value,
             Err(error) => {
-                self.scripts.run.phase = RunPhase::Failed;
-                self.scripts.run.summary = Some("Worker stopped".into());
-                self.emit_script_console(Level::Error, error, None, true);
+                let cancelled = active.cancel_requested;
+                self.scripts.run.phase = if cancelled { RunPhase::Cancelled } else { RunPhase::Failed };
+                self.scripts.run.summary = Some(if cancelled { "Cancelled".into() } else { "Worker stopped".into() });
+                self.emit_script_console(if cancelled { Level::Warn } else { Level::Error }, error, None, true);
                 ctx.request_repaint();
                 return;
             }
@@ -351,7 +369,11 @@ impl Editor {
             if text.is_empty() {
                 continue;
             }
-            let source_line = diagnostic_line(text, &active.chunk_name);
+            let source_line = if matches!(level, Level::Error) {
+                diagnostic_line(text, &active.chunk_name)
+            } else {
+                None
+            };
             self.emit_script_console(level, text.to_string(), source_line, true);
         }
         let ok = value.get("ok").and_then(|v| v.as_bool()).unwrap_or(false);
@@ -380,6 +402,14 @@ impl Editor {
             let line = diagnostic_line(&error, &active.chunk_name);
             self.scripts.run.phase = if cancelled { RunPhase::Cancelled } else { RunPhase::Failed };
             self.scripts.run.summary = Some(if cancelled { "Cancelled".into() } else { format!("Error after {elapsed:.1} ms") });
+            if !cancelled {
+                if let (Some(line), Some(buf)) = (line, self.scripts.bufs.get_mut(&active.script)) {
+                    buf.error = Some((line, error.clone()));
+                    // This source just passed the pre-flight parser; do not let
+                    // its delayed syntax pass erase a runtime diagnostic.
+                    buf.checked = Some(buf.text.clone());
+                }
+            }
             self.emit_script_console(if cancelled { Level::Warn } else { Level::Error }, error, line, true);
         }
         ctx.request_repaint();
@@ -387,10 +417,14 @@ impl Editor {
 
     pub(super) fn script_console_ui(&mut self, ui: &mut egui::Ui, script: Ref, pal: &ThemePalette, maximized: bool) {
         if !self.scripts.run.open {
+            self.ui_rects.remove("script.console");
+            self.ui_rects.remove("script.console.diagnostic");
             return;
         }
         let available = ui.available_height();
         if available < 72.0 {
+            self.ui_rects.remove("script.console");
+            self.ui_rects.remove("script.console.diagnostic");
             return;
         }
         let max_h = (available * 0.46).clamp(72.0, 250.0);
@@ -501,6 +535,7 @@ fn console_contents(ed: &mut Editor, ui: &mut egui::Ui, script: Ref, pal: &Theme
     }
     if clear {
         ed.scripts.run.lines.clear();
+        ed.ui_rects.remove("script.console.diagnostic");
         if !ed.scripts.run.is_running() {
             ed.scripts.run.summary = None;
             ed.scripts.run.phase = RunPhase::Idle;
