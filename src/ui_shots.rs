@@ -415,6 +415,9 @@ impl Editor {
                 egui::text::CCursor::new(lo),
                 egui::text::CCursor::new(hi),
             )));
+            // A real drag-selection owns TextEdit focus/IME. Without this,
+            // egui 0.36 intentionally collapses an unfocused range on show.
+            ctx.memory_mut(|m| m.request_focus(editor_id));
         } else {
             state.cursor.set_char_range(Some(egui::text::CCursorRange::one(egui::text::CCursor::new(0))));
         }
