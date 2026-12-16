@@ -2044,6 +2044,7 @@ impl Editor {
 
             let find_width = ui.available_width();
             let sheet_anchor = find_short_sheet_anchor(ui, &buf.find, short_docked);
+            let sheet_size = egui::vec2(find_width, find_card_budget(ui, &buf.find, find_width));
             let margin_y = if sheet_anchor.is_some() { 4 } else { 7 };
             let frame = || {
                 egui::Frame::new()
@@ -2185,10 +2186,15 @@ impl Editor {
                 // Replace + code. Anchor the card to the bottom of the lower
                 // dock lane so egui grows it upwards from its measured size,
                 // keeping every code row visible above it.
+                // `Area::anchor` aligns within `content_rect` and *ignores*
+                // `fixed_pos`: express the dock's bottom-left lane corner as
+                // an offset from that rect's own bottom-left corner.
+                let screen = ui.ctx().content_rect();
+                let offset = egui::vec2(anchor.x - screen.left(), anchor.y - screen.bottom());
                 let card = egui::Area::new(egui::Id::new(("script_find_sheet", r)))
                     .order(egui::Order::Foreground)
-                    .anchor(egui::Align2::LEFT_BOTTOM, egui::Vec2::ZERO)
-                    .fixed_pos(anchor)
+                    .default_size(sheet_size)
+                    .anchor(egui::Align2::LEFT_BOTTOM, offset)
                     .show(ui.ctx(), |ui| {
                         ui.set_min_width(find_width);
                         ui.set_max_width(find_width);

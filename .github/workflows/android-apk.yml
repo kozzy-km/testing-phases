@@ -1229,6 +1229,8 @@ jobs:
                       inline_above = card[3] <= code[1] + 1
                       lane_sheet = size[1] < 500 and card[1] >= code[3] - 1 and card[3] - card[1] >= 56
                       assert inline_above or lane_sheet, f"{label}/{name}: Find card overlaps code: {card} vs {code}"
+                      if lane_sheet:
+                          assert card[0] >= code[0] - 1 and card[2] <= code[2] + 1, f"{label}/{name}: Find lane sheet escapes the editor column: {card} vs {code}"
                   if short_name in ["console", "selection", "error"]:
                       inside_window(info.get("script.console"), size, f"{label}/{name}/Console")
                   if short_name == "error":

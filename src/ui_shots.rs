@@ -503,6 +503,15 @@ impl Editor {
                 let inline_above = card.bottom() <= code.top() + 1.0;
                 let lane_sheet = short_docked && card.top() >= code.bottom() - 1.0 && card.height() >= 56.0;
                 assert!(inline_above || lane_sheet, "Find card overlaps code: card={card:?} code={code:?}");
+                if lane_sheet {
+                    // `Area::anchor` ignores `fixed_pos`; a wrong offset parks
+                    // the sheet on the window edge over Toolbox/Output while
+                    // still satisfying every vertical assertion above.
+                    assert!(
+                        card.left() >= code.left() - 1.0 && card.right() <= code.right() + 1.0,
+                        "Find lane sheet escapes the editor column: card={card:?} code={code:?}"
+                    );
+                }
             }
             ScriptPreview::Console | ScriptPreview::Selection | ScriptPreview::Error => {
                 let console = rect("script.console");
@@ -865,7 +874,7 @@ impl Editor {
                 s.asked = true;
                 ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(Default::default()));
             }
-            (9, Show::Script(ScriptPreview::Console | ScriptPreview::Selection | ScriptPreview::Error, _)) if !s.asked => {
+            (9, Show::Script(ScriptPreview::Console | ScriptPreview::Error, _)) if !s.asked => {
                 if matches!(show, Show::Script(ScriptPreview::Error, _)) {
                     let target = self.ui_shots_script_ref(true);
                     let cursor = egui::TextEdit::load_state(ctx, egui::Id::new(("script_text", target)))
@@ -878,7 +887,15 @@ impl Editor {
                 s.asked = true;
                 ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(Default::default()));
             }
-            (10, Show::Script(ScriptPreview::Editor | ScriptPreview::RunMenu | ScriptPreview::Find, _)) if !s.asked => {
+            (10, Show::Script(ScriptPreview::Editor | ScriptPreview::RunMenu, _)) if !s.asked => {
+                s.asked = true;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(Default::default()));
+            }
+            // Selection and Find close a native egui popup only ~50 ms before
+            // the old t=9/10 capture, photographing its 200 ms fade over the
+            // code. Let the fixed 60 Hz timeline reach a settled frame first;
+            // all behavioural assertions for these scenes already ran at t=8.
+            (24, Show::Script(ScriptPreview::Selection | ScriptPreview::Find, _)) if !s.asked => {
                 s.asked = true;
                 ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(Default::default()));
             }
