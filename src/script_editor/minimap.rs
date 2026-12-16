@@ -175,9 +175,8 @@ impl MinimapCache {
 fn minimap_used_height(lines: usize, height: f32) -> f32 {
     let lines = lines.max(1);
     let track_h = (height - 16.0).max(1.0);
-    (lines as f32 * (track_h / lines as f32).min(NATURAL_ROW_PITCH))
-        .min(track_h)
-        .max(track_h / lines as f32)
+    let pitch = (track_h / lines as f32).min(NATURAL_ROW_PITCH);
+    (lines as f32 * pitch).min(track_h).max(pitch)
 }
 
 #[derive(Clone, Copy, Debug)]

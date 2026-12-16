@@ -1870,8 +1870,8 @@ impl Editor {
             let sc_replace = egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::H);
             let sc_goto = egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::G);
             let sc_comment = egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::Slash);
-            let sc_run_script = egui::KeyboardShortcut::new(egui::Modifiers::SHIFT, egui::Key::F5);
-            let sc_run_selection = egui::KeyboardShortcut::new(egui::Modifiers::COMMAND.plus(egui::Modifiers::SHIFT), egui::Key::F5);
+            let sc_run_script = egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::Enter);
+            let sc_run_selection = egui::KeyboardShortcut::new(egui::Modifiers::COMMAND.plus(egui::Modifiers::SHIFT), egui::Key::Enter);
 
             let prefill_selection = |ctx: &egui::Context, buf: &mut ScriptBuf| {
                 if let Some(st) = egui::TextEdit::load_state(ctx, editor_id) {

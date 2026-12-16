@@ -3781,7 +3781,11 @@ impl Editor {
             (stop, play, run)
         });
         if stop {
-            self.stop_play();
+            // Shift+F5 remains Studio's universal Stop for both the isolated
+            // editor worker and a full Play session.
+            if !self.stop_editor_run() {
+                self.stop_play();
+            }
         } else if play {
             self.start_run(crate::studio_ui::RunType::Test);
         } else if run {

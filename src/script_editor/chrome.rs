@@ -428,7 +428,7 @@ fn split_run_button(
     );
     ed.ui_rects.insert("script.run".into(), main_rect);
     ed.ui_rects.insert("script.run.menu".into(), arrow_rect);
-    let main_tip = if running { "An isolated run is active — use Stop to cancel it" } else { "Run this script on a disposable copy · Shift+F5" };
+    let main_tip = if running { "An isolated run is active — use Stop to cancel it" } else { "Run this script on a disposable copy · Ctrl+Enter" };
     let main = if enabled { main.on_hover_text(main_tip) } else { main.on_disabled_hover_text(main_tip) };
     let arrow = if enabled {
         arrow.on_hover_text("Run options — script, selection or full experience")
@@ -444,13 +444,13 @@ fn split_run_button(
         .gap(6.0)
         .show(|ui| {
             menu_heading(ui, "THIS DOCUMENT", &pal);
-            let run_script = menu_action(ui, Id::new("script_menu_run_script"), "player-play", "Run script", "Disposable copy · logs in Console · Shift+F5", enabled && !running, width - 14.0);
+            let run_script = menu_action(ui, Id::new("script_menu_run_script"), "player-play", "Run script", "Disposable copy · Console · Ctrl+Enter", enabled && !running, width - 14.0);
             ed.ui_rects.insert("script.run.menu.script".into(), run_script.rect);
             if run_script.clicked() {
                 requested = Some(RunRequest::Script);
                 ui.close();
             }
-            let selection_tip = if has_selection { "Only the selected Luau · original line numbers" } else { "Select some Luau in the editor first" };
+            let selection_tip = if has_selection { "Selected Luau · Ctrl+Shift+Enter · keeps line numbers" } else { "Select some Luau in the editor first" };
             let response = menu_action(ui, Id::new("script_menu_run_selection"), "braces", "Run selection", selection_tip, enabled && !running && has_selection, width - 14.0);
             ed.ui_rects.insert("script.run.menu.selection".into(), response.rect);
             if response.clicked() {
@@ -537,7 +537,7 @@ fn fullscreen_tabs(
                     let is_active = script == active;
                     let title = ed.full_name(script);
                     let class = ed.game.doc.class_of(script).unwrap_or_else(|| "Script".into());
-                    let clean = ed.scripts.bufs.get(&script).is_some_and(|b| b.error.is_none());
+                    let clean = ed.scripts.bufs.get(&script).is_some_and(|b| b.error.is_none() && b.plugin_diags.is_empty());
 
                     let (tab_rect, response) = ui.allocate_exact_size(Vec2::new(width, height), if interactive { Sense::click() } else { Sense::hover() });
                     let hover = interactive.then(|| crate::motion::hover(ui.ctx(), response.id.with("hover"), response.hovered())).unwrap_or(0.0);

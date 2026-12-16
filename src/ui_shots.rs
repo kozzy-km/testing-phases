@@ -678,7 +678,13 @@ impl Editor {
             (0, Show::Script(preview, portrait)) => {
                 let _ = self.ui_shots_script_reset(ctx, *preview, *portrait);
             }
-            (2, Show::Script(preview, portrait)) if !matches!(preview, ScriptPreview::Editor) && !(*portrait && matches!(preview, ScriptPreview::Fullscreen)) => {
+            (2, Show::Script(ScriptPreview::Console, _)) => {
+                ctx.data_mut(|d| d.insert_temp(egui::Id::new("ui_shots_script_revision"), self.game.doc.revision));
+                let target = self.ui_shots_script_ref(false);
+                ctx.memory_mut(|m| m.request_focus(egui::Id::new(("script_text", target))));
+                s.queue.push(Event::Key { key: egui::Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::COMMAND });
+            }
+            (2, Show::Script(preview, portrait)) if !matches!(preview, ScriptPreview::Editor | ScriptPreview::Console) && !(*portrait && matches!(preview, ScriptPreview::Fullscreen)) => {
                 let key = match preview {
                     ScriptPreview::Console | ScriptPreview::Selection | ScriptPreview::Error => {
                         ctx.data_mut(|d| d.insert_temp(egui::Id::new("ui_shots_script_revision"), self.game.doc.revision));
@@ -694,7 +700,10 @@ impl Editor {
                 s.queue.push(Event::PointerMoved(p));
                 s.queue.push(Event::PointerButton { pos: p, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
             }
-            (3, Show::Script(preview, portrait)) if !matches!(preview, ScriptPreview::Editor) && !(*portrait && matches!(preview, ScriptPreview::Fullscreen)) => {
+            (3, Show::Script(ScriptPreview::Console, _)) => {
+                s.queue.push(Event::Key { key: egui::Key::Enter, physical_key: None, pressed: false, repeat: false, modifiers: Modifiers::COMMAND });
+            }
+            (3, Show::Script(preview, portrait)) if !matches!(preview, ScriptPreview::Editor | ScriptPreview::Console) && !(*portrait && matches!(preview, ScriptPreview::Fullscreen)) => {
                 let p = s.press_pos.take().expect("Script toolbar press origin");
                 s.queue.push(Event::PointerButton { pos: p, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
                 s.queue.push(Event::PointerMoved(Pos2::new(p.x + 2.0, p.y)));
