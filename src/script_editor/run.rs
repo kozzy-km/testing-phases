@@ -434,12 +434,12 @@ impl Editor {
             return;
         }
         let available = ui.available_height();
-        let min_h = if short_docked { 64.0 } else { 72.0 };
-        // Keep the compact toolbar plus roughly two lines of code below the
+        let min_h = if short_docked { 56.0 } else { 72.0 };
+        // Keep the compact toolbar plus code and inter-card spacing below the
         // Console in short landscape. Fullscreen and desktop keep the old
         // proportional split and 172 pt preference.
         let toolbar_h = if cfg!(target_os = "android") { 50.0 } else { 44.0 };
-        let code_reserve = if short_docked { toolbar_h + 40.0 } else { 0.0 };
+        let code_reserve = if short_docked { toolbar_h + 34.0 } else { 0.0 };
         if available < min_h + code_reserve {
             self.ui_rects.remove("script.console");
             self.ui_rects.remove("script.console.diagnostic");

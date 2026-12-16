@@ -485,6 +485,7 @@ impl Editor {
         } else {
             assert!(minimap.is_none(), "narrow phone must fold minimap before compressing code");
         }
+        eprintln!("ui-shots {preview:?} layout toolbar={toolbar:?} code={code:?} status={status:?}");
         match preview {
             ScriptPreview::RunMenu => {
                 let popup = rect("script.run.popup");
@@ -501,7 +502,7 @@ impl Editor {
             ScriptPreview::Console | ScriptPreview::Selection | ScriptPreview::Error => {
                 let console = rect("script.console");
                 assert!(console.top() >= code.bottom() - 1.0, "Console overlaps code");
-                assert!(console.height() >= if short_docked { 64.0 } else { 72.0 });
+                assert!(console.height() >= if short_docked { 56.0 } else { 72.0 });
             }
             ScriptPreview::Fullscreen => {
                 rect("script.tab");
