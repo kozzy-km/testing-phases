@@ -4550,13 +4550,10 @@ function wait(t)
     return elapsed, time()
 end
 
--- print formats each value with the engine's shared table formatter
--- (rustudio_engine::TABLE_FMT, loaded before this chunk as `__rs_fmt`):
--- Studio's Output expands tables instead of "table: 0x…".
 local function fmt(...)
     local n = select("#", ...)
     local parts = table.create(n)
-    for i = 1, n do parts[i] = __rs_fmt((select(i, ...))) end
+    for i = 1, n do parts[i] = tostring((select(i, ...))) end
     return table.concat(parts, " ")
 end
 function print(...)
@@ -5194,7 +5191,6 @@ impl Runtime {
         lua.set_named_registry_value("rustudio_shared", self.shared.clone())?;
         let (rs_index_raw, rs_newindex_raw) = (rs_index.clone(), rs_newindex.clone());
         security::install_globals(lua)?;
-        lua.load(rustudio_engine::TABLE_FMT).set_name("=rustudio.fmt").exec()?;
         let (inst_index, inst_newindex, wrap): (Function, Function, Function) =
             lua.load(PRELUDE).set_name("=rustudio.prelude").call((
                 rs_wait,
@@ -6961,24 +6957,6 @@ mod tests {
             rt.step(1.0 / 60.0);
         }
         rt.leave().output
-    }
-
-    #[test]
-    fn print_expands_tables_in_play_output() {
-        let out = run(
-            r#"
-            print({1, 2, 3})
-            print({ Name = "Wolf", Equip = true })
-            warn({ ok = true })
-        "#,
-        );
-        let msgs: Vec<&str> = out.iter().map(|(_, m)| m.as_str()).collect();
-        assert!(msgs.iter().any(|m| m.contains("{1, 2, 3}")), "{msgs:?}");
-        assert!(
-            msgs.iter().any(|m| m.contains(r#"Equip = true"#) && m.contains(r#"Name = "Wolf""#)),
-            "{msgs:?}"
-        );
-        assert!(msgs.iter().any(|m| m.contains("{ok = true}")), "{msgs:?}");
     }
 
     #[test]
