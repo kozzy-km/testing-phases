@@ -1154,6 +1154,16 @@ impl Editor {
                             crate::studio_settings::set("Studio", "Text Wrapping", crate::studio_settings::Val::Bool(wrap));
                         }
                         ui.separator();
+                        menu_heading(ui, "AUTOCOMPLETE", pal);
+                        let mut ac = crate::studio_settings::flag("Studio", "Enable Autocomplete", true);
+                        if menu_toggle(ui, "Enable autocomplete", &mut ac, width - 14.0) {
+                            crate::studio_settings::set("Studio", "Enable Autocomplete", crate::studio_settings::Val::Bool(ac));
+                        }
+                        let mut on_type = crate::studio_settings::flag("Studio", "EnableOnTypeAutocomplete", true);
+                        if menu_toggle(ui, "On-type suggestions", &mut on_type, width - 14.0) {
+                            crate::studio_settings::set("Studio", "EnableOnTypeAutocomplete", crate::studio_settings::Val::Bool(on_type));
+                        }
+                        ui.separator();
                         if menu_action(ui, Id::new("script_language_settings"), "settings", "Script Editor Settings", "Font, colours and Luau defaults", true, width - 14.0).clicked() {
                             open_settings = true;
                             ui.close();

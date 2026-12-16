@@ -2359,6 +2359,16 @@ impl Editor {
                 (Vec::new(), None)
             };
 
+        // Studio Settings > Script Editor autocomplete switches, also exposed
+        // in this editor's "Lua" dropdown: with the master off the popup is
+        // dead (even Ctrl+Space); with on-type off only a manual popup opens.
+        let ac_enabled = crate::studio_settings::flag("Studio", "Enable Autocomplete", true);
+        let ac_on_type = crate::studio_settings::flag("Studio", "EnableOnTypeAutocomplete", true);
+        if !ac_enabled && buf.ac.open {
+            buf.ac.open = false;
+            buf.ac.items.clear();
+        }
+
         // Intercept keyboard navigation for the autocomplete popup BEFORE
         // TextEdit consumes Enter/Tab/Arrows/Escape.
         let mut accept_ac_idx: Option<usize> = None;
@@ -3452,8 +3462,11 @@ impl Editor {
         // Manual Ctrl+Space autocomplete trigger (matches Roblox Studio).
         let manual_ac = ui.ctx().memory(|m| m.has_focus(editor_id))
             && ui.ctx().input(|i| i.modifiers.ctrl && i.key_pressed(egui::Key::Space));
-        // Update built-in autocomplete candidates whenever text changes or Ctrl+Space is pressed.
-        if (changed || manual_ac) && accept_ac_idx.is_none() && doc_undo_label.is_none() {
+        // Update built-in autocomplete candidates whenever text changes (with
+        // on-type suggestions on, or while a manually opened popup keeps
+        // filtering) or Ctrl+Space is pressed.
+        let want_ac = ac_popup_wants(ac_enabled, ac_on_type, changed, manual_ac, buf.ac.open);
+        if want_ac && accept_ac_idx.is_none() && doc_undo_label.is_none() {
             if let Some(cur) = word_end {
                 if let Some((ac_ctx, items)) = build_completions_with_doc(&buf.text, cur, Some(&self.game.doc), Some(r), &buf.completions) {
                     buf.ac.open = true;
@@ -3544,8 +3557,10 @@ impl Editor {
                         || c[i - 1] == '.'
                         || c[i - 1] == ':')
             });
+            let ac_suggest = ac_enabled
+                && (ac_on_type || self.scripts.bufs.get(&r).is_some_and(|b| b.ac.open));
             let items = match (pos, typing_word) {
-                (Some((line, ch)), true) => self
+                (Some((line, ch)), true) if ac_suggest => self
                     .plugins
                     .with_edit(&mut self.game.doc, |rt| {
                         let lua = &rt.lua;
@@ -3562,7 +3577,7 @@ impl Editor {
             if let Some(b) = self.scripts.bufs.get_mut(&r) {
                 b.completions = items;
                 // Re-merge plugin items into the open popup if any arrived.
-                if !b.completions.is_empty() && accept_ac_idx.is_none() {
+                if ac_suggest && !b.completions.is_empty() && accept_ac_idx.is_none() {
                     if let Some(cur) = word_end {
                         if let Some((ac_ctx, merged)) =
                             build_completions_with_doc(&b.text, cur, Some(&self.game.doc), Some(r), &b.completions)
@@ -3756,6 +3771,14 @@ fn buf_needs_repaint(b: Option<&ScriptBuf>) -> bool {
     b.is_some_and(|b| b.checked.as_deref() != Some(b.text.as_str()))
 }
 
+/// Studio Settings > Script Editor autocomplete switches (also in the editor's
+/// "Lua" dropdown): the popup builds while typing only when both allow it, a
+/// manually opened popup keeps filtering as you type, and Ctrl+Space needs only
+/// the master switch.
+fn ac_popup_wants(enabled: bool, on_type: bool, changed: bool, manual: bool, open: bool) -> bool {
+    enabled && (manual || (changed && (on_type || open)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3764,6 +3787,22 @@ mod tests {
     // keep them independent from process-global Studio settings.
     fn apply_auto_edit(prev_text: &str, prev_cursor: usize, new_text: &str, new_cursor: usize) -> Option<(String, usize)> {
         apply_auto_edit_with_unit(prev_text, prev_cursor, new_text, new_cursor, "    ")
+    }
+
+    #[test]
+    fn autocomplete_switches_gate_the_popup() {
+        // Master off: nothing shows, not even Ctrl+Space.
+        assert!(!ac_popup_wants(false, true, true, true, false));
+        assert!(!ac_popup_wants(false, true, false, true, true));
+        // Master on, on-type off: typing alone never opens the popup…
+        assert!(!ac_popup_wants(true, false, true, false, false));
+        // …but a manually opened popup keeps filtering as you type…
+        assert!(ac_popup_wants(true, false, true, false, true));
+        // …and Ctrl+Space always opens it.
+        assert!(ac_popup_wants(true, false, false, true, false));
+        // Both on: typing opens it; idle frames don't rebuild.
+        assert!(ac_popup_wants(true, true, true, false, false));
+        assert!(!ac_popup_wants(true, true, false, false, false));
     }
 
     #[test]
