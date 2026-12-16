@@ -513,26 +513,51 @@ fn fullscreen_tabs(
     child.set_opacity(opacity);
     let refs = if interactive { ordered_open_scripts(ed, active) } else { vec![active] };
     let height = rect.height();
-    let active_token = format!("{active:?}");
-    let active_memory = Id::new("script_fullscreen_active_document");
-    let reveal_active = interactive
-        && ui.ctx().data(|d| d.get_temp::<String>(active_memory)).as_deref() != Some(active_token.as_str());
     let plus_side = if cfg!(target_os = "android") { 44.0 } else { 40.0 };
     let available_tabs = (rect.width() - plus_side - 8.0).max(80.0);
+    let active_memory = Id::new("script_fullscreen_active_document");
+    let active_token = format!("{active:?}:{}:{available_tabs:.0}", refs.len());
+    let reveal_active = interactive
+        && ui.ctx().data(|d| d.get_temp::<String>(active_memory)).as_deref() != Some(active_token.as_str());
     let font = crate::display::semibold(12.5);
+    // A tab may never be wider than the visible strip: on a 360 pt phone the
+    // old 330 pt cap made the active tab impossible to reveal completely.
+    let max_tab_w = available_tabs.clamp(96.0, 330.0);
+    let min_tab_w = 158.0_f32.min(max_tab_w);
     let widths: Vec<f32> = refs.iter().map(|&script| {
         let title = ed.full_name(script);
         let natural = child.fonts_mut(|f| f.layout_no_wrap(title, font.clone(), Color32::WHITE).size().x);
-        (natural + 86.0).clamp(158.0, 330.0)
+        (natural + 86.0).clamp(min_tab_w, max_tab_w)
     }).collect();
     let content_w = widths.iter().sum::<f32>() + 6.0 * widths.len().saturating_sub(1) as f32;
     let tabs_w = content_w.min(available_tabs);
     let tabs_rect = Rect::from_min_size(rect.min, Vec2::new(tabs_w, height));
-    egui::ScrollArea::horizontal()
+    // Compute the reveal offset from this frame's widths. `scroll_to_rect`
+    // clamps against the *previous* frame's content size, which is still the
+    // single-tab travelling strip on the first settled frame, leaving the
+    // active tab half-hidden forever.
+    let reveal_offset = if reveal_active {
+        refs.iter().position(|&r| r == active).map(|index| {
+            let start = widths[..index].iter().sum::<f32>() + 6.0 * index as f32;
+            (start + widths[index] * 0.5 - available_tabs * 0.5)
+                .clamp(0.0, (content_w - available_tabs).max(0.0))
+        })
+    } else {
+        None
+    };
+    // Clip scrolling to the strip left of the '+' button instead of letting
+    // overflowing tabs slide underneath it.
+    let mut tabs_child = child.new_child(egui::UiBuilder::new().max_rect(tabs_rect));
+    tabs_child.set_clip_rect(tabs_rect);
+    tabs_child.set_opacity(opacity);
+    let mut scroll = egui::ScrollArea::horizontal()
         .id_salt("script_fullscreen_tabs")
         .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
-        .auto_shrink([false, false])
-        .show_viewport(&mut child, |ui, _viewport| {
+        .auto_shrink([false, false]);
+    if let Some(offset) = reveal_offset {
+        scroll = scroll.scroll_offset(Vec2::new(offset, 0.0));
+    }
+    scroll.show_viewport(&mut tabs_child, |ui, _viewport| {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
                 for (script, width) in refs.into_iter().zip(widths) {
@@ -568,9 +593,6 @@ fn fullscreen_tabs(
                     }
                     crate::plush::paint(ui.painter(), Rect::from_center_size(close_rect.center(), Vec2::splat(14.0)), "x", pal.text_muted);
                     if is_active {
-                        if reveal_active {
-                            ui.scroll_to_rect(tab_rect, Some(egui::Align::Center));
-                        }
                         ed.ui_rects.insert("script.tab".into(), tab_rect);
                         ed.ui_rects.insert("script.tab.close".into(), close_rect);
                     }
