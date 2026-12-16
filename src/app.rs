@@ -6284,6 +6284,11 @@ impl RustudioApp {
             self.ed.mcp_tick(&ctx);
             self.ed.game.touch.zones.viewport = egui::Rect::NOTHING;
             self.ed.game.touch.zones.frame = self.ed.game.frame_no;
+            // Settled fullscreen returns before `finish_frame`, just like the
+            // Start Page: advance its capture state machine on this branch too.
+            if self.ed.harness.ui_shots.is_some() {
+                self.ed.ui_shots_tick(&ctx);
+            }
             #[cfg(target_os = "android")]
             {
                 crate::android::clipboard::after_frame(&ctx);
