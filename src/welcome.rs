@@ -67,38 +67,16 @@ const WIDE: f32 = 860.0;
 // #B9B5EC, rocket ink #2A2B52). `from_rgb` / `from_rgba_unmultiplied_const`
 // keep these compile-time constants.
 
-/// Deep indigo ink: the top of the backdrop gradient.
-const INK_TOP: egui::Color32 = egui::Color32::from_rgb(0x1b, 0x19, 0x36);
-/// Mid ink: the overall mass of the backdrop.
-const INK_MID: egui::Color32 = egui::Color32::from_rgb(0x14, 0x13, 0x2c);
-/// Deep ink: the bottom of the backdrop.
-const INK_BOT: egui::Color32 = egui::Color32::from_rgb(0x0e, 0x0d, 0x21);
-/// Raised surface (cards, tiles).
-const CARD: egui::Color32 = egui::Color32::from_rgb(0x21, 0x1f, 0x3c);
-/// Raised surface, hovered or selected.
-const CARD_HI: egui::Color32 = egui::Color32::from_rgb(0x2a, 0x28, 0x48);
-/// Hairline rim on cards and tiles (periwinkle, faint).
-const LINE: egui::Color32 = egui::Color32::from_rgba_unmultiplied_const(0xb4, 0xb0, 0xe8, 0x26);
+// The shared launch tokens live with the shared backdrop so first-launch
+// download, the RForge splash and onboarding cannot drift apart.
+use crate::boot_art::{ACCENT, ACCENT_HI, CARD, CARD_HI, FAINT, INK_BOT, LINE, MUTED, ON_ACCENT, TEXT};
+
 /// The speech bubble: a light lavender plate, like Ruppy himself.
 const BUBBLE_TOP: egui::Color32 = egui::Color32::from_rgb(0xf2, 0xee, 0xfc);
 /// The bubble's lower edge.
 const BUBBLE_BOT: egui::Color32 = egui::Color32::from_rgb(0xdd, 0xd9, 0xf1);
 /// Ink for copy on the light bubble.
 const BUBBLE_INK: egui::Color32 = egui::Color32::from_rgb(0x26, 0x25, 0x44);
-/// Primary text (lavender-tinted near-white).
-const TEXT: egui::Color32 = egui::Color32::from_rgb(0xf4, 0xf2, 0xfb);
-/// Secondary text (lavender, never neutral gray).
-const MUTED: egui::Color32 = egui::Color32::from_rgb(0xa9, 0xa6, 0xce);
-/// Quiet text and captions.
-const FAINT: egui::Color32 = egui::Color32::from_rgb(0x7a, 0x77, 0xa6);
-/// Ruppy's periwinkle — the one interactive hue in the room.
-const ACCENT: egui::Color32 = egui::Color32::from_rgb(0xb9, 0xb5, 0xec);
-/// Highlight periwinkle (sparkles, glints).
-const ACCENT_HI: egui::Color32 = egui::Color32::from_rgb(0xd9, 0xd6, 0xff);
-/// Deep periwinkle (pressed states, gradient ends).
-const ACCENT_DEEP: egui::Color32 = egui::Color32::from_rgb(0x8f, 0x8b, 0xd8);
-/// Ink on top of an accent fill.
-const ON_ACCENT: egui::Color32 = egui::Color32::from_rgb(0x1b, 0x1a, 0x36);
 /// Soft contact shadow.
 const SHADOW: egui::Color32 = egui::Color32::from_rgba_unmultiplied_const(0x05, 0x05, 0x12, 0x8c);
 
@@ -1207,20 +1185,7 @@ fn toggle_switch(ui: &mut egui::Ui, track: Rect, on: bool, id: egui::Id) {
 /// Deep indigo sky: a vertical fall of ink with one slow-breathing corner of
 /// periwinkle, so the backdrop feels like the illustration's own world.
 fn paint_backdrop(p: &egui::Painter, rect: Rect, elapsed: f32, anim: bool) {
-    motion::gradient(p, rect, INK_TOP, INK_BOT, false);
-    let peak = if anim { 0.055 + 0.025 * (elapsed * 0.5).sin().abs() } else { 0.06 };
-    motion::radial_glow(
-        p,
-        Pos2::new(rect.min.x + rect.width() * 0.88, rect.min.y + rect.height() * 0.10),
-        rect.width() * 0.42,
-        ACCENT,
-        peak,
-    );
-    // A whisper of light along the very top edge — the surface is lit from above.
-    p.line_segment(
-        [rect.min + Vec2::new(0.0, 0.5), Pos2::new(rect.max.x, rect.min.y + 0.5)],
-        Stroke::new(1.0, motion::fade(ACCENT_HI, 0.10)),
-    );
+    crate::boot_art::paint_background(p, rect, elapsed, anim);
 }
 
 /// The pool of light under and behind Ruppy — periwinkle, matching his sparkles.

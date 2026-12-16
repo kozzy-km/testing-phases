@@ -100,6 +100,13 @@ pub trait TabViewer {
     /// [`Node`](crate::Node) this particular add button was pressed.
     fn on_add(&mut self, _path: NodePath) {}
 
+    /// rustudio: whether this particular leaf shows its add-tab button.
+    /// Document leaves can offer `New place` without putting a meaningless `+`
+    /// on Explorer, Properties or every tool panel.
+    fn show_add_button(&self, _tabs: &[Self::Tab]) -> bool {
+        true
+    }
+
     /// Called when the rectangle of the tab content changes.
     ///
     /// This can happen when the window is resized, panels are docked or undocked,

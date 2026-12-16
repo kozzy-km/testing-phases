@@ -97,8 +97,8 @@ pub struct ThemePalette {
     pub accent_soft: Color32,
     pub accent_secondary: Color32,
     /// The single most important action on a screen ("hero" CTA: Update now,
-    /// Sign in, Publish). Equals `accent` in every theme except `creator`,
-    /// where primary buttons are white and only the hero action is blue.
+    /// Sign in, Publish). Equals `accent` in the built-in themes, including
+    /// RForge Creator's periwinkle launch identity.
     pub accent_hero: Color32,
     pub success: Color32,
     pub warning: Color32,
@@ -165,105 +165,97 @@ fn rgba(r: u8, g: u8, b: u8, a: u8) -> Color32 {
     Color32::from_rgba_unmultiplied(r, g, b, a)
 }
 
-/// Built-in **Creator** theme (`creator`) — the default.
+/// Built-in **Creator** theme (`creator`) — the default RForge identity.
 ///
-/// Modeled on Roblox Creator Hub's current interface: a near-black neutral
-/// canvas, **white primary buttons** with black text, grey/semi-black secondary
-/// buttons, and a single **vivid blue hero action** (also with black text).
-/// Everything else stays monochrome so the white and blue actions carry the
-/// hierarchy instead of colouring the whole chrome.
+/// Deep indigo work surfaces, raised lavender cards and Ruppy periwinkle for
+/// interactive accents. The alternate Studio/Dark/Light/Christmas palettes
+/// remain available unchanged from Interface Settings.
 pub fn creator_palette() -> ThemePalette {
+    // RForge's launch identity carried into the editor: deep indigo work
+    // surfaces, raised lavender-tinted cards and Ruppy periwinkle for action.
     ThemePalette {
         is_light: false,
 
-        // Core Surfaces — Creator Hub's near-black neutrals.
-        canvas: rgb(0x11, 0x12, 0x17),
-        bar: rgb(0x19, 0x1A, 0x1F),
-        chrome: rgb(0x16, 0x17, 0x1C),
-        panel: rgb(0x19, 0x1A, 0x1F),
-        panel_alt: rgb(0x1E, 0x1F, 0x25),
-        card: rgb(0x1C, 0x1D, 0x23),
-        card_hover: rgb(0x24, 0x25, 0x2C),
-        input_bg: rgb(0x20, 0x21, 0x27),
-        // Secondary buttons: grey / semi-black, never blue.
-        pill_bg: rgb(0x26, 0x27, 0x2E),
-        pill_hover: rgb(0x33, 0x34, 0x3C),
-        popup_bg: rgb(0x1C, 0x1D, 0x23),
-        overlay_scrim: rgba(0x00, 0x00, 0x00, 0x99),
+        canvas: rgb(0x10, 0x0F, 0x1D),
+        bar: rgb(0x15, 0x13, 0x28),
+        chrome: rgb(0x17, 0x15, 0x2C),
+        panel: rgb(0x1B, 0x19, 0x32),
+        panel_alt: rgb(0x21, 0x1F, 0x3C),
+        card: rgb(0x21, 0x1F, 0x3C),
+        card_hover: rgb(0x2A, 0x28, 0x48),
+        input_bg: rgb(0x17, 0x15, 0x2C),
+        pill_bg: rgb(0x27, 0x24, 0x43),
+        pill_hover: rgb(0x33, 0x2F, 0x54),
+        popup_bg: rgb(0x21, 0x1F, 0x3C),
+        overlay_scrim: rgba(0x05, 0x05, 0x12, 0xB0),
 
-        // Borders & Dividers — quiet, low-contrast separators.
-        border: rgb(0x2E, 0x2F, 0x36),
-        border_subtle: rgb(0x24, 0x25, 0x2B),
-        border_strong: rgb(0x43, 0x44, 0x4D),
-        divider: rgb(0x2A, 0x2B, 0x32),
+        border: rgb(0x3A, 0x35, 0x59),
+        border_subtle: rgb(0x2C, 0x29, 0x47),
+        border_strong: rgb(0x5B, 0x54, 0x82),
+        divider: rgb(0x2F, 0x2B, 0x4B),
 
-        // Text — near-white on near-black; black on the white/blue actions.
-        text: rgb(0xF5, 0xF6, 0xF7),
-        text_muted: rgb(0xB4, 0xB6, 0xBD),
-        text_dim: rgb(0x7E, 0x81, 0x89),
-        text_on_accent: rgb(0x0B, 0x0C, 0x0E),
+        text: rgb(0xF4, 0xF2, 0xFB),
+        text_muted: rgb(0xBA, 0xB6, 0xD5),
+        text_dim: rgb(0x84, 0x80, 0xA9),
+        text_on_accent: rgb(0x1B, 0x1A, 0x36),
 
-        // Primary actions are WHITE; the one hero action per screen is blue.
-        accent: rgb(0xFF, 0xFF, 0xFF),
-        accent_hover: rgb(0xE4, 0xE5, 0xE8),
-        accent_soft: rgba(0xFF, 0xFF, 0xFF, 0x14),
-        accent_secondary: rgb(0x00, 0xA2, 0xFF),
-        accent_hero: rgb(0x00, 0xA2, 0xFF),
-        success: rgb(0x3D, 0xBE, 0x73),
-        warning: rgb(0xE0, 0xA0, 0x30),
-        danger: rgb(0xF0, 0x52, 0x4D),
-        info: rgb(0x00, 0xA2, 0xFF),
+        accent: rgb(0xB9, 0xB5, 0xEC),
+        accent_hover: rgb(0xD9, 0xD6, 0xFF),
+        accent_soft: rgba(0xB9, 0xB5, 0xEC, 0x24),
+        accent_secondary: rgb(0x8F, 0x8B, 0xD8),
+        accent_hero: rgb(0xB9, 0xB5, 0xEC),
+        success: rgb(0x46, 0xD6, 0x93),
+        warning: rgb(0xF0, 0xB8, 0x64),
+        danger: rgb(0xF0, 0x78, 0x8B),
+        info: rgb(0xAE, 0xA9, 0xF4),
 
-        // Selection & Tabs — a restrained blue-tinted selection, white active tab.
-        selection: rgb(0x1E, 0x3A, 0x52),
-        selection_text: rgb(0xEA, 0xF5, 0xFF),
-        tab_active: rgb(0x24, 0x25, 0x2C),
-        tab_inactive: rgb(0x16, 0x17, 0x1C),
-        tab_hover: rgb(0x1F, 0x20, 0x27),
-        hover: rgb(0x22, 0x23, 0x2A),
+        selection: rgb(0x3E, 0x37, 0x68),
+        selection_text: rgb(0xF4, 0xF2, 0xFB),
+        tab_active: rgb(0x2E, 0x2A, 0x4D),
+        tab_inactive: rgb(0x1B, 0x19, 0x32),
+        tab_hover: rgb(0x27, 0x24, 0x43),
+        hover: rgb(0x2A, 0x27, 0x47),
 
-        // Scrollbars & Controls
-        scrollbar_bg: rgb(0x16, 0x17, 0x1C),
-        scrollbar_thumb: rgb(0x3A, 0x3B, 0x44),
-        checkbox_bg: rgb(0x20, 0x21, 0x27),
-        slider_track: rgb(0x2E, 0x2F, 0x36),
-        slider_fill: rgb(0x00, 0xA2, 0xFF),
+        scrollbar_bg: rgb(0x17, 0x15, 0x2C),
+        scrollbar_thumb: rgb(0x52, 0x4B, 0x7B),
+        checkbox_bg: rgb(0x21, 0x1F, 0x3C),
+        slider_track: rgb(0x38, 0x33, 0x59),
+        slider_fill: rgb(0xB9, 0xB5, 0xEC),
 
-        // Specialized Panels
-        start_sidebar: rgb(0x16, 0x17, 0x1C),
-        start_canvas: rgb(0x11, 0x12, 0x17),
-        start_card: rgb(0x1C, 0x1D, 0x23),
-        start_card_hover: rgb(0x24, 0x25, 0x2C),
+        start_sidebar: rgb(0x15, 0x13, 0x28),
+        start_canvas: rgb(0x10, 0x0F, 0x1D),
+        start_card: rgb(0x21, 0x1F, 0x3C),
+        start_card_hover: rgb(0x2A, 0x28, 0x48),
 
-        explorer_row_alt: rgb(0x16, 0x17, 0x1C),
-        explorer_selected: rgb(0x1E, 0x3A, 0x52),
+        explorer_row_alt: rgb(0x1E, 0x1C, 0x36),
+        explorer_selected: rgb(0x40, 0x38, 0x6B),
 
-        output_info: rgb(0x4F, 0xB8, 0xFF),
-        output_warn: rgb(0xE0, 0xA0, 0x30),
-        output_error: rgb(0xF0, 0x52, 0x4D),
-        output_print: rgb(0xE8, 0xE9, 0xEB),
+        output_info: rgb(0xAE, 0xA9, 0xF4),
+        output_warn: rgb(0xF0, 0xB8, 0x64),
+        output_error: rgb(0xF0, 0x78, 0x8B),
+        output_print: rgb(0xEA, 0xE7, 0xF7),
 
-        anim_bg: rgb(0x16, 0x17, 0x1C),
-        anim_header: rgb(0x1C, 0x1D, 0x23),
-        anim_track_even: rgb(0x19, 0x1A, 0x1F),
-        anim_track_odd: rgb(0x1E, 0x1F, 0x25),
-        anim_playhead: rgb(0x00, 0xA2, 0xFF),
-        anim_keyframe: rgb(0xFF, 0xFF, 0xFF),
-        anim_keyframe_selected: rgb(0x00, 0xA2, 0xFF),
-        anim_accent: rgb(0x00, 0xA2, 0xFF),
-        anim_event: rgb(0xA7, 0x8B, 0xFA),
+        anim_bg: rgb(0x15, 0x13, 0x28),
+        anim_header: rgb(0x21, 0x1F, 0x3C),
+        anim_track_even: rgb(0x1B, 0x19, 0x32),
+        anim_track_odd: rgb(0x21, 0x1F, 0x3C),
+        anim_playhead: rgb(0xB9, 0xB5, 0xEC),
+        anim_keyframe: rgb(0xD9, 0xD6, 0xFF),
+        anim_keyframe_selected: rgb(0xB9, 0xB5, 0xEC),
+        anim_accent: rgb(0xB9, 0xB5, 0xEC),
+        anim_event: rgb(0x8F, 0x8B, 0xD8),
 
-        script_bg: rgb(0x14, 0x15, 0x1A),
-        script_gutter: rgb(0x19, 0x1A, 0x1F),
-        script_line_highlight: rgba(0xFF, 0xFF, 0xFF, 0x0F),
+        script_bg: rgb(0x13, 0x12, 0x25),
+        script_gutter: rgb(0x18, 0x16, 0x2D),
+        script_line_highlight: rgba(0xB9, 0xB5, 0xEC, 0x10),
 
-        status_bar: rgb(0x16, 0x17, 0x1C),
-        status_playing: rgb(0x3D, 0xBE, 0x73),
+        status_bar: rgb(0x15, 0x13, 0x28),
+        status_playing: rgb(0x46, 0xD6, 0x93),
 
-        joystick_bg: rgba(0xFF, 0xFF, 0xFF, 0x14),
-        joystick_ring: rgb(0x6E, 0x71, 0x7A),
-        joystick_knob: rgb(0xE8, 0xE9, 0xEB),
-        joystick_accent: rgb(0x00, 0xA2, 0xFF),
+        joystick_bg: rgba(0xB9, 0xB5, 0xEC, 0x18),
+        joystick_ring: rgb(0x72, 0x6B, 0x9C),
+        joystick_knob: rgb(0xE8, 0xE5, 0xFA),
+        joystick_accent: rgb(0xB9, 0xB5, 0xEC),
     }
 }
 
@@ -855,8 +847,8 @@ pub fn visuals_for(p: &ThemePalette) -> egui::Visuals {
     v.panel_fill = p.panel;
     v.window_fill = p.popup_bg;
     v.window_stroke = Stroke::new(1.0, p.border);
-    v.window_corner_radius = CornerRadius::same(12);
-    v.menu_corner_radius = CornerRadius::same(8);
+    v.window_corner_radius = CornerRadius::same(14);
+    v.menu_corner_radius = CornerRadius::same(12);
     let shadow_color = p
         .overlay_scrim
         .gamma_multiply(if p.is_light { 0.45 } else { 0.72 });
@@ -908,7 +900,7 @@ pub fn visuals_for(p: &ThemePalette) -> egui::Visuals {
         &mut v.widgets.active,
         &mut v.widgets.open,
     ] {
-        w.corner_radius = CornerRadius::same(5);
+        w.corner_radius = CornerRadius::same(8);
     }
     v
 }
@@ -931,7 +923,7 @@ pub fn apply_to_egui(ctx: &egui::Context) {
     // while a value is still moving, so an idle UI costs no extra frames.
     // Settings > Interface > Interface animations turns this off (0.0).
     style.animation_time = crate::motion::widget_animation_time();
-    style.spacing.button_padding = egui::vec2(8.0, 3.0);
+    style.spacing.button_padding = egui::vec2(9.0, 4.0);
     // Studio's scroll bars take their own strip beside the content.
     style.spacing.scroll = egui::style::ScrollStyle::solid();
     ctx.set_global_style(style);
@@ -950,59 +942,80 @@ pub fn dock_style(ctx: &egui::Context) -> egui_dock::Style {
 /// Builds the `egui_dock::Style` for the active theme from an `egui::Style`.
 pub fn dock_style_for_style(style: &egui::Style) -> egui_dock::Style {
     let p = current();
+    let touch = cfg!(target_os = "android");
     let mut s = egui_dock::Style::from_egui(style);
-    s.dock_area_padding = Some(egui::Margin::same(4));
+    // The gaps are the canvas showing through: each leaf reads as its own
+    // card, while egui_dock keeps the exact same split and drag geometry.
+    s.dock_area_padding = Some(egui::Margin::same(if touch { 7 } else { 10 }));
     s.main_surface_border_stroke = Stroke::NONE;
-    s.tab_bar.bg_fill = p.chrome;
-    s.tab_bar.hline_color = p.divider;
-    s.tab_bar.height = if cfg!(target_os = "android") { 28.0 } else { 26.0 };
-    s.tab_bar.corner_radius = CornerRadius {
-        nw: 10,
-        ne: 10,
-        sw: 0,
-        se: 0,
-    };
-    // Studio's panels have a full-width title bar with the name centred.
-    s.tab_bar.fill_tab_bar = true;
-    s.tab.active.bg_fill = p.tab_active;
+    s.tab_bar.bg_fill = p.card;
+    s.tab_bar.hline_color = Color32::TRANSPARENT;
+    s.tab_bar.height = if touch { 36.0 } else { 34.0 };
+    s.tab_bar.inner_margin = egui::Margin { left: 7, right: 4, top: 4, bottom: 0 };
+    s.tab_bar.corner_radius = CornerRadius { nw: 14, ne: 14, sw: 0, se: 0 };
+    // A lone panel has a left-aligned title and right-aligned window actions,
+    // like an app card header instead of a desktop-wide document tab.
+    s.tab_bar.fill_tab_bar = false;
+    s.tab.spacing = 4.0;
+    s.tab.minimum_width = Some(92.0);
+    // Only the document leaf exposes this button (TabViewer::show_add_button);
+    // style it as the reference's small pill immediately after `Baseplate ×`.
+    s.buttons.add_tab_bg_fill = p.selection;
+    s.buttons.add_tab_color = p.text_muted;
+    s.buttons.add_tab_active_color = p.accent_hover;
+    s.buttons.add_tab_border_color = Color32::TRANSPARENT;
+    s.buttons.add_tab_align = egui_dock::TabAddAlign::Left;
+    s.tab.active.bg_fill = p.card_hover;
     s.tab.active.text_color = p.text;
     s.tab.active.outline_color = p.border;
-    s.tab.active.corner_radius = CornerRadius {
-        nw: 8,
-        ne: 8,
-        sw: 0,
-        se: 0,
-    };
-    s.tab.focused.bg_fill = p.tab_active;
+    s.tab.active.corner_radius = CornerRadius::same(9);
+    s.tab.focused.bg_fill = p.card_hover;
     s.tab.focused.text_color = p.text;
-    s.tab.focused.outline_color = p.accent;
-    s.tab.focused.corner_radius = CornerRadius {
-        nw: 8,
-        ne: 8,
-        sw: 0,
-        se: 0,
-    };
-    s.tab.inactive.bg_fill = p.tab_inactive;
+    s.tab.focused.outline_color = p.accent_secondary;
+    s.tab.focused.corner_radius = CornerRadius::same(9);
+    s.tab.inactive.bg_fill = Color32::TRANSPARENT;
     s.tab.inactive.text_color = p.text_dim;
     s.tab.inactive.outline_color = Color32::TRANSPARENT;
+    s.tab.inactive.corner_radius = CornerRadius::same(9);
     s.tab.hovered.bg_fill = p.tab_hover;
     s.tab.hovered.text_color = p.text;
+    s.tab.hovered.corner_radius = CornerRadius::same(9);
     s.tab.tab_body.bg_fill = p.panel;
     s.tab.tab_body.stroke = Stroke::new(1.0, p.border);
-    s.tab.tab_body.corner_radius = CornerRadius {
-        nw: 0,
-        ne: 0,
-        sw: 10,
-        se: 10,
-    };
-    s.tab.tab_body.inner_margin = egui::Margin::same(4);
-    s.separator.width = if cfg!(target_os = "android") { 6.0 } else { 4.0 };
-    s.separator.extra_interact_width = if cfg!(target_os = "android") { 16.0 } else { 8.0 };
-    s.separator.color_idle = p.canvas;
-    s.separator.color_hovered = p.accent;
-    s.separator.color_dragged = p.accent_hover;
-    s.overlay.selection_color = p.accent.gamma_multiply(0.35);
+    s.tab.tab_body.corner_radius = CornerRadius { nw: 0, ne: 0, sw: 14, se: 14 };
+    s.tab.tab_body.inner_margin = egui::Margin::same(if touch { 5 } else { 7 });
+    s.separator.width = if touch { 8.0 } else { 10.0 };
+    // Keep the forgiving invisible grab target independent of the visible gap.
+    s.separator.extra_interact_width = if touch { 16.0 } else { 8.0 };
+    s.separator.color_idle = Color32::TRANSPARENT;
+    s.separator.color_hovered = p.accent_secondary.gamma_multiply(0.65);
+    s.separator.color_dragged = p.accent;
+    s.overlay.selection_color = p.accent_secondary.gamma_multiply(0.32);
+    s.overlay.button_color = p.card_hover;
+    s.overlay.button_border_stroke = Stroke::new(1.0, p.accent_secondary);
     s
+}
+
+/// Static depth behind Studio's floating cards. No repaints or world renders
+/// are needed: this is painted once with the rest of each requested UI frame.
+pub fn paint_studio_backdrop(painter: &egui::Painter, rect: egui::Rect) {
+    let p = current();
+    let top = crate::motion::mix(p.canvas, p.panel, 0.28);
+    crate::motion::gradient(painter, rect, top, p.canvas, false);
+    crate::motion::radial_glow(
+        painter,
+        egui::pos2(rect.min.x + rect.width() * 0.12, rect.min.y),
+        rect.width().max(480.0) * 0.36,
+        p.accent_secondary,
+        if p.is_light { 0.025 } else { 0.045 },
+    );
+    crate::motion::radial_glow(
+        painter,
+        egui::pos2(rect.max.x, rect.max.y),
+        rect.width().max(480.0) * 0.28,
+        p.accent_secondary,
+        if p.is_light { 0.018 } else { 0.030 },
+    );
 }
 
 // ------------------------------------------------------------------ Canonical Color Token Registry
@@ -1619,6 +1632,23 @@ mod tests {
         0.2126 * (c.r() as f32 / 255.0)
             + 0.7152 * (c.g() as f32 / 255.0)
             + 0.0722 * (c.b() as f32 / 255.0)
+    }
+
+    #[test]
+    fn creator_carries_the_rforge_identity_into_soft_dock_cards() {
+        let p = creator_palette();
+        assert_eq!(p.canvas, rgb(0x10, 0x0F, 0x1D));
+        assert_eq!(p.accent, rgb(0xB9, 0xB5, 0xEC));
+        assert_eq!(p.accent_hero, p.accent);
+        assert!(luminance(p.text) - luminance(p.panel) > 0.65);
+        assert!(luminance(p.accent) - luminance(p.text_on_accent) > 0.45);
+        let dock = dock_style_for_style(&egui::Style::default());
+        assert!(dock.dock_area_padding.is_some());
+        assert!(!dock.tab_bar.fill_tab_bar);
+        assert_eq!(dock.tab_bar.corner_radius.nw, 14);
+        assert_eq!(dock.tab.tab_body.corner_radius.sw, 14);
+        assert!(dock.separator.width >= 8.0);
+        assert!(dock.separator.extra_interact_width >= 8.0);
     }
 
     #[test]

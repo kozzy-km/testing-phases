@@ -32,9 +32,9 @@ use crate::app::Tab;
 use crate::layout_store::SavedTab;
 
 /// Title-bar height in touch / Android mode (logical points).
-pub const TITLE_BAR_HEIGHT_TOUCH: f32 = 34.0;
+pub const TITLE_BAR_HEIGHT_TOUCH: f32 = 38.0;
 /// Title-bar height in desktop / pointer mode (logical points).
-pub const TITLE_BAR_HEIGHT_DESKTOP: f32 = 28.0;
+pub const TITLE_BAR_HEIGHT_DESKTOP: f32 = 32.0;
 /// Maximum pointer travel (in logical points) still treated as a title-bar tap
 /// rather than a drag gesture.
 pub const TITLE_TAP_SLOP: f32 = 10.0;
@@ -58,7 +58,7 @@ pub const RESIZE_EDGE_HIT_TOUCH: f32 = 18.0;
 /// Edge resize strip thickness in desktop mode.
 pub const RESIZE_EDGE_HIT_DESKTOP: f32 = 8.0;
 
-const WINDOW_CORNER_RADIUS: u8 = 10;
+const WINDOW_CORNER_RADIUS: u8 = 14;
 const PLACEMENT_MARGIN: f32 = 10.0;
 const PLACEMENT_GAP: f32 = 8.0;
 /// Fast ease-out cubic animation duration (155ms) for window appear and collapse/expand.
@@ -1416,7 +1416,7 @@ impl MobileWindowManager {
 
                     // Window container background & border.
                     let rounding = CornerRadius::same(WINDOW_CORNER_RADIUS);
-                    let border_color = lerp_color(pal.border, pal.accent, focus_ease);
+                    let border_color = lerp_color(pal.border, pal.accent_secondary, focus_ease * 0.82);
                     let border_width = 1.0 + 0.5 * focus_ease;
 
                     painter.rect_filled(win_rect, rounding, pal.panel);
@@ -1434,7 +1434,7 @@ impl MobileWindowManager {
                             se: 0,
                         }
                     };
-                    let title_bg = lerp_color(pal.bar, pal.chrome, focus_ease);
+                    let title_bg = lerp_color(pal.card, pal.card_hover, focus_ease * 0.72);
                     painter.rect_filled(title_rect, title_rounding, title_bg);
 
                     if show_body {

@@ -350,6 +350,59 @@ struct HoverKey {
     raw: bool,
 }
 
+const VIEWPORT_CORNER_RADIUS: f32 = 12.0;
+const VIEWPORT_CORNER_SEGMENTS: usize = 10;
+
+/// Triangle fan for the part of a square corner outside a quarter circle.
+/// Unlike `Shape::convex_polygon`, this also tessellates the concave arc
+/// correctly; ten tiny triangles per corner are cheaper than a render pass.
+fn viewport_corner_cutout(
+    corner: Pos2,
+    center: Pos2,
+    radius: f32,
+    angle_from: f32,
+    angle_to: f32,
+    color: Color32,
+) -> egui::epaint::Mesh {
+    let mut mesh = egui::epaint::Mesh::default();
+    mesh.vertices.push(egui::epaint::Vertex { pos: corner, uv: egui::epaint::WHITE_UV, color });
+    for i in 0..=VIEWPORT_CORNER_SEGMENTS {
+        let t = i as f32 / VIEWPORT_CORNER_SEGMENTS as f32;
+        let angle = angle_from + (angle_to - angle_from) * t;
+        mesh.vertices.push(egui::epaint::Vertex {
+            pos: center + Vec2::new(angle.cos(), angle.sin()) * radius,
+            uv: egui::epaint::WHITE_UV,
+            color,
+        });
+    }
+    for i in 1..=VIEWPORT_CORNER_SEGMENTS {
+        mesh.indices.extend_from_slice(&[0, i as u32, i as u32 + 1]);
+    }
+    mesh
+}
+
+fn paint_rounded_viewport(painter: &egui::Painter, rect: Rect, cutout: Color32, border: Color32) {
+    let r = VIEWPORT_CORNER_RADIUS.min(rect.width() * 0.25).min(rect.height() * 0.25);
+    if r < 1.0 {
+        return;
+    }
+    use std::f32::consts::{FRAC_PI_2, PI};
+    for mesh in [
+        viewport_corner_cutout(rect.left_top(), rect.left_top() + Vec2::splat(r), r, -FRAC_PI_2, -PI, cutout),
+        viewport_corner_cutout(rect.right_top(), egui::pos2(rect.max.x - r, rect.min.y + r), r, -FRAC_PI_2, 0.0, cutout),
+        viewport_corner_cutout(rect.right_bottom(), rect.max - Vec2::splat(r), r, 0.0, FRAC_PI_2, cutout),
+        viewport_corner_cutout(rect.left_bottom(), egui::pos2(rect.min.x + r, rect.max.y - r), r, FRAC_PI_2, PI, cutout),
+    ] {
+        painter.add(egui::Shape::mesh(mesh));
+    }
+    painter.rect_stroke(
+        rect,
+        egui::CornerRadius::same(r.round() as u8),
+        Stroke::new(1.0, border),
+        egui::StrokeKind::Inside,
+    );
+}
+
 impl Editor {
     /// Fly speed multiplier over the base step, Studio's rule:
     /// the base step until 120 ticks held, then ticks / 240 studs, capped at 15
@@ -2298,6 +2351,11 @@ impl Editor {
             self.play_full_exit = false;
             ctx.request_repaint();
         }
+        // egui clips widgets to rectangles. Finish the world and every
+        // viewport-local overlay with rounded corner cutouts, without changing
+        // `rect` itself: picking, rays, gizmos and touch keep identical space.
+        let frame_pal = crate::studio_ui::theme::current();
+        paint_rounded_viewport(&painter, rect, frame_pal.canvas, frame_pal.border);
     }
 
     pub(crate) fn draw_box(
@@ -3749,6 +3807,34 @@ impl<'a> SilhouetteMask<'a> {
         vertical.sort_unstable_by_key(|v| (v.0, v.1));
         horizontal.extend(vertical.into_iter().map(|v| v.2));
         horizontal
+    }
+}
+
+#[cfg(test)]
+mod chrome_tests {
+    use super::*;
+
+    #[test]
+    fn rounded_viewport_corner_fans_are_bounded_and_complete() {
+        let rect = Rect::from_min_size(Pos2::new(30.0, 50.0), Vec2::new(640.0, 360.0));
+        let r = VIEWPORT_CORNER_RADIUS;
+        use std::f32::consts::{FRAC_PI_2, PI};
+        let corners = [
+            (rect.left_top(), rect.left_top() + Vec2::splat(r), -FRAC_PI_2, -PI),
+            (rect.right_top(), egui::pos2(rect.max.x - r, rect.min.y + r), -FRAC_PI_2, 0.0),
+            (rect.right_bottom(), rect.max - Vec2::splat(r), 0.0, FRAC_PI_2),
+            (rect.left_bottom(), egui::pos2(rect.min.x + r, rect.max.y - r), FRAC_PI_2, PI),
+        ];
+        for (corner, center, from, to) in corners {
+            let mesh = viewport_corner_cutout(corner, center, r, from, to, Color32::WHITE);
+            assert_eq!(mesh.vertices.len(), VIEWPORT_CORNER_SEGMENTS + 2);
+            assert_eq!(mesh.indices.len(), VIEWPORT_CORNER_SEGMENTS * 3);
+            assert!(mesh.vertices.iter().all(|v| rect.contains(v.pos) && v.pos.is_finite()));
+            for v in &mesh.vertices[1..] {
+                assert!((v.pos.distance(center) - r).abs() < 1e-4);
+            }
+            assert!(mesh.indices.iter().all(|i| (*i as usize) < mesh.vertices.len()));
+        }
     }
 }
 

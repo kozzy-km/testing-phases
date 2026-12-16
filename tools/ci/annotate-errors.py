@@ -41,14 +41,36 @@ def main() -> int:
     if not chosen:
         chosen = lines[-tail:]
 
-    # GitHub keeps only the first 10 annotations per step, so emitting the whole
-    # tail buries the actual error under context lines. Send the error headers
-    # first, then as much context as fits.
-    headers = [ln for ln in chosen if re.search(r"error\[|error:|panicked|assertion|FAILED|cannot find|mismatched types|expected .*found", ln)]
-    rest = [ln for ln in chosen if ln not in headers]
-    ordered = (headers + rest)[:10] if headers else chosen[:10]
-    for ln in ordered:
-        print(f"::error::{esc(ln)}")
+    # The runner truncates one workflow-command message around 4 KiB and keeps
+    # ten annotations per step. Pack complete diagnostic lines into bounded
+    # multiline annotations instead: rustc's `--> src/file.rs:line` locations
+    # survive, and up to ten chunks remain readable through the Checks API.
+    if len(chosen) > 180:
+        chosen = chosen[:140] + ["… diagnostics elided; see the step summary …"] + chosen[-39:]
+    chunks: list[str] = []
+    current = ""
+    for ln in chosen:
+        # A pathological single line is split too; ordinary rustc diagnostics
+        # always break on their original line boundaries.
+        while len(ln) > 2800:
+            if current:
+                chunks.append(current)
+                current = ""
+            chunks.append(ln[:2800])
+            ln = ln[2800:]
+        candidate = f"{current}\n{ln}" if current else ln
+        if current and len(esc(candidate)) > 3700:
+            chunks.append(current)
+            current = ln
+        else:
+            current = candidate
+    if current:
+        chunks.append(current)
+    if len(chunks) > 10:
+        chunks = chunks[:10]
+        chunks[-1] += "\n… further diagnostics elided; see the step summary …"
+    for chunk in chunks:
+        print(f"::error::{esc(chunk)}")
 
     summary = os.environ.get("GITHUB_STEP_SUMMARY")
     if summary:
