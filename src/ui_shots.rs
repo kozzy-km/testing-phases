@@ -787,8 +787,9 @@ impl Editor {
                 let target = self.ui_shots_script_ref(true);
                 let cursor = egui::TextEdit::load_state(ctx, egui::Id::new(("script_text", target)))
                     .and_then(|state| state.cursor.char_range()).expect("error click caret").primary.index.0;
-                let text = &self.scripts.bufs.get(&target).expect("error ScriptBuf").text;
-                let line = text.chars().take(cursor).filter(|&ch| ch == '\n').count() + 1;
+                let buf = self.scripts.bufs.get(&target).expect("error ScriptBuf");
+                assert_eq!(buf.error.as_ref().map(|error| error.0), Some(4), "runtime error lost its editor underline");
+                let line = buf.text.chars().take(cursor).filter(|&ch| ch == '\n').count() + 1;
                 assert_eq!(line, 4, "clicking Console diagnostic did not move the caret");
             }
             (8, Show::Script(ScriptPreview::Find, _)) => {
@@ -808,7 +809,18 @@ impl Editor {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(Default::default()));
             }
             (32, Show::Script(ScriptPreview::Fullscreen, _)) if !s.asked => {
-                assert!(self.is_script_maximized(), "maximize button did not reach settled fullscreen");
+                if !self.is_script_maximized() {
+                    let wait_id = egui::Id::new("ui_shots_script_fullscreen_wait");
+                    let began = ctx.data(|d| d.get_temp::<std::time::Instant>(wait_id)).unwrap_or_else(|| {
+                        let now = std::time::Instant::now();
+                        ctx.data_mut(|d| d.insert_temp(wait_id, now));
+                        now
+                    });
+                    assert!(began.elapsed().as_secs() < 5, "maximize button did not reach settled fullscreen");
+                    self.harness.ui_shots = Some(s);
+                    return;
+                }
+                ctx.data_mut(|d| d.remove::<std::time::Instant>(egui::Id::new("ui_shots_script_fullscreen_wait")));
                 s.asked = true;
                 ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(Default::default()));
             }
