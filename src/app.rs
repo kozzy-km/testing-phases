@@ -6318,6 +6318,13 @@ impl RustudioApp {
         };
         #[cfg(not(target_os = "android"))]
         let hide_ribbon_for_kb = false;
+        // A docked Script Editor already owns its edit/run toolbar. On a short
+        // landscape phone, yielding the Studio Ribbon leaves room for real
+        // code above the dock tabs instead of a zero-height TextEdit. Other
+        // dock tabs and every taller viewport keep the Ribbon unchanged.
+        let short_docked_script = ctx.viewport_rect().height() < 500.0
+            && matches!(self.dock.find_active_focused(), Some((_, Tab::Script(_))));
+        let hide_ribbon = hide_ribbon_for_kb || short_docked_script;
         let ed = &mut self.ed;
 
         {
@@ -6346,7 +6353,7 @@ impl RustudioApp {
                     let _p = rustudio_core::bench::scope("test_toolbar");
                     ed.studio_top_row(ui);
                 });
-            if !hide_ribbon_for_kb {
+            if !hide_ribbon {
                 // The ribbon's height comes from its content, so switching tabs
                 // used to snap the whole header to a new height. Draw it at a
                 // smoothed height that chases what the content measures

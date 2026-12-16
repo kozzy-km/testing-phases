@@ -435,9 +435,33 @@ impl Editor {
         };
         let toolbar = rect("script.toolbar");
         let code = rect("script.code");
-        let status = rect("script.status");
-        rect("script.settings");
-        rect("script.language");
+        let short_docked = viewport.height() < 500.0
+            && matches!(
+                preview,
+                ScriptPreview::Editor
+                    | ScriptPreview::RunMenu
+                    | ScriptPreview::Console
+                    | ScriptPreview::Selection
+                    | ScriptPreview::Error
+                    | ScriptPreview::Find
+            );
+        let folded_status = short_docked
+            && matches!(preview, ScriptPreview::Console | ScriptPreview::Selection | ScriptPreview::Error | ScriptPreview::Find);
+        let status = if folded_status {
+            for key in ["script.status", "script.settings", "script.language"] {
+                assert!(!self.ui_rects.contains_key(key), "{preview:?}: {key} must yield its lane to code");
+            }
+            None
+        } else {
+            let status = rect("script.status");
+            rect("script.settings");
+            rect("script.language");
+            Some(status)
+        };
+        if short_docked {
+            assert!(code.height() >= 28.0, "{preview:?}: short landscape leaves too little code: {code:?}");
+            assert!(toolbar.height() <= 50.0, "{preview:?}: short landscape toolbar is not compact: {toolbar:?}");
+        }
         let controls = ["script.run", "script.stop", "script.find", "script.more", "script.maximize"];
         for (index, key) in controls.iter().enumerate() {
             let r = rect(key);
@@ -450,7 +474,9 @@ impl Editor {
             }
         }
         assert!(rect("script.run.menu").width() >= 30.0, "split Run arrow target shrank");
-        assert!(status.top() >= code.bottom() - 1.0, "status bar overlaps code");
+        if let Some(status) = status {
+            assert!(status.top() >= code.bottom() - 1.0, "status bar overlaps code");
+        }
         let minimap = self.ui_rects.get("script.minimap").copied();
         if code.width() >= 500.0 {
             let mini = minimap.expect("wide code must keep its syntax minimap");
@@ -470,9 +496,12 @@ impl Editor {
                 let card = rect("script.find.card");
                 assert!(card.contains_rect(rect("script.find.query")));
                 assert!(card.contains_rect(rect("script.find.replace")));
+                assert!(card.bottom() <= code.top() + 1.0, "Find card overlaps code");
             }
             ScriptPreview::Console | ScriptPreview::Selection | ScriptPreview::Error => {
-                rect("script.console");
+                let console = rect("script.console");
+                assert!(console.top() >= code.bottom() - 1.0, "Console overlaps code");
+                assert!(console.height() >= if short_docked { 64.0 } else { 72.0 });
             }
             ScriptPreview::Fullscreen => {
                 rect("script.tab");

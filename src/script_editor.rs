@@ -1709,12 +1709,29 @@ impl Editor {
 
         let is_maximized = chrome.fullscreen() > 0.5;
         let is_portrait = self.scripts.script_portrait;
+        let short_docked = matches!(chrome, ScriptChrome::Docked) && ui.ctx().viewport_rect().height() < 500.0;
+        if short_docked {
+            ui.spacing_mut().item_spacing.y = 4.0;
+        }
         let pal = crate::studio_ui::theme::current();
 
         // Bottom-up allocation keeps every card inside the available rect,
-        // including when Android's IME shrinks the viewport.
-        self.status_bar_ui(ui, r, editor_id, &pal, is_maximized);
-        self.script_console_ui(ui, r, &pal, is_maximized);
+        // including when Android's IME shrinks the viewport. In short landscape
+        // an open Console/Find/Outline owns the auxiliary lane; its header and
+        // More > Settings replace the separate status strip so code never
+        // collapses to zero rows. Settled fullscreen keeps the full status bar.
+        let fold_status = short_docked
+            && (self.scripts.run.open
+                || self.scripts.outline_open
+                || self.scripts.bufs.get(&r).is_some_and(|b| b.find.open));
+        if fold_status {
+            for key in ["script.status", "script.settings", "script.language"] {
+                self.ui_rects.remove(key);
+            }
+        } else {
+            self.status_bar_ui(ui, r, editor_id, &pal, is_maximized);
+        }
+        self.script_console_ui(ui, r, &pal, is_maximized, short_docked);
         let chrome_action = self.script_editor_chrome(ui, r, editor_id, &class, &full_name, chrome);
         if chrome_action.close_find {
             self.scripts.bufs.get_mut(&r).is_some_and(|b| {
@@ -1767,7 +1784,11 @@ impl Editor {
         if self.scripts.outline_open {
             let narrow_outline = ui.available_width() < 560.0;
             let outline_side_panel = if narrow_outline {
-                let h = (ui.available_height() * 0.30).clamp(104.0, 168.0);
+                let h = if short_docked {
+                    (ui.available_height() * 0.30).clamp(64.0, 104.0)
+                } else {
+                    (ui.available_height() * 0.30).clamp(104.0, 168.0)
+                };
                 egui::Panel::top(egui::Id::new(("script_outline", r))).exact_size(h)
             } else {
                 let outline_w = (ui.available_width() * 0.36).clamp(164.0, 230.0);
@@ -1821,7 +1842,7 @@ impl Editor {
                 });
             ui.add_space(4.0);
         }
-        ui.add_space(5.0);
+        ui.add_space(if short_docked { 2.0 } else { 5.0 });
 
         let mut changed = false;
         let mut doc_undo_label: Option<&'static str> = None;
@@ -1989,16 +2010,20 @@ impl Editor {
                 .inner_margin(egui::Margin::symmetric(10, 7))
                 .show(ui, |ui| {
                     let compact = find_width < 600.0;
+                    let inline_nav = !compact || find_width >= 360.0;
                     let spacing = if compact { 6.0 } else { 8.0 };
-                    // Narrow row 1: disclosure + flexible query + close.
-                    // Narrow row 2: case/count/previous/next. Nothing needs to
-                    // shrink below its hit target at 320–360 pt.
+                    // Below 360 pt, navigation gets its own row. Above it —
+                    // including a narrow landscape dock — query, case/count,
+                    // previous/next and Close share one row with a flexible
+                    // query, keeping Find + Replace to two rows total.
                     let query_width = if compact {
-                        (find_width - 20.0 - 28.0 - 28.0 - spacing * 2.0).max(96.0)
+                        let nav = if inline_nav { 152.0 } else { 0.0 };
+                        let gaps = if inline_nav { 6.0 } else { 2.0 };
+                        (find_width - 20.0 - 28.0 - 28.0 - nav - spacing * gaps).max(96.0)
                     } else {
                         180.0
                     };
-                    if compact {
+                    if compact && !inline_nav {
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = spacing;
                             find_disclosure(ui, &mut buf.find);
@@ -2034,16 +2059,18 @@ impl Editor {
                     if buf.find.show_replace {
                         ui.add_space(4.0);
                         let replace_compact = find_width < 560.0;
-                        let replace_width = if replace_compact {
-                            (find_width - 20.0 - 28.0 - spacing).max(96.0)
-                        } else {
-                            180.0
-                        };
+                        let replace_width = 180.0;
                         let mut replace_row = |ui: &mut egui::Ui, with_buttons: bool| {
                             ui.spacing_mut().item_spacing.x = spacing;
                             let row_width = ui.available_width();
-                            ui.add_space(if replace_compact { 28.0 } else { 22.0 });
-                            let width = if replace_compact { (row_width - 34.0).max(96.0) } else { replace_width };
+                            let indent = if replace_compact { 28.0 } else { 22.0 };
+                            ui.add_space(indent);
+                            let width = if replace_compact {
+                                let buttons = if with_buttons { 64.0 + 78.0 + spacing * 2.0 } else { 0.0 };
+                                (row_width - indent - spacing - buttons).max(96.0)
+                            } else {
+                                replace_width
+                            };
                             let repl_resp = ui.add(
                                 egui::TextEdit::singleline(&mut buf.find.replace)
                                     .id(replace_id)
@@ -2083,7 +2110,7 @@ impl Editor {
                                 }
                             }
                         };
-                        if replace_compact {
+                        if replace_compact && find_width < 340.0 {
                             ui.horizontal(|ui| replace_row(ui, false));
                             ui.add_space(4.0);
                             ui.horizontal(|ui| {
@@ -2110,7 +2137,7 @@ impl Editor {
                     }
                 });
             self.ui_rects.insert("script.find.card".into(), find_card.response.rect);
-            ui.add_space(5.0);
+            ui.add_space(if short_docked { 2.0 } else { 5.0 });
 
             if query_changed {
                 matches = find_matches_in_text(&buf.text, &buf.find.query, buf.find.match_case);
@@ -2250,7 +2277,7 @@ impl Editor {
                 buf.goto_bar.open = false;
                 ui.ctx().memory_mut(|m| m.request_focus(editor_id));
             }
-            ui.add_space(5.0);
+            ui.add_space(if short_docked { 2.0 } else { 5.0 });
         }
 
         // Compute find match byte ranges for syntax highlight background markers.

@@ -420,20 +420,36 @@ impl Editor {
         ctx.request_repaint();
     }
 
-    pub(super) fn script_console_ui(&mut self, ui: &mut egui::Ui, script: Ref, pal: &ThemePalette, maximized: bool) {
+    pub(super) fn script_console_ui(
+        &mut self,
+        ui: &mut egui::Ui,
+        script: Ref,
+        pal: &ThemePalette,
+        maximized: bool,
+        short_docked: bool,
+    ) {
         if !self.scripts.run.open {
             self.ui_rects.remove("script.console");
             self.ui_rects.remove("script.console.diagnostic");
             return;
         }
         let available = ui.available_height();
-        if available < 72.0 {
+        let min_h = if short_docked { 64.0 } else { 72.0 };
+        // Keep the compact toolbar plus roughly two lines of code below the
+        // Console in short landscape. Fullscreen and desktop keep the old
+        // proportional split and 172 pt preference.
+        let toolbar_h = if cfg!(target_os = "android") { 50.0 } else { 44.0 };
+        let code_reserve = if short_docked { toolbar_h + 40.0 } else { 0.0 };
+        if available < min_h + code_reserve {
             self.ui_rects.remove("script.console");
             self.ui_rects.remove("script.console.diagnostic");
             return;
         }
-        let max_h = (available * 0.46).clamp(72.0, 250.0);
-        let height = self.scripts.run.height.clamp(72.0, max_h);
+        let mut max_h = (available * 0.46).clamp(min_h, 250.0);
+        if short_docked {
+            max_h = max_h.min(available - code_reserve);
+        }
+        let height = self.scripts.run.height.clamp(min_h, max_h);
         self.scripts.run.height = height;
         let side = if maximized { 14.0 } else { 3.0 };
         let panel = egui::Panel::bottom(Id::new(("script_run_console", script)))

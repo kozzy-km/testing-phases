@@ -1188,8 +1188,18 @@ jobs:
                   seen_shots.add(digest)
                   assert struct.unpack(">II", data[16:24]) == size, f"{label}/{name}: wrong window"
                   info = script_rects[name]
-                  for key in ["script.toolbar", "script.run", "script.run.menu", "script.stop", "script.find", "script.more", "script.maximize", "script.code", "script.status", "script.settings", "script.language"]:
+                  folded_status = size[1] < 500 and short_name in {"console", "selection", "error", "find"}
+                  required = ["script.toolbar", "script.run", "script.run.menu", "script.stop", "script.find", "script.more", "script.maximize", "script.code"]
+                  if not folded_status:
+                      required += ["script.status", "script.settings", "script.language"]
+                  for key in required:
                       inside_window(info.get(key), size, f"{label}/{name}/{key}")
+                  if folded_status:
+                      for key in ["script.status", "script.settings", "script.language"]:
+                          assert info.get(key) is None, f"{label}/{name}: {key} must yield its lane to code"
+                  if size[1] < 500 and short_name not in {"fullscreen", "travel"}:
+                      code = info["script.code"]
+                      assert code[3] - code[1] >= 28, f"{label}/{name}: short landscape leaves too little code: {code}"
                   toolbar = info["script.toolbar"]
                   controls = ["script.run", "script.stop", "script.find", "script.more", "script.maximize"]
                   for index, key in enumerate(controls):

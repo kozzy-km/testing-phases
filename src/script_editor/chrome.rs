@@ -691,6 +691,7 @@ impl Editor {
         let touch = cfg!(target_os = "android");
         let blend = chrome.fullscreen();
         let settled = chrome.settled_fullscreen();
+        let short_docked = matches!(chrome, ScriptChrome::Docked) && viewport.height() < 500.0;
         let show_header = blend > 0.0 && width >= 480.0 && viewport.height() >= 500.0;
         let show_tabs = blend > 0.0 && viewport.height() >= 500.0;
 
@@ -711,7 +712,15 @@ impl Editor {
             }
         }
 
-        let toolbar_h = if touch && width >= 320.0 { 56.0 } else if touch { 50.0 } else { 52.0 };
+        let toolbar_h = if short_docked {
+            if touch { 50.0 } else { 44.0 }
+        } else if touch && width >= 320.0 {
+            56.0
+        } else if touch {
+            50.0
+        } else {
+            52.0
+        };
         let tab_extra = if show_tabs { 36.0 * if settled { 1.0 } else { blend } } else { 0.0 };
         let combined_h = toolbar_h + tab_extra;
         let (combined, _) = ui.allocate_exact_size(Vec2::new(width, combined_h), Sense::hover());
