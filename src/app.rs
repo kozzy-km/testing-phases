@@ -6322,8 +6322,10 @@ impl RustudioApp {
         // landscape phone, yielding the Studio Ribbon leaves room for real
         // code above the dock tabs instead of a zero-height TextEdit. Other
         // dock tabs and every taller viewport keep the Ribbon unchanged.
-        let short_docked_script = ctx.viewport_rect().height() < 500.0
-            && matches!(self.dock.find_active_focused(), Some((_, Tab::Script(_))));
+        let script_in_front = self.dock.main_surface().iter().filter_map(|node| node.get_leaf()).any(|leaf| {
+            matches!(leaf.tabs.get(leaf.active.0), Some(Tab::Script(_)))
+        });
+        let short_docked_script = ctx.viewport_rect().height() < 500.0 && script_in_front;
         let hide_ribbon = hide_ribbon_for_kb || short_docked_script;
         let ed = &mut self.ed;
 
