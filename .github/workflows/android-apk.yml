@@ -322,6 +322,14 @@ jobs:
             echo "::error::the print_expands_tables filter matched no tests (renamed?)"
             exit 1
           fi
+          if ! cargo test --locked --lib print_expands_tables_in_play_output 2>&1 | tee /tmp/play-print-tables.log; then
+            python3 tools/ci/annotate-errors.py /tmp/play-print-tables.log
+            exit 1
+          fi
+          if grep -qE 'test result: ok\. 0 passed' /tmp/play-print-tables.log; then
+            echo "::error::the play print filter matched no tests (renamed?)"
+            exit 1
+          fi
           if ! cargo test --locked -p rustudio-core --lib save_selection_writes_script_source_as_luau_and_keeps_models 2>&1 | tee /tmp/core-save-script.log; then
             python3 tools/ci/annotate-errors.py /tmp/core-save-script.log
             exit 1

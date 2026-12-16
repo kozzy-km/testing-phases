@@ -230,13 +230,23 @@ fn execute(
     let lua = &rt.lua;
     let g = lua.globals();
     let output = Arc::new(Mutex::new(OutputCap::default()));
+    // Studio's Output table expansion (rustudio_engine::TABLE_FMT, loaded as
+    // `__rs_fmt` by bind_globals): formatting through tostring here would show
+    // "table: 0x…" for every table while Play expands it.
+    let fmt = match lua.globals().get::<mlua::Function>("__rs_fmt") {
+        Ok(f) => f,
+        Err(e) => {
+            let _ = rt.leave();
+            return json!({ "ok": false, "error": format!("Could not load the Output formatter: {e}") });
+        }
+    };
     for (name, level) in [("print", "print"), ("warn", "warn")] {
         let sink = output.clone();
-        match lua.create_function(move |lua, args: Variadic<Value>| {
-            let tostring = lua.globals().get::<mlua::Function>("tostring")?;
+        let fmt = fmt.clone();
+        match lua.create_function(move |_lua, args: Variadic<Value>| {
             let mut parts = Vec::with_capacity(args.len());
             for value in args {
-                let text = tostring.call::<String>(value)?;
+                let text = fmt.call::<String>(value)?;
                 parts.push(truncate_utf8(text, MAX_RESULT_STRING));
             }
             sink.lock().unwrap_or_else(|e| e.into_inner()).push(level, parts.join(" "));
@@ -516,6 +526,27 @@ mod tests {
             assert!(running.started.elapsed() < Duration::from_secs(8), "sandbox worker did not answer");
             std::thread::sleep(Duration::from_millis(10));
         }
+    }
+
+    #[test]
+    fn print_expands_tables_in_the_console() {
+        let doc = Document::new_place();
+        let out = run(
+            &doc,
+            r#"
+            print({1, 2, 3})
+            print({ Name = "Wolf", Equip = true })
+            warn({ ok = true })
+        "#,
+        );
+        assert_eq!(out["ok"], true, "{out}");
+        let lines = out["output"].as_array().expect("output lines");
+        let has = |level: &str, text: &str| {
+            lines.iter().any(|l| l["level"] == level && l["text"] == text)
+        };
+        assert!(has("print", "{1, 2, 3}"), "{lines:?}");
+        assert!(has("print", r#"{Equip = true, Name = "Wolf"}"#), "{lines:?}");
+        assert!(has("warn", "{ok = true}"), "{lines:?}");
     }
 
     #[test]

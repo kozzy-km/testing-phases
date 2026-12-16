@@ -5937,91 +5937,15 @@ fn call_method_routed(
     }
 }
 
-// ---------------------------------------------------------------- prelude
-
-/// Lua side of the runtime: everything that yields, plus the signal type.
-const PRELUDE: &str = r##"
-local rs_wait, rs_wait_signal, rs_output, rs_connect, rs_load_module, rs_index, rs_newindex = ...
-local yield, running = coroutine.yield, coroutine.running
-
--- Engine calls return (ok, ...) and errors are rethrown here without a
--- position, like Roblox's own: pcall gets "X is not a valid member of …"
--- alone (a test place warns "DataStore unavailable: You must
--- publish …"), and Output puts the script and line in the stack after it.
-local function check(ok, ...)
-    if ok then return ... end
-    error((...), 0)
-end
-local function inst_index(self, key) return check(rs_index(self, key)) end
-local function inst_newindex(self, key, value) check(rs_newindex(self, key, value)) end
-local function wrap(f) return function(...) return check(f(...)) end end
-
--- A signal is a userdata over { __inst, __name } (ltypes LSignal), its
--- methods these.
-local Signal = {}
--- Events whose Connect / Wait want a capability (API dump Security /
--- Capabilities, checked for the calling thread: src/security.rs).
-local rs_identity, sec_event, sec_names = __rs_identity, __rs_sec_event, __rs_sec_event_names
-local function gate(self, verb)
-    -- Every Wait reaches Rust: Ruppy's synchronous sandbox refuses even an
-    -- otherwise unrestricted signal before it can yield. Outside that sandbox
-    -- event_check leaves ordinary Play waits untouched.
-    if verb == "wait" or sec_names[self.__name] then
-        local ok, e = sec_event(self.__inst, self.__name, verb)
-        if not ok then error(e, 0) end
-    end
-end
--- Studio: a non-function still answers a (dead) Connection; the failure
--- goes to Output as an error, not to the caller (RE-DATATYPES signal.*).
-local function noop() end
-local function connect(self, fn, once)
-    gate(self, "connect")
-    if type(fn) ~= "function" then
-        rs_output("error", "Attempt to connect failed: Passed value is not a function")
-        local c = rs_connect(self.__inst, self.__name, noop, once, true)
-        c:Disconnect()
-        return c
-    end
-    return rs_connect(self.__inst, self.__name, fn, once, false)
-end
-function Signal:Connect(fn) return connect(self, fn, false) end
-function Signal:Once(fn) return connect(self, fn, true) end
-Signal.connect = Signal.Connect
--- The calling script (level 3: past this function and the named C method
--- function, cmeta) must sit under an Actor; checked before anything else.
-local getfenv, rawget_, typeof_ = getfenv, rawget, typeof
-local function under_actor(level)
-    local ok, env = pcall(getfenv, level + 1)
-    local s = ok and type(env) == "table" and env.script
-    if typeof_(s) ~= "Instance" then return false end
-    local ok2, a = pcall(function() return s:FindFirstAncestorWhichIsA("Actor") end)
-    return ok2 and a ~= nil
-end
-function Signal:ConnectParallel(fn)
-    if not under_actor(2) then error("Scripts that connect in parallel must be rooted under an Actor.", 0) end
-    return connect(self, fn, false)
-end
-function Signal:Wait()
-    gate(self, "wait")
-    rs_wait_signal(self.__inst, self.__name, running())
-    return yield()
-end
-Signal.wait = Signal.Wait
-function __rs_new_signal(inst, name)
-    return __rs_make_signal({ __inst = inst, __name = name }, Signal)
-end
-
-function task.wait(t)
-    rs_wait(running(), tonumber(t) or 0, false)
-    return yield()
-end
-function wait(t)
-    rs_wait(running(), tonumber(t) or 0, true)
-    local elapsed = yield()
-    return elapsed, time()
-end
-
--- Studio's Output expands a printed table instead of the bare "table: 0x…"
+/// Studio's Output expands a printed table instead of the bare "table: 0x…"
+/// address (`tostring` itself keeps returning it: `print(tostring(t))` stays
+/// unchanged). Loaded as its own chunk right before [`PRELUDE`] and left in the
+/// global `__rs_fmt` so every host that formats console lines itself — the
+/// Script Editor's disposable sandbox, Play's runtime copy in `src/runtime.rs` —
+/// renders what Studio's Output shows instead of `tostring`'s `table: 0x…`.
+/// Cycles, depth and size are capped so one print can never flood Output; the
+/// engine also truncates messages at 4 KiB.
+pub const TABLE_FMT: &str = r##"-- Studio's Output expands a printed table instead of the bare "table: 0x…"
 -- address (tostring itself keeps returning it: print(tostring(t)) is
 -- unchanged). Cycles, depth and size are capped so one print can never
 -- flood Output — the engine also truncates messages at 4 KiB.
@@ -6122,15 +6046,101 @@ ts_key = function(k, depth, seen)
     if type(k) == "string" and k:match("^[%a_][%w_]*$") then return k end
     return "[" .. ts_val(k, depth, seen) .. "]"
 end
-local function fmt_one(v)
+function __rs_fmt(v)
     if type(v) ~= "table" then return tostring(v) end
     ts_left = TS_TOTAL
     return ts_val(v, 1, {})
 end
+"##;
+
+// ---------------------------------------------------------------- prelude
+
+/// Lua side of the runtime: everything that yields, plus the signal type.
+const PRELUDE: &str = r##"
+local rs_wait, rs_wait_signal, rs_output, rs_connect, rs_load_module, rs_index, rs_newindex = ...
+local yield, running = coroutine.yield, coroutine.running
+
+-- Engine calls return (ok, ...) and errors are rethrown here without a
+-- position, like Roblox's own: pcall gets "X is not a valid member of …"
+-- alone (a test place warns "DataStore unavailable: You must
+-- publish …"), and Output puts the script and line in the stack after it.
+local function check(ok, ...)
+    if ok then return ... end
+    error((...), 0)
+end
+local function inst_index(self, key) return check(rs_index(self, key)) end
+local function inst_newindex(self, key, value) check(rs_newindex(self, key, value)) end
+local function wrap(f) return function(...) return check(f(...)) end end
+
+-- A signal is a userdata over { __inst, __name } (ltypes LSignal), its
+-- methods these.
+local Signal = {}
+-- Events whose Connect / Wait want a capability (API dump Security /
+-- Capabilities, checked for the calling thread: src/security.rs).
+local rs_identity, sec_event, sec_names = __rs_identity, __rs_sec_event, __rs_sec_event_names
+local function gate(self, verb)
+    -- Every Wait reaches Rust: Ruppy's synchronous sandbox refuses even an
+    -- otherwise unrestricted signal before it can yield. Outside that sandbox
+    -- event_check leaves ordinary Play waits untouched.
+    if verb == "wait" or sec_names[self.__name] then
+        local ok, e = sec_event(self.__inst, self.__name, verb)
+        if not ok then error(e, 0) end
+    end
+end
+-- Studio: a non-function still answers a (dead) Connection; the failure
+-- goes to Output as an error, not to the caller (RE-DATATYPES signal.*).
+local function noop() end
+local function connect(self, fn, once)
+    gate(self, "connect")
+    if type(fn) ~= "function" then
+        rs_output("error", "Attempt to connect failed: Passed value is not a function")
+        local c = rs_connect(self.__inst, self.__name, noop, once, true)
+        c:Disconnect()
+        return c
+    end
+    return rs_connect(self.__inst, self.__name, fn, once, false)
+end
+function Signal:Connect(fn) return connect(self, fn, false) end
+function Signal:Once(fn) return connect(self, fn, true) end
+Signal.connect = Signal.Connect
+-- The calling script (level 3: past this function and the named C method
+-- function, cmeta) must sit under an Actor; checked before anything else.
+local getfenv, rawget_, typeof_ = getfenv, rawget, typeof
+local function under_actor(level)
+    local ok, env = pcall(getfenv, level + 1)
+    local s = ok and type(env) == "table" and env.script
+    if typeof_(s) ~= "Instance" then return false end
+    local ok2, a = pcall(function() return s:FindFirstAncestorWhichIsA("Actor") end)
+    return ok2 and a ~= nil
+end
+function Signal:ConnectParallel(fn)
+    if not under_actor(2) then error("Scripts that connect in parallel must be rooted under an Actor.", 0) end
+    return connect(self, fn, false)
+end
+function Signal:Wait()
+    gate(self, "wait")
+    rs_wait_signal(self.__inst, self.__name, running())
+    return yield()
+end
+Signal.wait = Signal.Wait
+function __rs_new_signal(inst, name)
+    return __rs_make_signal({ __inst = inst, __name = name }, Signal)
+end
+
+function task.wait(t)
+    rs_wait(running(), tonumber(t) or 0, false)
+    return yield()
+end
+function wait(t)
+    rs_wait(running(), tonumber(t) or 0, true)
+    local elapsed = yield()
+    return elapsed, time()
+end
+
 local function fmt(...)
     local n = select("#", ...)
     local parts = table.create(n)
-    for i = 1, n do parts[i] = fmt_one((select(i, ...))) end
+    for i = 1, n do parts[i] = __rs_fmt((select(i, ...))) end
     return table.concat(parts, " ")
 end
 function print(...)
@@ -6998,6 +7008,7 @@ impl Runtime {
         lua.set_named_registry_value("rustudio_shared", self.shared.clone())?;
         let (rs_index_raw, rs_newindex_raw) = (rs_index.clone(), rs_newindex.clone());
         security::install_globals(lua)?;
+        lua.load(TABLE_FMT).set_name("=rustudio.fmt").exec()?;
         let (inst_index, inst_newindex, wrap): (Function, Function, Function) =
             lua.load(PRELUDE).set_name("=rustudio.prelude").call((
                 rs_wait,
