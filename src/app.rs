@@ -1928,8 +1928,32 @@ impl Editor {
             return;
         }
         use crate::file_dialog::{Kind, Purpose};
-        let d = crate::file_dialog::Request::new().add_filter("Roblox model", &["rbxm", "rbxmx"]).set_file_name("model.rbxm");
-        self.dialogs.start(Purpose::SaveSelection(self.game.doc.selection.clone()), d, Kind::SaveFile);
+        let sel = self.game.doc.selection.clone();
+        // A lone script offers its source formats first: .luau / .lua writes
+        // the Source (round-trips through File > Import Script with the same
+        // suffix), .rbxm keeps saving the model like before.
+        let script = if sel.len() == 1 {
+            self.game
+                .doc
+                .dom
+                .get_by_ref(sel[0])
+                .and_then(|i| Document::script_export_suffix(&i.class).map(|suf| (i.name.clone(), suf)))
+        } else {
+            None
+        };
+        let d = match script {
+            Some((name, suffix)) => {
+                let name = name.replace(['/', '\\'], "_");
+                crate::file_dialog::Request::new()
+                    .add_filter("Luau script", &["luau", "lua"])
+                    .add_filter("Roblox model", &["rbxm", "rbxmx"])
+                    .set_file_name(&format!("{name}{suffix}.luau"))
+            }
+            None => {
+                crate::file_dialog::Request::new().add_filter("Roblox model", &["rbxm", "rbxmx"]).set_file_name("model.rbxm")
+            }
+        };
+        self.dialogs.start(Purpose::SaveSelection(sel), d, Kind::SaveFile);
     }
 
     pub fn import_3d_dialog(&mut self) {
