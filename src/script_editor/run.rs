@@ -433,6 +433,38 @@ impl Editor {
             self.ui_rects.remove("script.console.diagnostic");
             return;
         }
+        let dock_rect = ui.available_rect_before_wrap();
+        let screen = ui.ctx().content_rect();
+        let lower_lane = screen.bottom() - dock_rect.bottom() - 8.0;
+        if short_docked && lower_lane >= 72.0 {
+            // The Studio dock already reserves a lower lane (usually Output).
+            // Park the compact Console there as a foreground sheet instead of
+            // squeezing the 114 pt central leaf into toolbar + Console + zero
+            // code. Collapsing Output grows the central leaf and removes this
+            // lane; the inline compact branch below takes over in that case.
+            let height = self.scripts.run.height.clamp(72.0, lower_lane.min(132.0));
+            let width = dock_rect.width().min(screen.right() - dock_rect.left() - 4.0).max(120.0);
+            let rect = Rect::from_min_size(
+                egui::pos2(dock_rect.left(), screen.bottom() - 4.0 - height),
+                Vec2::new(width, height),
+            );
+            egui::Area::new(Id::new(("script_run_console_sheet", script)))
+                .order(egui::Order::Foreground)
+                .fixed_pos(rect.min)
+                .show(ui.ctx(), |ui| {
+                    ui.painter().rect_filled(
+                        rect.translate(Vec2::new(0.0, 3.0)),
+                        egui::CornerRadius::same(14),
+                        Color32::from_black_alpha(36),
+                    );
+                    ui.set_clip_rect(rect);
+                    let _backdrop = ui.allocate_rect(rect, Sense::click());
+                    console_card(self, ui, rect, script, pal);
+                });
+            self.ui_rects.insert("script.console", rect);
+            return;
+        }
+
         let available = ui.available_height();
         let min_h = if short_docked { 56.0 } else { 72.0 };
         // Keep the compact toolbar plus code and inter-card spacing below the
@@ -457,32 +489,36 @@ impl Editor {
             .frame(egui::Frame::new().inner_margin(egui::Margin { left: side as i8, right: side as i8, top: 2, bottom: 5 }))
             .show(ui, |ui| {
                 let rect = ui.available_rect_before_wrap();
-                let handle_rect = Rect::from_min_max(
-                    egui::pos2(rect.left() + 28.0, rect.top() - 3.0),
-                    egui::pos2(rect.right() - 28.0, rect.top() + 5.0),
-                );
-                let handle = ui.interact(handle_rect, Id::new(("script_console_resize", script)), Sense::drag());
-                if handle.hovered() || handle.dragged() {
-                    ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeVertical);
-                }
-                if handle.dragged() {
-                    let dy = ui.ctx().input(|i| i.pointer.delta().y);
-                    self.scripts.run.height = (self.scripts.run.height - dy).clamp(96.0, 250.0);
-                }
-                let p = ui.painter().clone();
-                p.rect_filled(rect, egui::CornerRadius::same(14), pal.chrome);
-                p.rect_stroke(rect, egui::CornerRadius::same(14), Stroke::new(1.0, pal.border_subtle), egui::StrokeKind::Inside);
-                p.rect_filled(
-                    Rect::from_center_size(egui::pos2(rect.center().x, rect.top() + 3.0), Vec2::new(34.0, 3.0)),
-                    2.0,
-                    if handle.hovered() || handle.dragged() { pal.accent } else { pal.border_strong },
-                );
-                let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink2(Vec2::new(10.0, 8.0))));
-                child.set_clip_rect(rect);
-                console_contents(self, &mut child, script, pal);
+                console_card(self, ui, rect, script, pal);
             });
         self.ui_rects.insert("script.console", panel.response.rect);
     }
+}
+
+fn console_card(ed: &mut Editor, ui: &mut egui::Ui, rect: Rect, script: Ref, pal: &ThemePalette) {
+    let handle_rect = Rect::from_min_max(
+        egui::pos2(rect.left() + 28.0, rect.top() - 3.0),
+        egui::pos2(rect.right() - 28.0, rect.top() + 5.0),
+    );
+    let handle = ui.interact(handle_rect, Id::new(("script_console_resize", script)), Sense::drag());
+    if handle.hovered() || handle.dragged() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeVertical);
+    }
+    if handle.dragged() {
+        let dy = ui.ctx().input(|i| i.pointer.delta().y);
+        ed.scripts.run.height = (ed.scripts.run.height - dy).clamp(96.0, 250.0);
+    }
+    let p = ui.painter().clone();
+    p.rect_filled(rect, egui::CornerRadius::same(14), pal.chrome);
+    p.rect_stroke(rect, egui::CornerRadius::same(14), Stroke::new(1.0, pal.border_subtle), egui::StrokeKind::Inside);
+    p.rect_filled(
+        Rect::from_center_size(egui::pos2(rect.center().x, rect.top() + 3.0), Vec2::new(34.0, 3.0)),
+        2.0,
+        if handle.hovered() || handle.dragged() { pal.accent } else { pal.border_strong },
+    );
+    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink2(Vec2::new(10.0, 8.0))));
+    child.set_clip_rect(rect);
+    console_contents(ed, &mut child, script, pal);
 }
 
 fn console_icon(ui: &mut egui::Ui, id: &'static str, rect: Rect, icon: &str, tooltip: &str, color: Color32) -> bool {
