@@ -6387,7 +6387,7 @@ impl RustudioApp {
                             .is_some_and(|p| tb_rect.contains(p))
                     });
                     self.ribbon_focused_id = ctx.memory(|m| m.focused()).filter(|fid| {
-                        match ctx.read_response(*fid) {
+                        match crate::ui_bounds::peek_response(&ctx, *fid) {
                             Some(r) => tb_rect.intersects(r.rect),
                             // Preserve focus across DragValue's 1-frame Button -> TextEdit
                             // handoff when the newly focused TextEdit has not rendered yet.

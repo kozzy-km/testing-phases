@@ -82,6 +82,24 @@ pub fn modal(ctx: &Context, id: egui::Id) -> egui::Modal {
     m
 }
 
+/// Inspect a widget's response without treating the current click as a focus
+/// change. Despite its name, `Context::read_response` routes through
+/// `get_response`: with the default `SurrenderFocusOn::Clicks`, merely asking
+/// for the focused TextEdit's geometry during an outside click surrenders its
+/// focus. Dock geometry and Ribbon hit queries are observers, not click
+/// handlers, and some run before the central Script Editor is drawn.
+pub fn peek_response(ctx: &Context, id: egui::Id) -> Option<egui::Response> {
+    let previous = ctx.options_mut(|options| {
+        std::mem::replace(
+            &mut options.input_options.surrender_focus_on,
+            egui::SurrenderFocusOn::Never,
+        )
+    });
+    let response = ctx.read_response(id);
+    ctx.options_mut(|options| options.input_options.surrender_focus_on = previous);
+    response
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -146,5 +164,65 @@ mod tests {
         let c = ctx(160.0);
         let p = place(&c, Pos2::new(-500.0, -500.0), Vec2::new(240.0, 120.0), 8.0);
         assert!(p.x >= 8.0 && p.y >= 8.0, "got {p:?}");
+    }
+
+    #[test]
+    fn peeking_a_response_does_not_surrender_focus() {
+        fn focused_widget() -> (Context, egui::Id) {
+            let ctx = Context::default();
+            let mut focused = None;
+            let _ = ctx.run_ui(
+                RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 400.0))),
+                    ..Default::default()
+                },
+                |ui| {
+                    let response = ui.button("focused widget");
+                    focused = Some(response.id);
+                    response.request_focus();
+                },
+            );
+            (ctx, focused.expect("button id"))
+        }
+        fn outside_click() -> RawInput {
+            let pos = Pos2::new(700.0, 350.0);
+            RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 400.0))),
+                events: vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed: true,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed: false,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+                ..Default::default()
+            }
+        }
+
+        let (direct, direct_id) = focused_widget();
+        let _ = direct.run_ui(outside_click(), |_| {
+            assert!(direct.memory(|m| m.has_focus(direct_id)));
+            assert!(direct.read_response(direct_id).is_some());
+            assert!(
+                !direct.memory(|m| m.has_focus(direct_id)),
+                "fixture must exercise egui's read_response focus side effect"
+            );
+        });
+
+        let (peeked, peeked_id) = focused_widget();
+        let _ = peeked.run_ui(outside_click(), |_| {
+            assert!(peeked.memory(|m| m.has_focus(peeked_id)));
+            assert!(peek_response(&peeked, peeked_id).is_some());
+            assert!(peeked.memory(|m| m.has_focus(peeked_id)));
+            assert!(peeked.options(|o| o.input_options.surrender_focus_on == egui::SurrenderFocusOn::Clicks));
+        });
     }
 }

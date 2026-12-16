@@ -506,22 +506,6 @@ impl Editor {
             return;
         };
         let name = name.clone();
-        let focus_trace_id = egui::Id::new("ui_shots_script_focus_trace");
-        if matches!(show, Show::Script(ScriptPreview::RunMenu | ScriptPreview::Selection, _)) && s.t <= 5 {
-            let target = self.ui_shots_script_ref(false);
-            let editor_id = egui::Id::new(("script_text", target));
-            let range = egui::TextEdit::load_state(ctx, editor_id).and_then(|state| state.cursor.char_range())
-                .map(|r| (r.primary.index.0, r.secondary.index.0));
-            let (focused, focused_id) = ctx.memory(|m| (m.has_focus(editor_id), m.focused()));
-            let (pressed, clicked, pos) = ctx.input(|i| (i.pointer.any_pressed(), i.pointer.any_click(), i.pointer.interact_pos()));
-            let toolbar = self.ui_rects.get("script.toolbar").copied();
-            let mut trace = if s.t == 0 { Vec::new() } else { ctx.data(|d| d.get_temp::<Vec<String>>(focus_trace_id)).unwrap_or_default() };
-            let t = s.t;
-            trace.push(format!(
-                "t={t} focused={focused} focus_id={focused_id:?} editor={editor_id:?} range={range:?} pressed={pressed} clicked={clicked} pos={pos:?} toolbar={toolbar:?}"
-            ));
-            ctx.data_mut(|d| d.insert_temp(focus_trace_id, trace));
-        }
         if matches!(show,Show::LiveCollaborators | Show::LiveDraft) && self.live_team_create_place().is_none() {
             if self.harness.run.started.elapsed().as_secs()>120 {self.error("Live UI capture could not join the test place");ctx.send_viewport_cmd(egui::ViewportCommand::Close);}
             self.harness.ui_shots=Some(s);return;
@@ -735,8 +719,7 @@ impl Editor {
                 let has_selection = egui::TextEdit::load_state(ctx, egui::Id::new(("script_text", target)))
                     .and_then(|state| state.cursor.char_range())
                     .is_some_and(|range| !range.is_empty());
-                let trace = ctx.data(|d| d.get_temp::<Vec<String>>(focus_trace_id)).unwrap_or_default();
-                assert!(has_selection, "opening Run chrome collapsed its selection:\n{}", trace.join("\n"));
+                assert!(has_selection, "opening Run chrome surrendered TextEdit focus and collapsed its selection");
                 if matches!(show, Show::Script(ScriptPreview::Selection, _)) {
                     let p = rect.center();
                     s.press_pos = Some(p);
