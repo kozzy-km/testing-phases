@@ -512,7 +512,7 @@ fn fullscreen_tabs(
     child.set_clip_rect(rect);
     child.set_opacity(opacity);
     let refs = if interactive { ordered_open_scripts(ed, active) } else { vec![active] };
-    let height = 44.0;
+    let height = rect.height();
     let active_token = format!("{active:?}");
     let active_memory = Id::new("script_fullscreen_active_document");
     let reveal_active = interactive
@@ -725,7 +725,12 @@ impl Editor {
         } else {
             52.0
         };
-        let tab_extra = if show_tabs { 36.0 * if settled { 1.0 } else { blend } } else { 0.0 };
+        // The strip is 44 pt tall (36 pt pill + 8 pt gap). Reserving only 36 pt
+        // pushed the tabs 8 pt above `combined`: invisible under the desktop
+        // Studio header, but above the viewport in headerless portrait/short
+        // landscape fullscreen.
+        let tab_strip = 44.0;
+        let tab_extra = if show_tabs { tab_strip * if settled { 1.0 } else { blend } } else { 0.0 };
         let combined_h = toolbar_h + tab_extra;
         let (combined, _) = ui.allocate_exact_size(Vec2::new(width, combined_h), Sense::hover());
         let toolbar_rect = Rect::from_min_max(
@@ -923,8 +928,8 @@ impl Editor {
             let tab_t = if settled { 1.0 } else { crate::motion::ease_out(((blend - 0.08) / 0.72).clamp(0.0, 1.0)) };
             if tab_t > 0.01 {
                 let tabs_rect = Rect::from_min_size(
-                    egui::pos2(combined.left() + 8.0, toolbar_rect.top() - 36.0 * tab_t - 8.0 * tab_t),
-                    Vec2::new((combined.width() - 16.0).max(80.0), 44.0),
+                    egui::pos2(combined.left() + 8.0, toolbar_rect.top() - tab_strip * tab_t),
+                    Vec2::new((combined.width() - 16.0).max(80.0), tab_strip),
                 );
                 fullscreen_tabs(self, ui, tabs_rect, script, settled, tab_t, &mut action);
             }
