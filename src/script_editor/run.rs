@@ -308,8 +308,13 @@ impl Editor {
         true
     }
 
-    pub(super) fn stop_run_or_play(&mut self) {
-        if !self.stop_editor_run() && (self.game.is_playing() || self.game.is_starting_play()) {
+    pub(crate) fn stop_run_or_play(&mut self) {
+        let editor_running = self.stop_editor_run();
+        // A cancelled editor worker remains in `active` until the next edit
+        // poll. Never let that acknowledgement swallow Stop for a Play session
+        // started while the worker was winding down. With no worker at all,
+        // retain Shift+F5's edit-mode plugin/audio cleanup.
+        if !editor_running || self.game.is_playing() || self.game.is_starting_play() {
             self.stop_play();
         }
     }
