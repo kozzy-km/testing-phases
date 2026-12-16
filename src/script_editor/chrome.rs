@@ -693,7 +693,11 @@ impl Editor {
         let settled = chrome.settled_fullscreen();
         let short_docked = matches!(chrome, ScriptChrome::Docked) && viewport.height() < 500.0;
         let show_header = blend > 0.0 && width >= 480.0 && viewport.height() >= 500.0;
-        let show_tabs = blend > 0.0 && viewport.height() >= 500.0;
+        // Fullscreen owns the whole viewport (no Explorer/Ribbon/Output lane),
+        // so even short landscape has room for the 36 pt document strip. Like
+        // portrait, it drops only the Studio header: the tab is the visible
+        // switch/close/diagnostic affordance and must not disappear with it.
+        let show_tabs = blend > 0.0;
 
         if show_header {
             let compact = width < 620.0 || viewport.height() < 500.0;
