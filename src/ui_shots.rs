@@ -497,7 +497,12 @@ impl Editor {
                 let card = rect("script.find.card");
                 assert!(card.contains_rect(rect("script.find.query")));
                 assert!(card.contains_rect(rect("script.find.replace")));
-                assert!(card.bottom() <= code.top() + 1.0, "Find card overlaps code");
+                // Desktop/tall docks keep Find inline above the code. A short
+                // landscape dock may park it as a sheet in the lower Output
+                // lane instead; either way it must never cover the TextEdit.
+                let inline_above = card.bottom() <= code.top() + 1.0;
+                let lane_sheet = short_docked && card.top() >= code.bottom() - 1.0 && card.height() >= 56.0;
+                assert!(inline_above || lane_sheet, "Find card overlaps code: card={card:?} code={code:?}");
             }
             ScriptPreview::Console | ScriptPreview::Selection | ScriptPreview::Error => {
                 let console = rect("script.console");

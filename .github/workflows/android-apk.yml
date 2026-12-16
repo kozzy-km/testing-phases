@@ -1225,6 +1225,10 @@ jobs:
                       inside_window(card, size, f"{label}/{name}/Find card")
                       contained(card, info.get("script.find.query"), "Find query")
                       contained(card, info.get("script.find.replace"), "Replace query")
+                      code = info["script.code"]
+                      inline_above = card[3] <= code[1] + 1
+                      lane_sheet = size[1] < 500 and card[1] >= code[3] - 1 and card[3] - card[1] >= 56
+                      assert inline_above or lane_sheet, f"{label}/{name}: Find card overlaps code: {card} vs {code}"
                   if short_name in ["console", "selection", "error"]:
                       inside_window(info.get("script.console"), size, f"{label}/{name}/Console")
                   if short_name == "error":

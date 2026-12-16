@@ -446,7 +446,15 @@ impl Editor {
         let dock_rect = ui.available_rect_before_wrap();
         let screen = ui.ctx().content_rect();
         let lower_lane = screen.bottom() - dock_rect.bottom() - 8.0;
-        if short_docked && lower_lane >= 72.0 {
+        // Only one auxiliary sheet may own the lower lane: an open Find/
+        // Replace card that cannot fit inline takes precedence and the Console
+        // returns as soon as Find closes.
+        let find_owns_lane = self
+            .scripts
+            .bufs
+            .get(&script)
+            .is_some_and(|b| super::find_short_sheet_anchor(ui, &b.find, short_docked).is_some());
+        if short_docked && lower_lane >= 72.0 && !find_owns_lane {
             // The Studio dock already reserves a lower lane (usually Output).
             // Park the compact Console there as a foreground sheet instead of
             // squeezing the 114 pt central leaf into toolbar + Console + zero

@@ -1238,6 +1238,46 @@ fn find_disclosure(ui: &mut egui::Ui, find: &mut FindReplaceState) {
     }
 }
 
+/// Conservative height budget of the Find/Replace card at `width`, mirroring
+/// the row split in `contents` below and including frame padding + row gaps.
+fn find_card_budget(ui: &egui::Ui, find: &FindReplaceState, width: f32) -> f32 {
+    let compact = width < 600.0;
+    let inline_nav = !compact || width >= 360.0;
+    let mut rows = 1 + usize::from(compact && !inline_nav);
+    if find.show_replace {
+        rows += 1 + usize::from(width < 340.0);
+    }
+    let row_h = ui.spacing().interact_size.y.max(32.0);
+    rows as f32 * row_h + rows.saturating_sub(1) as f32 * 4.0 + 10.0
+}
+
+/// In short landscape the central leaf can be shorter than toolbar + Find/
+/// Replace + one code row. When the Studio dock already reserves a lower lane
+/// (usually Output), park the card there as a foreground sheet anchored by its
+/// bottom edge so egui grows it upwards from its measured size and no code row
+/// is covered. `run.rs` uses the same predicate to yield that lane to Find.
+pub(crate) fn find_short_sheet_anchor(
+    ui: &egui::Ui,
+    find: &FindReplaceState,
+    short_docked: bool,
+) -> Option<egui::Pos2> {
+    if !short_docked || !find.open {
+        return None;
+    }
+    let dock = ui.available_rect_before_wrap();
+    let budget = find_card_budget(ui, find, dock.width());
+    // Inline mode must still leave 28 pt of code plus inter-card spacing.
+    if ui.available_height() >= budget + 36.0 {
+        return None;
+    }
+    let screen = ui.ctx().content_rect();
+    let lane = screen.bottom() - dock.bottom() - 8.0;
+    if lane < 56.0 || budget > lane {
+        return None;
+    }
+    Some(egui::pos2(dock.left(), screen.bottom() - 4.0))
+}
+
 /// `(query changed, Enter navigation, Escape)`.
 fn find_query_edit(ui: &mut egui::Ui, find: &mut FindReplaceState, id: egui::Id, width: f32) -> (egui::Rect, bool, Option<isize>, bool) {
     let mut changed = false;
@@ -2003,141 +2043,164 @@ impl Editor {
             let mut query_changed = false;
 
             let find_width = ui.available_width();
-            let find_card = egui::Frame::new()
-                .fill(pal.chrome)
-                .stroke(Stroke::new(1.0, pal.border_subtle))
-                .corner_radius(egui::CornerRadius::same(14))
-                .inner_margin(egui::Margin::symmetric(10, 7))
-                .show(ui, |ui| {
-                    let compact = find_width < 600.0;
-                    let inline_nav = !compact || find_width >= 360.0;
-                    let spacing = if compact { 6.0 } else { 8.0 };
-                    // Below 360 pt, navigation gets its own row. Above it —
-                    // including a narrow landscape dock — query, case/count,
-                    // previous/next and Close share one row with a flexible
-                    // query, keeping Find + Replace to two rows total.
-                    let query_width = if compact {
-                        let nav = if inline_nav { 152.0 } else { 0.0 };
-                        let gaps = if inline_nav { 6.0 } else { 2.0 };
-                        (find_width - 20.0 - 28.0 - 28.0 - nav - spacing * gaps).max(96.0)
-                    } else {
-                        180.0
-                    };
-                    if compact && !inline_nav {
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = spacing;
-                            find_disclosure(ui, &mut buf.find);
-                            let (query_rect, edited, jump, esc) = find_query_edit(ui, &mut buf.find, find_id, query_width);
-                            self.ui_rects.insert("script.find.query".into(), query_rect);
-                            query_changed |= edited;
-                            if jump.is_some() { jump_delta = jump; }
-                            close_find |= esc || find_close_button(ui);
-                        });
-                        ui.add_space(4.0);
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = spacing;
-                            let (case, jump) = find_nav_controls(ui, &mut buf.find, matches.len());
-                            query_changed |= case;
-                            if jump.is_some() { jump_delta = jump; }
-                        });
-                    } else {
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = spacing;
-                            find_disclosure(ui, &mut buf.find);
-                            let (query_rect, edited, jump, esc) = find_query_edit(ui, &mut buf.find, find_id, query_width);
-                            self.ui_rects.insert("script.find.query".into(), query_rect);
-                            query_changed |= edited;
-                            if jump.is_some() { jump_delta = jump; }
-                            close_find |= esc;
-                            let (case, jump) = find_nav_controls(ui, &mut buf.find, matches.len());
-                            query_changed |= case;
-                            if jump.is_some() { jump_delta = jump; }
-                            close_find |= find_close_button(ui);
-                        });
-                    }
+            let sheet_anchor = find_short_sheet_anchor(ui, &buf.find, short_docked);
+            let margin_y = if sheet_anchor.is_some() { 4 } else { 7 };
+            let frame = || {
+                egui::Frame::new()
+                    .fill(pal.chrome)
+                    .stroke(Stroke::new(1.0, pal.border_subtle))
+                    .corner_radius(egui::CornerRadius::same(14))
+                    .inner_margin(egui::Margin::symmetric(10, margin_y))
+            };
+            let contents = |ui: &mut egui::Ui| {
+                let compact = find_width < 600.0;
+                let inline_nav = !compact || find_width >= 360.0;
+                let spacing = if compact { 6.0 } else { 8.0 };
+                // Below 360 pt, navigation gets its own row. Above it —
+                // including a narrow landscape dock — query, case/count,
+                // previous/next and Close share one row with a flexible
+                // query, keeping Find + Replace to two rows total.
+                let query_width = if compact {
+                    let nav = if inline_nav { 152.0 } else { 0.0 };
+                    let gaps = if inline_nav { 6.0 } else { 2.0 };
+                    (find_width - 20.0 - 28.0 - 28.0 - nav - spacing * gaps).max(96.0)
+                } else {
+                    180.0
+                };
+                if compact && !inline_nav {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = spacing;
+                        find_disclosure(ui, &mut buf.find);
+                        let (query_rect, edited, jump, esc) = find_query_edit(ui, &mut buf.find, find_id, query_width);
+                        self.ui_rects.insert("script.find.query".into(), query_rect);
+                        query_changed |= edited;
+                        if jump.is_some() { jump_delta = jump; }
+                        close_find |= esc || find_close_button(ui);
+                    });
+                    ui.add_space(4.0);
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = spacing;
+                        let (case, jump) = find_nav_controls(ui, &mut buf.find, matches.len());
+                        query_changed |= case;
+                        if jump.is_some() { jump_delta = jump; }
+                    });
+                } else {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = spacing;
+                        find_disclosure(ui, &mut buf.find);
+                        let (query_rect, edited, jump, esc) = find_query_edit(ui, &mut buf.find, find_id, query_width);
+                        self.ui_rects.insert("script.find.query".into(), query_rect);
+                        query_changed |= edited;
+                        if jump.is_some() { jump_delta = jump; }
+                        close_find |= esc;
+                        let (case, jump) = find_nav_controls(ui, &mut buf.find, matches.len());
+                        query_changed |= case;
+                        if jump.is_some() { jump_delta = jump; }
+                        close_find |= find_close_button(ui);
+                    });
+                }
 
-                    if buf.find.show_replace {
-                        ui.add_space(4.0);
-                        let replace_compact = find_width < 560.0;
-                        let replace_width = 180.0;
-                        let mut replace_row = |ui: &mut egui::Ui, with_buttons: bool| {
-                            ui.spacing_mut().item_spacing.x = spacing;
-                            let row_width = ui.available_width();
-                            let indent = if replace_compact { 28.0 } else { 22.0 };
-                            ui.add_space(indent);
-                            let width = if replace_compact {
-                                let buttons = if with_buttons { 64.0 + 78.0 + spacing * 2.0 } else { 0.0 };
-                                (row_width - indent - spacing - buttons).max(96.0)
-                            } else {
-                                replace_width
-                            };
-                            let repl_resp = ui.add(
-                                egui::TextEdit::singleline(&mut buf.find.replace)
-                                    .id(replace_id)
-                                    .hint_text("Replace with…")
-                                    .desired_width(width),
-                            );
-                            self.ui_rects.insert("script.find.replace".into(), repl_resp.rect);
-                            if buf.find.focus_replace {
-                                ui.ctx().memory_mut(|m| m.request_focus(replace_id));
-                                buf.find.focus_replace = false;
-                            }
-                            if repl_resp.lost_focus() {
-                                let (enter, esc) = ui.input(|i| {
-                                    (i.key_pressed(egui::Key::Enter), i.key_pressed(egui::Key::Escape))
-                                });
-                                if esc {
-                                    close_find = true;
-                                } else if enter && !matches.is_empty() {
-                                    do_replace_one = true;
-                                    ui.ctx().memory_mut(|m| m.request_focus(replace_id));
-                                }
-                            }
-                            if with_buttons {
-                                if ui
-                                    .add_enabled(!matches.is_empty(), egui::Button::new("Replace").small().min_size(egui::vec2(64.0, 30.0)))
-                                    .on_hover_text("Replace current match")
-                                    .clicked()
-                                {
-                                    do_replace_one = true;
-                                }
-                                if ui
-                                    .add_enabled(!matches.is_empty(), egui::Button::new("Replace All").small().min_size(egui::vec2(78.0, 30.0)))
-                                    .on_hover_text("Replace all matches in this script")
-                                    .clicked()
-                                {
-                                    do_replace_all = true;
-                                }
-                            }
-                        };
-                        if replace_compact && find_width < 340.0 {
-                            ui.horizontal(|ui| replace_row(ui, false));
-                            ui.add_space(4.0);
-                            ui.horizontal(|ui| {
-                                ui.spacing_mut().item_spacing.x = spacing;
-                                ui.add_space(28.0);
-                                if ui
-                                    .add_enabled(!matches.is_empty(), egui::Button::new("Replace").small().min_size(egui::vec2(72.0, 30.0)))
-                                    .on_hover_text("Replace current match")
-                                    .clicked()
-                                {
-                                    do_replace_one = true;
-                                }
-                                if ui
-                                    .add_enabled(!matches.is_empty(), egui::Button::new("Replace All").small().min_size(egui::vec2(86.0, 30.0)))
-                                    .on_hover_text("Replace all matches in this script")
-                                    .clicked()
-                                {
-                                    do_replace_all = true;
-                                }
-                            });
+                if buf.find.show_replace {
+                    ui.add_space(4.0);
+                    let replace_compact = find_width < 560.0;
+                    let replace_width = 180.0;
+                    let mut replace_row = |ui: &mut egui::Ui, with_buttons: bool| {
+                        ui.spacing_mut().item_spacing.x = spacing;
+                        let row_width = ui.available_width();
+                        let indent = if replace_compact { 28.0 } else { 22.0 };
+                        ui.add_space(indent);
+                        let width = if replace_compact {
+                            let buttons = if with_buttons { 64.0 + 78.0 + spacing * 2.0 } else { 0.0 };
+                            (row_width - indent - spacing - buttons).max(96.0)
                         } else {
-                            ui.horizontal(|ui| replace_row(ui, true));
+                            replace_width
+                        };
+                        let repl_resp = ui.add(
+                            egui::TextEdit::singleline(&mut buf.find.replace)
+                                .id(replace_id)
+                                .hint_text("Replace with…")
+                                .desired_width(width),
+                        );
+                        self.ui_rects.insert("script.find.replace".into(), repl_resp.rect);
+                        if buf.find.focus_replace {
+                            ui.ctx().memory_mut(|m| m.request_focus(replace_id));
+                            buf.find.focus_replace = false;
                         }
+                        if repl_resp.lost_focus() {
+                            let (enter, esc) = ui.input(|i| {
+                                (i.key_pressed(egui::Key::Enter), i.key_pressed(egui::Key::Escape))
+                            });
+                            if esc {
+                                close_find = true;
+                            } else if enter && !matches.is_empty() {
+                                do_replace_one = true;
+                                ui.ctx().memory_mut(|m| m.request_focus(replace_id));
+                            }
+                        }
+                        if with_buttons {
+                            if ui
+                                .add_enabled(!matches.is_empty(), egui::Button::new("Replace").small().min_size(egui::vec2(64.0, 30.0)))
+                                .on_hover_text("Replace current match")
+                                .clicked()
+                            {
+                                do_replace_one = true;
+                            }
+                            if ui
+                                .add_enabled(!matches.is_empty(), egui::Button::new("Replace All").small().min_size(egui::vec2(78.0, 30.0)))
+                                .on_hover_text("Replace all matches in this script")
+                                .clicked()
+                            {
+                                do_replace_all = true;
+                            }
+                        }
+                    };
+                    if replace_compact && find_width < 340.0 {
+                        ui.horizontal(|ui| replace_row(ui, false));
+                        ui.add_space(4.0);
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = spacing;
+                            ui.add_space(28.0);
+                            if ui
+                                .add_enabled(!matches.is_empty(), egui::Button::new("Replace").small().min_size(egui::vec2(72.0, 30.0)))
+                                .on_hover_text("Replace current match")
+                                .clicked()
+                            {
+                                do_replace_one = true;
+                            }
+                            if ui
+                                .add_enabled(!matches.is_empty(), egui::Button::new("Replace All").small().min_size(egui::vec2(86.0, 30.0)))
+                                .on_hover_text("Replace all matches in this script")
+                                .clicked()
+                            {
+                                do_replace_all = true;
+                            }
+                        });
+                    } else {
+                        ui.horizontal(|ui| replace_row(ui, true));
                     }
-                });
-            self.ui_rects.insert("script.find.card".into(), find_card.response.rect);
-            ui.add_space(if short_docked { 2.0 } else { 5.0 });
+                }
+            };
+            if let Some(anchor) = sheet_anchor {
+                // Short landscape: the dock body cannot hold toolbar + Find/
+                // Replace + code. Anchor the card to the bottom of the lower
+                // dock lane so egui grows it upwards from its measured size,
+                // keeping every code row visible above it.
+                let card = egui::Area::new(egui::Id::new(("script_find_sheet", r)))
+                    .order(egui::Order::Foreground)
+                    .anchor(egui::Align2::LEFT_BOTTOM, egui::Vec2::ZERO)
+                    .fixed_pos(anchor)
+                    .show(ui.ctx(), |ui| {
+                        ui.set_min_width(find_width);
+                        ui.set_max_width(find_width);
+                        frame().show(ui, contents).response.rect
+                    })
+                    .inner;
+                self.ui_rects.insert("script.find.card".into(), card);
+            } else {
+                let find_card = frame().show(ui, contents);
+                self.ui_rects.insert("script.find.card".into(), find_card.response.rect);
+                ui.add_space(if short_docked { 2.0 } else { 5.0 });
+            }
 
             if query_changed {
                 matches = find_matches_in_text(&buf.text, &buf.find.query, buf.find.match_case);
