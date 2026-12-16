@@ -806,12 +806,13 @@ impl Editor {
             }
             (8, Show::Script(ScriptPreview::Error, _)) => {
                 let target = self.ui_shots_script_ref(true);
-                let cursor = egui::TextEdit::load_state(ctx, egui::Id::new(("script_text", target)))
-                    .and_then(|state| state.cursor.char_range()).expect("error click caret").primary.index.0;
-                let buf = self.scripts.bufs.get(&target).expect("error ScriptBuf");
-                assert_eq!(buf.error.as_ref().map(|error| error.0), Some(4), "runtime error lost its editor underline");
-                let line = buf.text.chars().take(cursor).filter(|&ch| ch == '\n').count() + 1;
-                assert_eq!(line, 4, "clicking Console diagnostic did not move the caret");
+                // The inline Console is below the TextEdit: its click queues
+                // `goto` this frame and the editor applies it on the next one.
+                assert_eq!(
+                    self.scripts.goto.get(&target).copied(),
+                    Some(4),
+                    "clicking Console diagnostic did not queue its source line"
+                );
             }
             (8, Show::Script(ScriptPreview::Find, _)) => {
                 assert!(self.ui_rects.contains_key("script.find.replace"), "Find/Replace card did not open from its button");
@@ -822,6 +823,15 @@ impl Editor {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(Default::default()));
             }
             (9, Show::Script(ScriptPreview::Console | ScriptPreview::Selection | ScriptPreview::Error, _)) if !s.asked => {
+                if matches!(show, Show::Script(ScriptPreview::Error, _)) {
+                    let target = self.ui_shots_script_ref(true);
+                    let cursor = egui::TextEdit::load_state(ctx, egui::Id::new(("script_text", target)))
+                        .and_then(|state| state.cursor.char_range()).expect("error click caret").primary.index.0;
+                    let buf = self.scripts.bufs.get(&target).expect("error ScriptBuf");
+                    assert_eq!(buf.error.as_ref().map(|error| error.0), Some(4), "runtime error lost its editor underline");
+                    let line = buf.text.chars().take(cursor).filter(|&ch| ch == '\n').count() + 1;
+                    assert_eq!(line, 4, "clicking Console diagnostic did not move the caret");
+                }
                 s.asked = true;
                 ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(Default::default()));
             }
