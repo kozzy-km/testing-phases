@@ -5937,6 +5937,122 @@ fn call_method_routed(
     }
 }
 
+/// Studio's Output expands a printed table instead of the bare "table: 0x…"
+/// address (`tostring` itself keeps returning it: `print(tostring(t))` stays
+/// unchanged). Loaded as its own chunk right before [`PRELUDE`] and left in the
+/// global `__rs_fmt` so every host that formats console lines itself — the
+/// Script Editor's disposable sandbox, Play's runtime copy in `src/runtime.rs` —
+/// renders what Studio's Output shows instead of `tostring`'s `table: 0x…`.
+/// Cycles, depth and size are capped so one print can never flood Output; the
+/// engine also truncates messages at 4 KiB.
+pub const TABLE_FMT: &str = r##"-- Studio's Output expands a printed table instead of the bare "table: 0x…"
+-- address (tostring itself keeps returning it: print(tostring(t)) is
+-- unchanged). Cycles, depth and size are capped so one print can never
+-- flood Output — the engine also truncates messages at 4 KiB.
+local TS_DEPTH, TS_ENTRIES, TS_STR, TS_TOTAL = 3, 100, 200, 4000
+local ts_left = 0
+local function ts_clip(s, n)
+    if #s <= n then return s end
+    local i = n
+    while i > 0 do
+        local b = s:byte(i + 1)
+        if not b or b < 0x80 or b >= 0xC0 then break end
+        i = i - 1
+    end
+    return s:sub(1, i)
+end
+local function ts_push(out, piece)
+    if ts_left < #piece then
+        ts_left = 0
+        return false
+    end
+    ts_left = ts_left - #piece
+    out[#out + 1] = piece
+    return true
+end
+local function ts_quote(s)
+    s = ts_clip(s, TS_STR)
+    s = s:gsub("\\", "\\\\")
+    s = s:gsub("\"", "\\\"")
+    s = s:gsub("\n", "\\n")
+    s = s:gsub("\r", "\\r")
+    s = s:gsub("\t", "\\t")
+    s = s:gsub("%c", function(c) return string.format("\\%03d", c:byte()) end)
+    return '"' .. s .. '"'
+end
+local ts_key -- forward: ts_val and ts_key recurse into each other
+local function ts_val(v, depth, seen)
+    local tv = type(v)
+    if tv ~= "table" then
+        if tv == "string" then return ts_quote(v) end
+        return tostring(v)
+    end
+    if seen[v] then return "{ ... }" end
+    local s = tostring(v)
+    if s:sub(1, 7) ~= "table: " then return s end -- custom __tostring
+    if depth > TS_DEPTH then return "{ ... }" end
+    seen[v] = true
+    local out = { "{" }
+    local n = rawlen(v)
+    local shown = 0
+    local trunc = false
+    for i = 1, n do
+        if shown >= TS_ENTRIES or ts_left <= 0 then
+            trunc = true
+            break
+        end
+        local e = rawget(v, i)
+        if e ~= nil then
+            local piece = ts_val(e, depth + 1, seen)
+            if shown > 0 then piece = ", " .. piece end
+            if not ts_push(out, piece) then trunc = true end
+            shown = shown + 1
+        end
+    end
+    local extra = {}
+    local k, e = next(v)
+    while k ~= nil do
+        if not (type(k) == "number" and k % 1 == 0 and k >= 1 and k <= n) then
+            if #extra >= TS_ENTRIES or ts_left <= 0 then
+                trunc = true
+                break
+            end
+            extra[#extra + 1] = { k, e }
+        end
+        k, e = next(v, k)
+    end
+    for i = 1, #extra do
+        extra[i] = { ts_key(extra[i][1], depth + 1, seen), extra[i][2] }
+    end
+    table.sort(extra, function(a, b) return a[1] < b[1] end)
+    for i = 1, #extra do
+        if shown >= TS_ENTRIES or ts_left <= 0 then
+            trunc = true
+            break
+        end
+        local piece = extra[i][1] .. " = " .. ts_val(extra[i][2], depth + 1, seen)
+        if shown > 0 then piece = ", " .. piece end
+        if not ts_push(out, piece) then trunc = true end
+        shown = shown + 1
+    end
+    seen[v] = nil
+    if trunc then
+        if shown > 0 then out[#out + 1] = ", ..." else out[#out + 1] = "..." end
+    end
+    out[#out + 1] = "}"
+    return table.concat(out)
+end
+ts_key = function(k, depth, seen)
+    if type(k) == "string" and k:match("^[%a_][%w_]*$") then return k end
+    return "[" .. ts_val(k, depth, seen) .. "]"
+end
+function __rs_fmt(v)
+    if type(v) ~= "table" then return tostring(v) end
+    ts_left = TS_TOTAL
+    return ts_val(v, 1, {})
+end
+"##;
+
 // ---------------------------------------------------------------- prelude
 
 /// Lua side of the runtime: everything that yields, plus the signal type.
@@ -6024,7 +6140,7 @@ end
 local function fmt(...)
     local n = select("#", ...)
     local parts = table.create(n)
-    for i = 1, n do parts[i] = tostring((select(i, ...))) end
+    for i = 1, n do parts[i] = __rs_fmt((select(i, ...))) end
     return table.concat(parts, " ")
 end
 function print(...)
@@ -6892,6 +7008,7 @@ impl Runtime {
         lua.set_named_registry_value("rustudio_shared", self.shared.clone())?;
         let (rs_index_raw, rs_newindex_raw) = (rs_index.clone(), rs_newindex.clone());
         security::install_globals(lua)?;
+        lua.load(TABLE_FMT).set_name("=rustudio.fmt").exec()?;
         let (inst_index, inst_newindex, wrap): (Function, Function, Function) =
             lua.load(PRELUDE).set_name("=rustudio.prelude").call((
                 rs_wait,
@@ -9411,6 +9528,35 @@ mod tests {
             rt.step(1.0 / 60.0);
         }
         rt.leave().output
+    }
+
+    #[test]
+    fn print_expands_tables_like_studio_output() {
+        let out = run(r#"
+            print({1, 2, 3})
+            print({})
+            print({Name = "Wolf", Equip = true})
+            print({ a = { b = { c = { d = 1 } } } })
+            local cyc = { 10 }
+            cyc.self = cyc
+            print(cyc)
+            local custom = setmetatable({}, { __tostring = function() return "custom-table" end })
+            print(custom)
+            print(tostring({}))
+            print("plain", nil, true)
+            warn({ true })
+        "#);
+        let msgs: Vec<&str> = out.iter().map(|(_, m)| m.as_str()).collect();
+        let has = |needle: &str| msgs.iter().any(|m| m.contains(needle));
+        assert!(has("{1, 2, 3}"), "{msgs:?}");
+        assert!(has("{}"), "{msgs:?}");
+        assert!(has("Equip = true") && has("Name = \"Wolf\""), "{msgs:?}");
+        assert!(has("c = { ... }"), "{msgs:?}");
+        assert!(has("self = { ... }"), "{msgs:?}");
+        assert!(has("custom-table"), "{msgs:?}");
+        assert!(has("plain nil true"), "{msgs:?}");
+        assert!(has("{true}"), "{msgs:?}");
+        assert!(msgs.iter().any(|m| m.starts_with("table: 0x")), "{msgs:?}");
     }
 
     #[test]

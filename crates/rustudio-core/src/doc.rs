@@ -1624,13 +1624,50 @@ impl Document {
         Ok(())
     }
 
-    /// Writes only the given instances as a model file.
+    /// Writes only the given instances as a model file — or, for `.luau` /
+    /// `.lua`, the single selected script's Source (File > Save to File on a
+    /// script; the default name round-trips through File > Import Script).
     pub fn save_selection_to(&self, refs: &[Ref], path: &Path) -> Result<(), String> {
-        let xml = path
-            .extension()
-            .is_some_and(|e| e.eq_ignore_ascii_case("rbxmx"));
+        let ext = path.extension().and_then(|e| e.to_str()).unwrap_or_default();
+        if ext.eq_ignore_ascii_case("luau") || ext.eq_ignore_ascii_case("lua") {
+            let [r] = refs else {
+                return Err("saving as .luau or .lua needs exactly one script selected".into());
+            };
+            return self.save_script_source_to(*r, path);
+        }
+        let xml = ext.eq_ignore_ascii_case("rbxmx");
         let bytes = self.encode(&self.top_level(refs), xml)?;
         write_atomic(path, &bytes)
+    }
+
+    /// The source-file suffix (before the extension) a script class exports
+    /// with: `.server`, `.client` or `.module`; `None` for anything File >
+    /// Import Script would not recreate as that class.
+    pub fn script_export_suffix(class: &str) -> Option<&'static str> {
+        match class {
+            "Script" => Some(".server"),
+            "LocalScript" => Some(".client"),
+            "ModuleScript" => Some(".module"),
+            _ => None,
+        }
+    }
+
+    /// Writes one script's Source as plain text (the `.luau` / `.lua` arm of
+    /// [`Self::save_selection_to`]).
+    pub fn save_script_source_to(&self, r: Ref, path: &Path) -> Result<(), String> {
+        let class = self
+            .dom
+            .get_by_ref(r)
+            .map(|i| i.class.clone())
+            .ok_or_else(|| "the selected script is no longer in the place".to_string())?;
+        if Self::script_export_suffix(&class).is_none() {
+            return Err(format!("{class} is not a Script, LocalScript or ModuleScript"));
+        }
+        let source = match self.prop(r, "Source") {
+            Some(Variant::String(s)) => s,
+            _ => return Err(format!("{class} has no Source to save")),
+        };
+        write_atomic(path, source.as_bytes())
     }
 
     pub fn dirty(&self) -> bool {
@@ -4554,6 +4591,45 @@ fn normalize_composite_inner(tag: &str, inner: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn save_selection_writes_script_source_as_luau_and_keeps_models() {
+        let mut doc = Document::new_place();
+        let rs = doc.find_child(doc.dom.root_ref(), "ReplicatedStorage").unwrap();
+        let m = doc.dom.insert(
+            rs,
+            InstanceBuilder::new("ModuleScript")
+                .with_name("Lobby")
+                .with_property("Source", "return { players = {} }".to_string()),
+        );
+        let folder = doc.dom.insert(rs, InstanceBuilder::new("Folder").with_name("F"));
+
+        let dir = std::env::temp_dir().join(format!("rustudio-save-src-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+
+        // One script: its Source lands in the .luau file.
+        let p = dir.join("Lobby.module.luau");
+        doc.save_selection_to(&[m], &p).unwrap();
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), "return { players = {} }");
+
+        // A multi-selection or a non-script refuses the source arm…
+        let p2 = dir.join("x.lua");
+        assert!(doc.save_selection_to(&[m, folder], &p2).is_err());
+        assert!(doc.save_selection_to(&[folder], &p2).is_err());
+        assert!(!p2.exists());
+
+        // …and the model arm is untouched.
+        let p3 = dir.join("sel.rbxm");
+        doc.save_selection_to(&[m], &p3).unwrap();
+        let bytes = std::fs::read(&p3).unwrap();
+        assert!(bytes.starts_with(b"<roblox!"), "{:?}", &bytes[..8.min(bytes.len())]);
+
+        assert_eq!(Document::script_export_suffix("Script"), Some(".server"));
+        assert_eq!(Document::script_export_suffix("LocalScript"), Some(".client"));
+        assert_eq!(Document::script_export_suffix("Folder"), None);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn idle_queries_keep_spatial_marks_through_unrelated_journal_churn() {

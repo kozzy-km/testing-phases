@@ -305,6 +305,32 @@ jobs:
             exit 1
           fi
 
+      # User-reported parity: print/warn expand tables in Output like Studio
+      # instead of "table: 0x…", and File > Save to File on one script writes
+      # its Source as .luau/.lua while .rbxm keeps saving the model.
+      - name: Output table expansion and script source save unit tests
+        env:
+          CARGO_PROFILE_TEST_DEBUG: 0
+          CARGO_INCREMENTAL: 0
+        run: |
+          set -o pipefail
+          if ! cargo test --locked -p rustudio-engine --lib print_expands_tables_like_studio_output 2>&1 | tee /tmp/engine-print-tables.log; then
+            python3 tools/ci/annotate-errors.py /tmp/engine-print-tables.log
+            exit 1
+          fi
+          if grep -qE 'test result: ok\. 0 passed' /tmp/engine-print-tables.log; then
+            echo "::error::the print_expands_tables filter matched no tests (renamed?)"
+            exit 1
+          fi
+          if ! cargo test --locked -p rustudio-core --lib save_selection_writes_script_source_as_luau_and_keeps_models 2>&1 | tee /tmp/core-save-script.log; then
+            python3 tools/ci/annotate-errors.py /tmp/core-save-script.log
+            exit 1
+          fi
+          if grep -qE 'test result: ok\. 0 passed' /tmp/core-save-script.log; then
+            echo "::error::the save_selection source filter matched no tests (renamed?)"
+            exit 1
+          fi
+
       # The terrain/grass recycle pool was capped at 32 entries with no byte
       # limit, so evicted grass buffers piled up: 357.0 MB on a Flat Place.
       - name: Terrain buffer pool budget unit tests
