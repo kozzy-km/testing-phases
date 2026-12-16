@@ -1192,11 +1192,14 @@ jobs:
                       assert info[key][2] - info[key][0] >= 34 and info[key][3] - info[key][1] >= 34, f"{label}/{name}: undersized {key}"
                       for other in controls[index + 1:]:
                           disjoint(info[key], info[other], f"{label}/{name} {key}/{other}")
+                  code_width = info["script.code"][2] - info["script.code"][0]
+                  minimap = info.get("script.minimap")
+                  if code_width >= 500:
+                      contained(info["script.code"], minimap, f"{label}/{name}/minimap")
+                  else:
+                      assert minimap is None, f"{label}/{name}: minimap compressed narrow code"
                   if size == (360, 740):
-                      assert "script.minimap" not in info, f"{label}/{name}: minimap compressed narrow code"
                       inside_window(info.get("script.tab"), size, f"{label}/{name}/floating tab")
-                  elif size == (1265, 900):
-                      contained(info["script.code"], info.get("script.minimap"), f"{label}/{name}/minimap")
                   if short_name == "runmenu":
                       popup = info.get("script.run.popup")
                       inside_window(popup, size, f"{label}/{name}/Run popup")

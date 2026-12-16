@@ -86,7 +86,6 @@ struct Placed {
 
 struct ToolbarLayout {
     placed: Vec<Placed>,
-    button_h: f32,
 }
 
 impl ToolbarLayout {
@@ -101,8 +100,9 @@ impl ToolbarLayout {
 
 fn toolbar_layout(rect: Rect, touch: bool) -> ToolbarLayout {
     let w = rect.width();
-    let button_h = if touch { 38.0 } else { 36.0 };
-    let icon = if touch { 38.0 } else { 34.0 };
+    let roomy_touch = touch && w >= 320.0;
+    let button_h = if roomy_touch { 44.0 } else if touch { 38.0 } else { 36.0 };
+    let icon = if roomy_touch { 44.0 } else if touch { 38.0 } else { 34.0 };
     let pad = if w < 420.0 { 6.0 } else { 9.0 };
     let gap = 4.0;
     let wide = w >= 1_040.0;
@@ -115,14 +115,14 @@ fn toolbar_layout(rect: Rect, touch: bool) -> ToolbarLayout {
         placed.push(Placed { slot, rect: r, label });
         *left += width + gap;
     }
-    if w >= 560.0 {
+    if w >= if touch { 640.0 } else { 560.0 } {
         push_left(&mut placed, &mut left, y, button_h, gap, Slot::Undo, icon, false);
         push_left(&mut placed, &mut left, y, button_h, gap, Slot::Redo, icon, false);
         left += 9.0;
     }
     push_left(&mut placed, &mut left, y, button_h, gap, Slot::Run, if w >= 700.0 { 124.0 } else { 108.0 }, true);
     push_left(&mut placed, &mut left, y, button_h, gap, Slot::Stop, if wide { 78.0 } else { icon }, wide);
-    if w >= 560.0 {
+    if layout_has_undo(&placed) {
         left += 9.0;
     }
     if w >= 450.0 {
@@ -142,13 +142,17 @@ fn toolbar_layout(rect: Rect, touch: bool) -> ToolbarLayout {
         *right -= gap;
     }
     push_right(&mut placed, &mut right, y, button_h, gap, Slot::Maximize, icon, false);
-    if w >= 460.0 {
+    if w >= if touch { 476.0 } else { 460.0 } {
         push_right(&mut placed, &mut right, y, button_h, gap, Slot::Document, if w >= 720.0 { 116.0 } else { icon }, w >= 720.0);
     }
     if w >= 430.0 {
         push_right(&mut placed, &mut right, y, button_h, gap, Slot::Console, icon, false);
     }
-    ToolbarLayout { placed, button_h }
+    ToolbarLayout { placed }
+}
+
+fn layout_has_undo(placed: &[Placed]) -> bool {
+    placed.iter().any(|p| p.slot == Slot::Undo)
 }
 
 /// Always square and centred, even when the target is a wide labelled button.
@@ -374,7 +378,7 @@ fn split_run_button(
     has_selection: bool,
 ) -> (Option<RunRequest>, bool, egui::Response) {
     let pal = theme::current();
-    let arrow_w = 32.0;
+    let arrow_w = if placed.rect.height() >= 44.0 { 38.0 } else { 32.0 };
     let main_rect = Rect::from_min_size(placed.rect.min, Vec2::new(placed.rect.width() - arrow_w, placed.rect.height()));
     let arrow_rect = Rect::from_min_size(egui::pos2(placed.rect.right() - arrow_w, placed.rect.top()), Vec2::new(arrow_w, placed.rect.height()));
     let main = ui.interact(main_rect, Id::new("script_run_main"), if enabled { Sense::click() } else { Sense::hover() });
@@ -512,7 +516,15 @@ fn fullscreen_tabs(
     let reveal_active = interactive
         && ui.ctx().data(|d| d.get_temp::<String>(active_memory)).as_deref() != Some(active_token.as_str());
     let plus_side = if cfg!(target_os = "android") { 44.0 } else { 40.0 };
-    let tabs_w = (rect.width() - plus_side - 8.0).max(80.0);
+    let available_tabs = (rect.width() - plus_side - 8.0).max(80.0);
+    let font = crate::display::semibold(12.5);
+    let widths: Vec<f32> = refs.iter().map(|&script| {
+        let title = ed.full_name(script);
+        let natural = child.fonts_mut(|f| f.layout_no_wrap(title, font.clone(), Color32::WHITE).size().x);
+        (natural + 86.0).clamp(158.0, 330.0)
+    }).collect();
+    let content_w = widths.iter().sum::<f32>() + 6.0 * widths.len().saturating_sub(1) as f32;
+    let tabs_w = content_w.min(available_tabs);
     let tabs_rect = Rect::from_min_size(rect.min, Vec2::new(tabs_w, height));
     egui::ScrollArea::horizontal()
         .id_salt("script_fullscreen_tabs")
@@ -521,15 +533,12 @@ fn fullscreen_tabs(
         .show_viewport(&mut child, |ui, _viewport| {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
-                for script in refs {
+                for (script, width) in refs.into_iter().zip(widths) {
                     let is_active = script == active;
                     let title = ed.full_name(script);
                     let class = ed.game.doc.class_of(script).unwrap_or_else(|| "Script".into());
                     let clean = ed.scripts.bufs.get(&script).is_some_and(|b| b.error.is_none());
-                    let font = crate::display::semibold(12.5);
-                    let natural = ui.fonts_mut(|f| f.layout_no_wrap(title.clone(), font.clone(), Color32::WHITE).size().x);
-                    let max_w = if interactive { 330.0 } else { tabs_rect.width() - 8.0 };
-                    let width = (natural + 86.0).clamp(158.0, max_w.max(158.0));
+
                     let (tab_rect, response) = ui.allocate_exact_size(Vec2::new(width, height), if interactive { Sense::click() } else { Sense::hover() });
                     let hover = interactive.then(|| crate::motion::hover(ui.ctx(), response.id.with("hover"), response.hovered())).unwrap_or(0.0);
                     let fill = if is_active {
@@ -542,7 +551,8 @@ fn fullscreen_tabs(
                     ui.painter().rect_stroke(tab_rect, radius, Stroke::new(1.0, if is_active { pal.accent_secondary.gamma_multiply(0.45) } else { pal.border_subtle }), egui::StrokeKind::Inside);
                     let icon_rect = Rect::from_center_size(egui::pos2(tab_rect.left() + 22.0, tab_rect.center().y), Vec2::splat(20.0));
                     crate::icons::paint_class_icon(ui.painter(), icon_rect, &class);
-                    let close_rect = Rect::from_center_size(egui::pos2(tab_rect.right() - 20.0, tab_rect.center().y), Vec2::splat(30.0));
+                    let close_side = if cfg!(target_os = "android") { 38.0 } else { 30.0 };
+                    let close_rect = Rect::from_center_size(egui::pos2(tab_rect.right() - close_side * 0.5 - 4.0, tab_rect.center().y), Vec2::splat(close_side));
                     let text_right = close_rect.left() - 6.0;
                     let dot_x = text_right - 7.0;
                     let text_left = tab_rect.left() + 39.0;
@@ -575,7 +585,7 @@ fn fullscreen_tabs(
         ui.ctx().data_mut(|d| d.insert_temp(active_memory, active_token));
     }
     let plus_rect = Rect::from_center_size(
-        egui::pos2(rect.right() - plus_side * 0.5, rect.top() + height * 0.5),
+        egui::pos2(tabs_rect.right() + 8.0 + plus_side * 0.5, rect.top() + height * 0.5),
         Vec2::splat(plus_side),
     );
     let plus = ui.interact(plus_rect, Id::new("script_add_document"), if interactive { Sense::click() } else { Sense::hover() });
@@ -699,7 +709,7 @@ impl Editor {
             }
         }
 
-        let toolbar_h = if touch { 50.0 } else { 52.0 };
+        let toolbar_h = if touch && width >= 320.0 { 56.0 } else if touch { 50.0 } else { 52.0 };
         let tab_extra = if show_tabs { 36.0 * if settled { 1.0 } else { blend } } else { 0.0 };
         let combined_h = toolbar_h + tab_extra;
         let (combined, _) = ui.allocate_exact_size(Vec2::new(width, combined_h), Sense::hover());
@@ -881,7 +891,7 @@ impl Editor {
         }
 
         // Quiet vertical separators at the same groups as the reference.
-        if width >= 560.0 {
+        if layout.has(Slot::Undo) {
             let p = ui.painter();
             if let (Some(redo), Some(run)) = (layout.get(Slot::Redo), layout.get(Slot::Run)) {
                 let x = (redo.rect.right() + run.rect.left()) * 0.5;
@@ -1024,14 +1034,27 @@ impl Editor {
                 let pos_x = health_rect.right() + 14.0;
                 p.line_segment([egui::pos2(pos_x - 7.0, rect.top() + 6.0), egui::pos2(pos_x - 7.0, rect.bottom() - 6.0)], Stroke::new(1.0, pal.border));
                 let mut facts = format!("Ln {line}, Col {column}");
-                if let Some(count) = selected.filter(|_| rect.width() >= 540.0) {
-                    facts.push_str(&format!("  ·  {count} selected"));
-                }
-                p.text(egui::pos2(pos_x, rect.center().y), egui::Align2::LEFT_CENTER, facts, FontId::monospace(10.5), pal.text_muted);
+                let facts_font = FontId::monospace(10.5);
+                let facts_right = console_rect.map(|r| r.left()).unwrap_or(gear_rect.left()) - 12.0;
+                let fits = |text: &str| {
+                    pos_x + p.layout_no_wrap(text.to_string(), facts_font.clone(), pal.text_muted).size().x <= facts_right
+                };
                 if rect.width() >= 400.0 {
-                    let right_edge = console_rect.map(|r| r.left()).unwrap_or(gear_rect.left()) - 12.0;
-                    p.text(egui::pos2(right_edge, rect.center().y), egui::Align2::RIGHT_CENTER, format!("{total_lines} lines"), crate::display::medium(10.5), pal.text_dim);
+                    let candidate = format!("{facts}  ·  {total_lines} lines");
+                    if fits(&candidate) {
+                        facts = candidate;
+                    }
                 }
+                if let Some(count) = selected.filter(|_| rect.width() >= 620.0) {
+                    let candidate = format!("{facts}  ·  {count} selected");
+                    if fits(&candidate) {
+                        facts = candidate;
+                    }
+                }
+                if !fits(&facts) {
+                    facts = format!("{line}:{column}");
+                }
+                p.text(egui::pos2(pos_x, rect.center().y), egui::Align2::LEFT_CENTER, facts, facts_font, pal.text_muted);
                 if let Some(console_rect) = console_rect {
                     let response = ui.interact(console_rect, Id::new(("script_status_console", script)), Sense::click()).on_hover_text("Toggle script Console");
                     let fill = if self.scripts.run.open { pal.selection } else { pal.pill_bg };
@@ -1062,7 +1085,7 @@ impl Editor {
                 let language = ui.interact(language_rect, Id::new(("script_status_language", script)), Sense::click()).on_hover_text("Luau language and indentation options");
                 let lh = crate::motion::hover(ui.ctx(), language.id.with("hover"), language.hovered());
                 p.rect_filled(language_rect, egui::CornerRadius::same(11), crate::motion::mix(pal.accent, pal.accent_hover, lh));
-                p.text(egui::pos2(language_rect.center().x - 7.0, language_rect.center().y), egui::Align2::CENTER_CENTER, "Luau", crate::display::bold(11.5), pal.text_on_accent);
+                p.text(egui::pos2(language_rect.center().x - 7.0, language_rect.center().y), egui::Align2::CENTER_CENTER, "Lua", crate::display::bold(11.5), pal.text_on_accent);
                 crate::plush::paint(&p, Rect::from_center_size(egui::pos2(language_rect.right() - 14.0, language_rect.center().y), Vec2::splat(13.0)), "chevron-down", pal.text_on_accent);
                 egui::Popup::menu(&language)
                     .id(Id::new(("script_language_menu", script)))
@@ -1159,14 +1182,20 @@ mod tests {
 
     #[test]
     fn toolbar_lanes_fit_and_never_overlap_from_phone_to_desktop() {
+        let mut widths: Vec<f32> = (300..=1440).step_by(5).map(|w| w as f32).collect();
+        widths.extend([319.0, 449.0, 459.0, 460.0, 475.0, 476.0, 559.0, 619.0, 639.0, 640.0, 699.0, 719.0, 720.0, 819.0, 820.0, 1039.0, 1040.0]);
         for touch in [false, true] {
-            for width in [300.0, 320.0, 360.0, 430.0, 480.0, 560.0, 620.0, 700.0, 800.0, 1024.0, 1440.0] {
-                let rect = Rect::from_min_size(egui::pos2(0.0, 0.0), Vec2::new(width, 52.0));
+            for width in widths.iter().copied() {
+                let rect = Rect::from_min_size(egui::pos2(0.0, 0.0), Vec2::new(width, 56.0));
                 let layout = toolbar_layout(rect, touch);
                 assert!(layout.has(Slot::Run) && layout.has(Slot::Stop) && layout.has(Slot::Find) && layout.has(Slot::More) && layout.has(Slot::Maximize));
                 for placed in &layout.placed {
                     assert!(rect.contains_rect(placed.rect), "{width} {touch}: {:?}", placed.slot);
                     assert!(placed.rect.width() >= 34.0, "{width}: {:?}", placed.slot);
+                    if touch && width >= 320.0 {
+                        assert!(placed.rect.width() >= 44.0 || placed.slot == Slot::Run, "{width}: {:?}", placed.slot);
+                        assert!(placed.rect.height() >= 44.0, "{width}: {:?}", placed.slot);
+                    }
                 }
                 for (i, a) in layout.placed.iter().enumerate() {
                     for b in layout.placed.iter().skip(i + 1) {

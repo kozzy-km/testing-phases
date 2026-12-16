@@ -43,7 +43,6 @@ pub(super) struct ConsoleLine {
 }
 
 struct ActiveRun {
-    script: Ref,
     title: String,
     chunk_name: String,
     worker: Running,
@@ -82,9 +81,6 @@ impl ScriptRunState {
         self.active.is_some()
     }
 
-    pub fn running_script(&self) -> Option<Ref> {
-        self.active.as_ref().map(|a| a.script)
-    }
 }
 
 /// Child-index path from the DataModel root. Unlike a full-name path this is
@@ -237,7 +233,6 @@ impl Editor {
                 run.summary = Some("Running in a disposable copy…".into());
                 run.title = title.clone();
                 run.active = Some(ActiveRun {
-                    script,
                     title: title.clone(),
                     chunk_name,
                     worker,
@@ -279,7 +274,7 @@ impl Editor {
         Some((self.scripts.run.subject?, line))
     }
 
-    pub(super) fn stop_editor_run(&mut self) -> bool {
+    pub(crate) fn stop_editor_run(&mut self) -> bool {
         let title = {
             let Some(active) = self.scripts.run.active.as_mut() else {
                 return false;
@@ -387,9 +382,6 @@ impl Editor {
             self.scripts.run.summary = Some(if cancelled { "Cancelled".into() } else { format!("Error after {elapsed:.1} ms") });
             self.emit_script_console(if cancelled { Level::Warn } else { Level::Error }, error, line, true);
         }
-        // Keep the ref observable in debugger/profiler integrations until the
-        // next run without retaining the worker or its copied DataModel.
-        let _ = active.script;
         ctx.request_repaint();
     }
 

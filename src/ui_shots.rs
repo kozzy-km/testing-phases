@@ -701,12 +701,13 @@ impl Editor {
             }
             (5, Show::Script(ScriptPreview::RunMenu | ScriptPreview::Selection, _)) => {
                 assert!(egui::Popup::is_id_open(ctx, egui::Id::new("script_run_menu")), "split Run popup did not open");
-                let r = click_at("script.run.menu.selection", self).expect("Run selection row");
-                assert!(r.width() > 120.0 && r.height() >= 40.0, "Run popup is still in its sizing pass: {r:?}");
+                let rect = *self.ui_rects.get("script.run.menu.selection").expect("Run selection row");
+                assert!(rect.width() > 120.0 && rect.height() >= 40.0, "Run popup is still in its sizing pass: {rect:?}");
                 if matches!(show, Show::Script(ScriptPreview::Selection, _)) {
-                    s.press_pos = Some(r);
-                    s.queue.push(Event::PointerMoved(r));
-                    s.queue.push(Event::PointerButton { pos: r, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
+                    let p = rect.center();
+                    s.press_pos = Some(p);
+                    s.queue.push(Event::PointerMoved(p));
+                    s.queue.push(Event::PointerButton { pos: p, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
                 }
             }
             (5, Show::Script(ScriptPreview::Find, _)) => {

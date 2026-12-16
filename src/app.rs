@@ -6224,11 +6224,9 @@ impl RustudioApp {
             };
             #[cfg(not(target_os = "android"))]
             let top_notch: i8 = 0;
-            // The Script Editor's status bar is rendered on the root (not
-            // inside the fullscreen panel): its child frame overflows below
-            // the screen on edge-to-edge Android, and the bar is
-            // unreachable. On the root it sits flush at the window's bottom
-            // edge and everything above shares what's left.
+            // The floating status card belongs to the editor's animated
+            // frame; the root still owns Android's cutout and bottom safe-area
+            // padding so that frame never travels under system chrome.
             //
             // Flush at the window's edge is still under the system
             // navigation bar on phones that draw edge-to-edge (the default

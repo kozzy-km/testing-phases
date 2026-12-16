@@ -64,6 +64,15 @@ impl MinimapCache {
             HashSet::new()
         };
         let source_lines: Vec<&str> = text.split('\n').collect();
+        let mut line_starts = Vec::with_capacity(source_lines.len());
+        let mut byte_offset = 0usize;
+        for line in &source_lines {
+            line_starts.push(byte_offset);
+            byte_offset += line.len() + 1;
+        }
+        // Whole-document tokenization carries long comments/strings across
+        // row boundaries; each miniature row clips those real spans.
+        let tokens = tokenize(text);
         self.lines = source_lines.len().max(1);
         let track_h = (height - 16.0).max(1.0);
         let pitch = (track_h / self.lines as f32).min(NATURAL_ROW_PITCH);
@@ -82,19 +91,29 @@ impl MinimapCache {
             if !line.trim().is_empty() {
                 let mut column = 0usize;
                 let mut segments: Vec<Segment> = Vec::new();
-                for (range, tok) in tokenize(line) {
-                    let slice = &line[range.clone()];
+                let line_start = line_starts[chosen];
+                let line_end = line_start + line.len();
+                for (range, tok) in &tokens {
+                    if range.end <= line_start {
+                        continue;
+                    }
+                    if range.start >= line_end {
+                        break;
+                    }
+                    let start_byte = range.start.max(line_start);
+                    let end_byte = range.end.min(line_end);
+                    let slice = &text[start_byte..end_byte];
                     let len = slice.chars().count();
-                    if tok != Tok::Plain || !slice.trim().is_empty() {
+                    if *tok != Tok::Plain || !slice.trim().is_empty() {
                         let start = column.min(MINIMAP_COLUMNS as usize);
                         let kept = len.min(MINIMAP_COLUMNS as usize - start);
                         if kept > 0 {
                             if let Some(last) = segments.last_mut().filter(|last| {
-                                last.tok == tok && last.column + last.len == start
+                                last.tok == *tok && last.column + last.len == start
                             }) {
                                 last.len += kept;
                             } else {
-                                segments.push(Segment { column: start, len: kept, tok });
+                                segments.push(Segment { column: start, len: kept, tok: *tok });
                             }
                         }
                     }
@@ -433,5 +452,15 @@ mod tests {
         assert_eq!(cache.rows.len(), 2);
         assert!(cache.rows[1].segments.iter().any(|s| s.tok == Tok::Global));
         assert!(cache.rows[1].segments.iter().any(|s| s.tok == Tok::Str));
+    }
+
+    #[test]
+    fn long_comments_keep_their_token_identity_across_rows() {
+        let text = "--[[\nlocal not_code = 1\n]]\nprint(\"ok\")";
+        let find = FindReplaceState::default();
+        let mut cache = MinimapCache::default();
+        cache.sync(text, &[], None, &find, 400.0);
+        assert!(cache.rows[1].segments.iter().all(|s| s.tok == Tok::Comment));
+        assert!(cache.rows[3].segments.iter().any(|s| s.tok == Tok::Global));
     }
 }
