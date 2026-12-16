@@ -649,7 +649,8 @@ fn console_contents(ed: &mut Editor, ui: &mut egui::Ui, script: Ref, pal: &Theme
                 let label = if compact { egui::Label::new(rich).truncate() } else { egui::Label::new(rich).wrap() };
                 let response = ui.add(label.sense(sense));
                 if let Some(line_no) = line.line {
-                    if ui_contains_rect(ui, &response.rect) {
+                    let clip = ui.clip_rect();
+                    if clip.min.y <= response.rect.min.y && clip.max.y >= response.rect.max.y {
                         ed.ui_rects.insert("script.console.diagnostic", response.rect);
                     }
                     let response = response.on_hover_text(format!("Go to line {line_no}"));
