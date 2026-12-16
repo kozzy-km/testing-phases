@@ -109,6 +109,11 @@ impl Editor {
         if self.game.is_playing() {
             return;
         }
+        // Play owns the live game VM. Cancel any synchronous editor worker
+        // immediately (the Play branch returns before the editor's polling),
+        // and never leave a travelling fullscreen overlay above the client.
+        self.stop_editor_run();
+        self.cancel_script_fullscreen_transition();
         if self.defer_play_until_loaded(mode) {
             return;
         }

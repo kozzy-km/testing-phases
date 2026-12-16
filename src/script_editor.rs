@@ -11,8 +11,18 @@ use egui::{Color32, FontId, RichText, Stroke, Vec2};
 use rbx_dom_weak::types::{Ref, Variant};
 
 use crate::app::Editor;
-use crate::icons;
 use rustudio_engine::runtime;
+
+mod chrome;
+mod fullscreen;
+mod minimap;
+mod run;
+
+use chrome::{apply_history, ChromeAction, HistoryAction, ScriptChrome};
+use fullscreen::FullscreenState;
+use minimap::MinimapCache;
+pub(crate) use run::RunPhase;
+use run::ScriptRunState;
 
 const KEYWORDS: &[&str] = &[
     "and", "break", "const", "continue", "do", "else", "elseif", "end", "false", "for",
@@ -227,94 +237,17 @@ fn outline_panel(ui: &mut egui::Ui, symbols: &[ScriptSymbol], pal: &crate::studi
         });
 }
 
-/// The minimap strip: fixed-width overview of the whole file. Click /
-/// drag to jump the editor's scroll. Returns the requested content offset
-/// in pixels, if any.
-fn minimap_panel(
-    ui: &mut egui::Ui,
-    width: f32,
-    text: &str,
-    symbols: &[ScriptSymbol],
-    error_line: Option<usize>,
-    content_h: f32,
-    view_h: f32,
-    offset: f32,
-    pal: &crate::studio_ui::theme::ThemePalette,
-) -> Option<f32> {
-    let h = ui.available_height();
-    let (rect, resp) = ui.allocate_exact_size(egui::vec2(width, h), egui::Sense::click_and_drag());
-    let p = ui.painter();
-    p.rect_filled(rect, 0.0, pal.script_gutter);
-    p.line_segment([rect.left_top(), rect.left_bottom()], Stroke::new(1.0, pal.border_subtle));
-
-    let decl_lines: std::collections::HashSet<usize> = symbols.iter().map(|s| s.line).collect();
-    let lines = text.lines().count().max(1);
-    let line_px = h / lines as f32;
-    // At most ~2000 bars; beyond that, sample lines.
-    let stride = (lines / 2000).max(1);
-    for (i, line) in text.lines().enumerate().step_by(stride) {
-        let t = line.trim_end();
-        if t.trim().is_empty() {
-            continue;
-        }
-        let y = rect.top() + i as f32 * line_px;
-        if y >= rect.bottom() {
-            break;
-        }
-        let indent = t.len() - t.trim_start().len();
-        let x = rect.left() + 6.0 + (indent as f32 / 4.0).min(6.0) * 3.0;
-        let len = (t.trim_start().chars().count() as f32 / 90.0).clamp(0.04, 1.0);
-        let wbar = (rect.width() - 12.0 - (x - rect.left())).max(2.0) * len;
-        let h_bar = line_px.max(1.0).min(3.0);
-        let c = if decl_lines.contains(&(i + 1)) {
-            Color32::from_rgba_unmultiplied(pal.accent.r(), pal.accent.g(), pal.accent.b(), 150)
-        } else {
-            Color32::from_rgba_unmultiplied(pal.text_muted.r(), pal.text_muted.g(), pal.text_muted.b(), 110)
-        };
-        p.rect_filled(egui::Rect::from_min_size(egui::pos2(x, y), egui::vec2(wbar, h_bar)), 0.0, c);
-    }
-    if let Some(el) = error_line {
-        let y = (el.saturating_sub(1) as f32 * line_px).clamp(0.0, (h - 2.0).max(0.0));
-        p.rect_filled(
-            egui::Rect::from_min_size(egui::pos2(rect.left() + 2.0, rect.top() + y), egui::vec2(rect.width() - 4.0, 2.0)),
-            0.0,
-            pal.danger,
-        );
-    }
-    // The viewport indicator.
-    if content_h > view_h + 1.0 {
-        let vf = (view_h / content_h).clamp(0.05, 1.0);
-        let tf = (offset / content_h).clamp(0.0, 1.0 - vf);
-        let vy = rect.top() + tf * h;
-        let vh = (vf * h).max(14.0).min(h);
-        p.rect_filled(
-            egui::Rect::from_min_size(egui::pos2(rect.left() + 1.5, vy), egui::vec2(rect.width() - 3.0, vh)),
-            4.0,
-            Color32::from_rgba_unmultiplied(pal.accent.r(), pal.accent.g(), pal.accent.b(), 32),
-        );
-        p.rect_stroke(
-            egui::Rect::from_min_size(egui::pos2(rect.left() + 1.5, vy), egui::vec2(rect.width() - 3.0, vh)),
-            4.0,
-            Stroke::new(1.0, Color32::from_rgba_unmultiplied(pal.accent.r(), pal.accent.g(), pal.accent.b(), 90)),
-            egui::StrokeKind::Inside,
-        );
-    }
-    let mut target = None;
-    if (resp.clicked() || resp.dragged()) && content_h > view_h + 1.0 {
-        if let Some(pos) = resp.interact_pointer_pos() {
-            let frac = ((pos.y - rect.top()) / h).clamp(0.0, 1.0);
-            let max_off = (content_h - view_h).max(0.0);
-            let t = (frac * content_h - view_h * 0.5).clamp(0.0, max_off);
-            target = Some(t);
-        }
-    }
-    target
+/// Legacy four-space fixtures for the pure editing tests.
+#[cfg(test)]
+fn indent_lines(text: &str, start: usize, end: usize, dedent: bool) -> (String, usize, usize) {
+    indent_lines_with(text, start, end, dedent, "    ")
 }
 
 /// Indent (`dedent = false`) / outdent the lines `start..end` spans (char
-/// indices) by one 4-space stop. Returns (new text, new start, new end) in
-/// char indices. Blank lines are not padded when indenting.
-fn indent_lines(text: &str, start: usize, end: usize, dedent: bool) -> (String, usize, usize) {
+/// indices) by `unit`. Returns (new text, new start, new end) in char indices.
+/// Blank lines are not padded when indenting.
+fn indent_lines_with(text: &str, start: usize, end: usize, dedent: bool, unit: &str) -> (String, usize, usize) {
+    let unit_width = unit.chars().count().max(1);
     let total_chars = text.chars().count();
     let lo = start.min(end).min(total_chars);
     let hi = start.max(end).min(total_chars);
@@ -345,22 +278,24 @@ fn indent_lines(text: &str, start: usize, end: usize, dedent: bool) -> (String, 
             continue;
         }
         if dedent {
-            let lead = line.bytes().take_while(|&b| b == b' ').count();
-            let n = lead.min(4);
-            if n > 0 {
-                out.push(line[n..].to_string());
-                removed[i] = n;
+            let removed_chars: usize = if line.starts_with('\t') {
+                1
+            } else {
+                line.chars().take(unit_width).take_while(|&c| c == ' ').count()
+            };
+            if removed_chars > 0 {
+                let byte_cut = line.char_indices().nth(removed_chars).map_or(line.len(), |(i, _)| i);
+                out.push(line[byte_cut..].to_string());
+                removed[i] = removed_chars;
             } else {
                 out.push(line.to_string());
             }
+        } else if line.trim().is_empty() {
+            // Leave visually-blank lines untouched.
+            out.push(line.to_string());
         } else {
-            if line.trim().is_empty() {
-                // Leave visually-blank lines untouched.
-                out.push(line.to_string());
-            } else {
-                out.push(format!("    {line}"));
-                added[i] = 4;
-            }
+            out.push(format!("{unit}{line}"));
+            added[i] = unit_width;
         }
     }
     let new_text = out.join("\n");
@@ -700,6 +635,16 @@ fn apply_auto_edit(
     new_text: &str,
     new_cursor: usize,
 ) -> Option<(String, usize)> {
+    apply_auto_edit_with_unit(prev_text, prev_cursor, new_text, new_cursor, &editor_indent_unit())
+}
+
+fn apply_auto_edit_with_unit(
+    prev_text: &str,
+    prev_cursor: usize,
+    new_text: &str,
+    new_cursor: usize,
+    indent_unit: &str,
+) -> Option<(String, usize)> {
     let prev_chars: Vec<char> = prev_text.chars().collect();
     let mut new_chars: Vec<char> = new_text.chars().collect();
 
@@ -747,8 +692,6 @@ fn apply_auto_edit(
                 .chars()
                 .take_while(|c| *c == ' ' || *c == '\t')
                 .collect();
-            let indent_unit = if parent_indent.contains('\t') { "\t" } else { "    " };
-
             if let Some(closer) = line_block_closer(&prev_line) {
                 let (end_bal, repeat_bal) = block_balance(new_text);
                 let unbalanced = match closer {
@@ -1281,6 +1224,140 @@ struct FindReplaceState {
     focus_replace: bool,
 }
 
+fn find_disclosure(ui: &mut egui::Ui, find: &mut FindReplaceState) {
+    let arrow = if find.show_replace { "▾" } else { "▸" };
+    if ui
+        .add(egui::Button::new(arrow).corner_radius(egui::CornerRadius::same(8)).min_size(egui::vec2(28.0, 30.0)))
+        .on_hover_text("Toggle Replace (Ctrl+H)")
+        .clicked()
+    {
+        find.show_replace = !find.show_replace;
+        if find.show_replace {
+            find.focus_replace = true;
+        }
+    }
+}
+
+/// Conservative height budget of the Find/Replace card at `width`, mirroring
+/// the row split in `contents` below and including frame padding + row gaps.
+fn find_card_budget(ui: &egui::Ui, find: &FindReplaceState, width: f32) -> f32 {
+    let compact = width < 600.0;
+    let inline_nav = !compact || width >= 360.0;
+    let mut rows = 1 + usize::from(compact && !inline_nav);
+    if find.show_replace {
+        rows += 1 + usize::from(width < 340.0);
+    }
+    let row_h = ui.spacing().interact_size.y.max(32.0);
+    rows as f32 * row_h + rows.saturating_sub(1) as f32 * 4.0 + 10.0
+}
+
+/// In short landscape the central leaf can be shorter than toolbar + Find/
+/// Replace + one code row. When the Studio dock already reserves a lower lane
+/// (usually Output), park the card there as a foreground sheet anchored by its
+/// bottom edge so egui grows it upwards from its measured size and no code row
+/// is covered. `run.rs` uses the same predicate to yield that lane to Find.
+pub(crate) fn find_short_sheet_anchor(
+    ui: &egui::Ui,
+    find: &FindReplaceState,
+    short_docked: bool,
+) -> Option<egui::Pos2> {
+    if !short_docked || !find.open {
+        return None;
+    }
+    let dock = ui.available_rect_before_wrap();
+    let budget = find_card_budget(ui, find, dock.width());
+    // Inline mode must still leave 28 pt of code plus inter-card spacing.
+    if ui.available_height() >= budget + 36.0 {
+        return None;
+    }
+    let screen = ui.ctx().content_rect();
+    let lane = screen.bottom() - dock.bottom() - 8.0;
+    if lane < 56.0 || budget > lane {
+        return None;
+    }
+    Some(egui::pos2(dock.left(), screen.bottom() - 4.0))
+}
+
+/// `(query changed, Enter navigation, Escape)`.
+fn find_query_edit(ui: &mut egui::Ui, find: &mut FindReplaceState, id: egui::Id, width: f32) -> (egui::Rect, bool, Option<isize>, bool) {
+    let mut changed = false;
+    let mut jump = None;
+    let mut escape = false;
+    let response = ui.add(
+        egui::TextEdit::singleline(&mut find.query)
+            .id(id)
+            .hint_text("Find…")
+            .desired_width(width.max(96.0)),
+    );
+    if find.focus_find {
+        ui.ctx().memory_mut(|m| m.request_focus(id));
+        find.focus_find = false;
+    }
+    if response.changed() {
+        changed = true;
+    }
+    if response.lost_focus() {
+        let (enter, shift, esc) = ui.input(|i| {
+            (i.key_pressed(egui::Key::Enter), i.modifiers.shift, i.key_pressed(egui::Key::Escape))
+        });
+        if esc {
+            escape = true;
+        } else if enter {
+            jump = Some(if shift { -1 } else { 1 });
+            ui.ctx().memory_mut(|m| m.request_focus(id));
+        }
+    }
+    (response.rect, changed, jump, escape)
+}
+
+/// `(match case changed, previous/next match)`.
+fn find_nav_controls(ui: &mut egui::Ui, find: &mut FindReplaceState, match_count: usize) -> (bool, Option<isize>) {
+    let pal = crate::studio_ui::theme::current();
+    let mut case_changed = false;
+    let mut jump = None;
+    let mc_btn = if find.match_case {
+        egui::Button::new(RichText::new("Aa").small().strong().color(pal.text_on_accent)).fill(pal.accent)
+    } else {
+        egui::Button::new(RichText::new("Aa").small().color(pal.text)).fill(pal.pill_bg)
+    };
+    if ui.add(mc_btn.min_size(egui::vec2(32.0, 30.0))).on_hover_text("Match Case").clicked() {
+        find.match_case = !find.match_case;
+        case_changed = true;
+    }
+    let count_text = if find.query.is_empty() {
+        String::new()
+    } else if match_count == 0 {
+        "0 of 0".to_string()
+    } else {
+        format!("{} of {}", find.active_match + 1, match_count)
+    };
+    if !count_text.is_empty() {
+        let color = if match_count == 0 { pal.danger } else { pal.text_dim };
+        ui.label(RichText::new(count_text).small().color(color));
+    }
+    if ui
+        .add_enabled(match_count > 0, egui::Button::new("◀").corner_radius(egui::CornerRadius::same(8)).min_size(egui::vec2(30.0, 30.0)))
+        .on_hover_text("Previous Match (Shift+Enter)")
+        .clicked()
+    {
+        jump = Some(-1);
+    }
+    if ui
+        .add_enabled(match_count > 0, egui::Button::new("▶").corner_radius(egui::CornerRadius::same(8)).min_size(egui::vec2(30.0, 30.0)))
+        .on_hover_text("Next Match (Enter)")
+        .clicked()
+    {
+        jump = Some(1);
+    }
+    (case_changed, jump)
+}
+
+fn find_close_button(ui: &mut egui::Ui) -> bool {
+    ui.add(egui::Button::new("✕").corner_radius(egui::CornerRadius::same(8)).min_size(egui::vec2(28.0, 30.0)))
+        .on_hover_text("Close (Esc)")
+        .clicked()
+}
+
 #[derive(Default, Clone)]
 struct GotoLineState {
     open: bool,
@@ -1307,9 +1384,14 @@ pub struct ScriptBuf {
     goto_bar: GotoLineState,
     /// Pending toggle-comment action triggered externally (e.g. from menu bar).
     pending_toggle_comment: bool,
+    /// Cached syntax-shaped minimap rows, rebuilt only when text/find changes.
+    minimap: MinimapCache,
+    /// TextEdit-local history availability cached for this exact source.
+    history_text: Option<String>,
+    can_undo: bool,
+    can_redo: bool,
 }
 
-#[derive(Default)]
 pub struct ScriptTabs {
     pub bufs: HashMap<Ref, ScriptBuf>,
     /// Lines (1-based) to put the cursor on and scroll to once the tab
@@ -1344,6 +1426,34 @@ pub struct ScriptTabs {
     /// A vertical scroll offset to force on the editor scroll area next
     /// frame (set by minimap click / drag).
     pub minimap_jump: Option<f32>,
+    /// Isolated Run script / selection worker and its inline Console.
+    pub(super) run: ScriptRunState,
+    /// Docked ↔ fullscreen frame travel (not persisted).
+    pub(super) fullscreen: FullscreenState,
+}
+
+impl Default for ScriptTabs {
+    fn default() -> Self {
+        Self {
+            bufs: HashMap::new(),
+            goto: HashMap::new(),
+            maximized: None,
+            script_portrait: false,
+            last_applied_portrait: None,
+            portrait_select_mode: false,
+            portrait_slider_norm: 0.0,
+            portrait_slide_accum: 0.0,
+            portrait_slider_rect: None,
+            portrait_queued_events: Vec::new(),
+            portrait_bar_keep_kb: false,
+            portrait_bar_keep_kb_frames: 0,
+            outline_open: false,
+            minimap_open: true,
+            minimap_jump: None,
+            run: ScriptRunState::default(),
+            fullscreen: FullscreenState::default(),
+        }
+    }
 }
 
 impl ScriptTabs {
@@ -1415,94 +1525,21 @@ impl Editor {
 
     /// Explicitly sets or clears fullscreen Script Editor mode.
     pub fn set_script_maximized(&mut self, script: Option<Ref>) {
+        self.cancel_script_fullscreen_transition();
         self.scripts.maximized = script;
     }
 
-    /// Renders the maximized Script Editor filling the provided `ui` (typically
-    /// a fullscreen `CentralPanel` in `src/app.rs`). Returns `true` if a
-    /// maximized script was rendered.
-    pub fn maximized_script_ui(&mut self, ui: &mut egui::Ui) -> bool {
-        let Some(r) = self.maximized_script() else {
-            if self.game.play.is_none() {
-                self.scripts.maximized = None;
-            }
-            return false;
-        };
-        self.script_tab_ui(ui, r);
-        true
-    }
-
-    /// Renders the slim status bar as a bottom panel of the provided `ui`
-    /// (the root of the window for the maximized Script Editor, a docked
-    /// panel's own ui otherwise): caret position on the left, document facts
-    /// on the right. Reads the TextEdit state before this frame's edit lands,
-    /// so the caret can lag by a frame — gentle.
+    /// Renders the floating status card inside both docked and fullscreen
+    /// layouts. Safe-area space is reserved by the root app on Android.
     pub fn script_status_bar_ui(
         &mut self,
         ui: &mut egui::Ui,
         r: Ref,
         editor_id: egui::Id,
-        class: &str,
+        _class: &str,
         pal: &crate::studio_ui::theme::ThemePalette,
     ) {
-        let Some(buf) = self.scripts.bufs.get(&r) else { return };
-        let cursor_idx = egui::TextEdit::load_state(ui.ctx(), editor_id)
-            .and_then(|st| st.cursor.char_range())
-            .map(|cr| cr.primary.index.0);
-        let (line_no, col_no, total_lines) = match cursor_idx {
-            Some(idx) => {
-                let mut line = 1usize;
-                let mut col = 1usize;
-                for (pos, ch) in buf.text.chars().enumerate() {
-                    if pos >= idx {
-                        break;
-                    }
-                    if ch == '\n' {
-                        line += 1;
-                        col = 1;
-                    } else {
-                        col += 1;
-                    }
-                }
-                (line, col, buf.text.split('\n').count().max(1))
-            }
-            None => (1, 1, buf.text.split('\n').count().max(1)),
-        };
-        egui::Panel::bottom(egui::Id::new(("script_status_bar", r)))
-            .exact_size(32.0)
-            .frame(
-                egui::Frame::new()
-                    .fill(pal.script_gutter)
-                    .stroke(Stroke::new(1.0, pal.border_subtle))
-                    .inner_margin(egui::Margin::symmetric(8, 6)),
-            )
-            .show(ui, |ui| {
-                ui.spacing_mut().item_spacing.x = 4.0;
-                ui.horizontal(|ui| {
-                    ui.label(
-                        RichText::new(format!("Ln {line_no}, Col {col_no}"))
-                            .monospace()
-                            .size(11.0)
-                            .color(pal.text_dim),
-                    );
-                    ui.separator();
-                    ui.label(
-                        RichText::new(format!("{total_lines} lines")).size(10.0).color(pal.text_dim),
-                    );
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.spacing_mut().item_spacing.x = 4.0;
-                        ui.label(
-                            RichText::new(class).size(10.0).color(pal.text_dim),
-                        );
-                        ui.separator();
-                        ui.label(
-                            RichText::new(if buf.error.is_some() { "●  errors" } else { "●  clean" })
-                                .size(10.0)
-                                .color(if buf.error.is_some() { pal.danger } else { pal.success }),
-                        );
-                    });
-                });
-            });
+        self.status_bar_ui(ui, r, editor_id, pal, self.maximized_script() == Some(r));
     }
 
     /// Returns whether the user prefers Portrait orientation while scripting.
@@ -1560,6 +1597,10 @@ impl Editor {
                 find: FindReplaceState::default(),
                 goto_bar: GotoLineState::default(),
                 pending_toggle_comment: false,
+            minimap: MinimapCache::default(),
+            history_text: None,
+            can_undo: false,
+            can_redo: false,
             },
         );
     }
@@ -1605,6 +1646,20 @@ impl Editor {
     }
 
     pub fn script_tab_ui(&mut self, ui: &mut egui::Ui, r: Ref) {
+        let docked_rect = ui.max_rect();
+        self.note_docked_script_rect(r, docked_rect);
+        if self.is_script_travelling(r) {
+            self.ensure_script_buf(r);
+            let pal = crate::studio_ui::theme::current();
+            ui.painter().rect_filled(docked_rect, 0.0, pal.canvas);
+            ui.allocate_rect(docked_rect, egui::Sense::hover());
+            return;
+        }
+        self.script_tab_ui_with_chrome(ui, r, ScriptChrome::Docked);
+    }
+
+    pub(super) fn script_tab_ui_with_chrome(&mut self, ui: &mut egui::Ui, r: Ref, chrome: ScriptChrome) {
+        let docked_origin = ui.max_rect();
         self.live_draft_toolbar(ui, r);
         let Some(inst) = self.game.doc.dom.get_by_ref(r) else {
             ui.add_space(12.0);
@@ -1618,6 +1673,8 @@ impl Editor {
             _ => String::new(),
         };
         let full_name = self.full_name(r);
+        let editor_id = egui::Id::new(("script_text", r));
+        let keep_chrome_focus = chrome_click_keeps_text_focus(ui.ctx(), &self.ui_rects, r, editor_id);
         let follow_live_source = self.live_script_has_draft(r) == Some(false);
         // A tab on screen is an open ScriptEditorService document.
         if !crate::plugin_host::script_docs::is_open(r) {
@@ -1636,8 +1693,11 @@ impl Editor {
             find: FindReplaceState::default(),
             goto_bar: GotoLineState::default(),
             pending_toggle_comment: false,
+            minimap: MinimapCache::default(),
+            history_text: None,
+            can_undo: false,
+            can_redo: false,
         });
-        let editor_id = egui::Id::new(("script_text", r));
         let goto = self.scripts.goto.get(&r).copied();
         let find_id = egui::Id::new(("script_find_input", r));
         let replace_id = egui::Id::new(("script_replace_input", r));
@@ -1687,49 +1747,111 @@ impl Editor {
             }
         }
 
-        let is_maximized = self.scripts.maximized == Some(r);
+        let is_maximized = chrome.fullscreen() > 0.5;
         let is_portrait = self.scripts.script_portrait;
-        let mut toggle_maximize = false;
-        let mut toggle_portrait = false;
+        let short_docked = matches!(chrome, ScriptChrome::Docked) && ui.ctx().viewport_rect().height() < 500.0;
+        if short_docked {
+            ui.spacing_mut().item_spacing.y = 4.0;
+        }
+        let pal = crate::studio_ui::theme::current();
 
-        // A slim status bar pinned to the bottom edge: caret position on the
-        // left, document facts on the right. Reads the TextEdit state before
-        // this frame's edit lands, so the caret can lag by a frame — gentle.
-        // The maximized Script Editor renders it on the root instead (its
-        // child frame overflows below the screen on edge-to-edge Android).
-        if self.scripts.maximized != Some(r) {
-            let pal = crate::studio_ui::theme::current();
-            self.script_status_bar_ui(ui, r, editor_id, &class, &pal);
+        // Bottom-up allocation keeps every card inside the available rect,
+        // including when Android's IME shrinks the viewport. In short landscape
+        // an open Console/Find/Outline owns the auxiliary lane; its header and
+        // More > Settings replace the separate status strip so code never
+        // collapses to zero rows. Settled fullscreen keeps the full status bar.
+        let fold_status = short_docked
+            && (self.scripts.run.open
+                || self.scripts.outline_open
+                || self.scripts.bufs.get(&r).is_some_and(|b| b.find.open));
+        if fold_status {
+            for key in ["script.status", "script.settings", "script.language"] {
+                self.ui_rects.remove(key);
+            }
+        } else {
+            self.status_bar_ui(ui, r, editor_id, &pal, is_maximized);
+        }
+        self.script_console_ui(ui, r, &pal, is_maximized, short_docked);
+        let chrome_action = self.script_editor_chrome(ui, r, editor_id, &class, &full_name, chrome);
+        if chrome_action.close_find {
+            self.scripts.bufs.get_mut(&r).is_some_and(|b| {
+                b.find.open = false;
+                true
+            });
+        }
+        match chrome_action.find {
+            Some(true) => self.scripts.open_replace(r),
+            Some(false) => self.scripts.open_find(r),
+            None => {}
+        }
+        if chrome_action.reload {
+            if let Some(b) = self.scripts.bufs.get_mut(&r) {
+                b.text = source.clone();
+                b.last_doc_source = source.clone();
+                b.error = None;
+                b.checked = None;
+                b.ac.open = false;
+                b.history_text = None;
+            }
+            if let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), editor_id) {
+                state.set_undoer(Default::default());
+                state.store(ui.ctx(), editor_id);
+            }
         }
 
-        let pal = crate::studio_ui::theme::current();
         let Some(buf) = self.scripts.bufs.get_mut(&r) else { return };
+        if chrome_action.find.is_some() {
+            if let Some(cr) = egui::TextEdit::load_state(ui.ctx(), editor_id).and_then(|st| st.cursor.char_range()) {
+                if !cr.is_empty() {
+                    let [lo, hi] = cr.sorted_cursors();
+                    let chars: Vec<char> = buf.text.chars().collect();
+                    let selected: String = chars[lo.index.0.min(chars.len())..hi.index.0.min(chars.len())].iter().collect();
+                    if !selected.is_empty() && !selected.contains('\n') {
+                        buf.find.query = selected;
+                        buf.find.active_match = 0;
+                    }
+                }
+            }
+        }
 
         // Symbol Outline (right column): declarations in the open script,
-        // click a row to jump. Toggled from the toolbar.
-        let want_symbols = self.scripts.outline_open || self.scripts.minimap_open;
+        // click a row to jump. It shrinks with narrow docked/portrait layouts.
+        let minimap_visible = self.scripts.minimap_open && ui.available_width() >= 500.0;
+        let want_symbols = self.scripts.outline_open || minimap_visible;
         let symbols = if want_symbols { scan_symbols(&buf.text) } else { Vec::new() };
         let mut outline_jump: Option<usize> = None;
         let mut close_outline = false;
         if self.scripts.outline_open {
-            egui::Panel::right(egui::Id::new(("script_outline", r)))
-                .exact_size(230.0)
+            let narrow_outline = ui.available_width() < 560.0;
+            let outline_side_panel = if narrow_outline {
+                let h = if short_docked {
+                    (ui.available_height() * 0.30).clamp(64.0, 104.0)
+                } else {
+                    (ui.available_height() * 0.30).clamp(104.0, 168.0)
+                };
+                egui::Panel::top(egui::Id::new(("script_outline", r))).exact_size(h)
+            } else {
+                let outline_w = (ui.available_width() * 0.36).clamp(164.0, 230.0);
+                egui::Panel::right(egui::Id::new(("script_outline", r))).exact_size(outline_w)
+            };
+            outline_side_panel
                 .frame(
                     egui::Frame::new()
-                        .fill(pal.script_gutter)
+                        .fill(pal.chrome)
                         .stroke(Stroke::new(1.0, pal.border_subtle))
-                        .inner_margin(egui::Margin::same(6)),
+                        .corner_radius(egui::CornerRadius::same(14))
+                        .inner_margin(egui::Margin::same(8)),
                 )
                 .show(ui, |ui| {
                     ui.spacing_mut().item_spacing.y = 6.0;
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 5.0;
                         let ic = ui.allocate_exact_size(Vec2::new(16.0, 16.0), egui::Sense::hover()).0;
-                        crate::plush::paint(ui.painter(), ic.shrink(1.0), "list-tree", pal.text_dim);
-                        ui.label(RichText::new("Outline").size(11.0).strong().color(pal.text_dim));
+                        crate::plush::paint(ui.painter(), ic, "list-tree", pal.accent);
+                        ui.label(RichText::new("Outline").size(11.0).strong().color(pal.text));
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             let x = ui
-                                .add(egui::Button::new(RichText::new("×").size(13.0).color(pal.text_dim)).frame(false).min_size(egui::vec2(20.0, 20.0)))
+                                .add(egui::Button::new(RichText::new("×").size(14.0).color(pal.text_dim)).frame(false).min_size(egui::vec2(28.0, 28.0)))
                                 .on_hover_text("Hide outline");
                             if x.clicked() {
                                 close_outline = true;
@@ -1741,104 +1863,57 @@ impl Editor {
                 });
         }
 
-        // Top toolbar: identity + quiet syntax status + Fullscreen / Portrait / Find.
-        egui::Frame::new()
-            .fill(pal.bar)
-            .inner_margin(egui::Margin::symmetric(10, 6))
-            .show(ui, |ui| {
-        ui.horizontal(|ui| {
-            icons::class_icon(ui, &class, 16.0);
-            // The breadcrumb in its own soft pill so it reads as a location, not a word.
+        if !buf.plugin_diags.is_empty() {
+            let all = buf.plugin_diags.iter().map(|(line, msg)| format!("Line {line}: {msg}")).collect::<Vec<_>>().join("\n");
             egui::Frame::new()
-                .fill(pal.pill_bg)
-                .corner_radius(egui::CornerRadius::same(255))
-                .inner_margin(egui::Margin::symmetric(10, 3))
+                .fill(pal.danger.gamma_multiply(0.07))
+                .corner_radius(egui::CornerRadius::same(10))
+                .inner_margin(egui::Margin::symmetric(9, 5))
                 .show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 6.0;
-                        ui.label(RichText::new(&full_name).small().strong().color(pal.text));
-                        ui.label(
-                            RichText::new(format!("· {} lines", buf.text.lines().count().max(1)))
-                                .small()
-                                .color(pal.text_dim),
-                        );
+                    ui.horizontal_wrapped(|ui| {
+                        for (line, msg) in buf.plugin_diags.iter().take(2) {
+                            ui.label(RichText::new(format!("⚠ {line}: {msg}")).small().color(pal.danger));
+                        }
+                        if buf.plugin_diags.len() > 2 {
+                            ui.label(RichText::new(format!("+{} more", buf.plugin_diags.len() - 2)).small().color(pal.text_muted))
+                                .on_hover_text(all);
+                        }
                     });
                 });
-            match &buf.error {
-                Some((_, msg)) => {
-                    // One quiet chip; the ⚠ stays but dimmed, text is the message.
-                    egui::Frame::new()
-                        .fill(Color32::from_rgba_unmultiplied(pal.danger.r(), pal.danger.g(), pal.danger.b(), 26))
-                        .corner_radius(egui::CornerRadius::same(255))
-                        .inner_margin(egui::Margin::symmetric(10, 3))
-                        .show(ui, |ui| {
-                            ui.label(RichText::new(format!("⚠ {msg}")).small().color(pal.danger));
-                        });
-                }
-                None => {
-                    // A calm dot instead of shouting "no syntax errors".
-                    ui.label(RichText::new("●").size(10.0).color(pal.success))
-                        .on_hover_text("no syntax errors");
-                }
-            }
-
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                // Keep buttons clear of rounded phone corners / nav bar edge.
-                if cfg!(target_os = "android") {
-                    ui.add_space(16.0);
-                }
-                ui.spacing_mut().item_spacing.x = 6.0;
-                let btn_h = if cfg!(target_os = "android") { 34.0 } else { 27.0 };
-                let btn_w = 42.0_f32;
-                let icon_btn = |ui: &mut egui::Ui, name: &str, active: bool, hover: &str| -> egui::Response {
-                    let r = ui.add(
-                        egui::Button::new(RichText::new(" "))
-                            .fill(if active { pal.accent } else { pal.pill_bg })
-                            .corner_radius(egui::CornerRadius::same(255))
-                            .min_size(egui::vec2(btn_w, btn_h)),
-                    );
-                    let c = if active { pal.text_on_accent } else { pal.text };
-                    crate::plush::paint(ui.painter(), r.rect.shrink((btn_h - 18.0) * 0.5), name, c);
-                    r.on_hover_text(hover)
-                };
-                if icon_btn(ui, if is_maximized { "arrows-minimize" } else { "arrows-maximize" }, is_maximized, if is_maximized { "Exit fullscreen" } else { "Maximize Script Editor" }).clicked() {
-                    toggle_maximize = true;
-                }
-                if icon_btn(ui, "rotate", is_portrait, if is_portrait { "Switch to Landscape" } else { "Switch to Portrait" }).clicked() {
-                    toggle_portrait = true;
-                }
-                let wrap_now = crate::studio_settings::flag("Studio", "Text Wrapping", false);
-                if icon_btn(ui, "wrap-text", wrap_now, "Text wrapping").clicked() {
-                    crate::studio_settings::set("Studio", "Text Wrapping", crate::studio_settings::Val::Bool(!wrap_now));
-                }
-                if icon_btn(ui, "list-tree", self.scripts.outline_open, "Symbol outline").clicked() {
-                    self.scripts.outline_open = !self.scripts.outline_open;
-                }
-                if icon_btn(ui, "minimap", self.scripts.minimap_open, "Minimap").clicked() {
-                    self.scripts.minimap_open = !self.scripts.minimap_open;
-                }
-                if icon_btn(ui, "search", buf.find.open, "Find & Replace (Ctrl+F / Ctrl+H)").clicked() {
-                    if buf.find.open {
-                        buf.find.open = false;
-                    } else {
-                        buf.find.open = true;
-                        buf.find.show_replace = true;
-                        buf.find.focus_find = true;
-                        buf.goto_bar.open = false;
-                        buf.ac.open = false;
-                    }
-                }
-            });
-        });
-        });
-
-        for (line, msg) in &buf.plugin_diags {
-            ui.label(RichText::new(format!("⚠ line {line}: {msg}")).small().color(pal.danger));
+            ui.add_space(4.0);
         }
-        ui.separator();
+        ui.add_space(if short_docked { 2.0 } else { 5.0 });
 
         let mut changed = false;
         let mut doc_undo_label: Option<&'static str> = None;
+        if let Some(history) = chrome_action.history {
+            if apply_history(ui.ctx(), editor_id, buf, history) {
+                changed = true;
+                doc_undo_label = Some(match history {
+                    HistoryAction::Undo => "Undo script edit",
+                    HistoryAction::Redo => "Redo script edit",
+                });
+            }
+        }
+        if chrome_action.format {
+            let formatted = crate::studio_actions::format_luau_source(&buf.text, &editor_indent_unit());
+            if formatted != buf.text {
+                if let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), editor_id) {
+                    let range = state.cursor.char_range().unwrap_or_else(|| egui::text::CCursorRange::one(egui::text::CCursor::new(0)));
+                    let mut undoer = state.undoer();
+                    undoer.add_undo(&(range, buf.text.clone()));
+                    state.set_undoer(undoer);
+                    state.store(ui.ctx(), editor_id);
+                }
+                buf.text = formatted;
+                buf.edited = Instant::now();
+                buf.checked = None;
+                buf.ac.open = false;
+                buf.history_text = None;
+                changed = true;
+                doc_undo_label = Some("Format Document");
+            }
+        }
         let mut goto = goto;
         let mut scroll_to_line: Option<usize> = goto;
         if outline_jump.is_some() && scroll_to_line.is_none() {
@@ -1849,6 +1924,7 @@ impl Editor {
         }
         let mut select_char_range: Option<(usize, usize)> = None;
         let mut do_toggle_comment = std::mem::take(&mut buf.pending_toggle_comment);
+        let mut keyboard_run: Option<run::RunRequest> = None;
 
         // In-editor keyboard shortcuts (Ctrl+F, Ctrl+H, Ctrl+G, Ctrl+/, Esc).
         if any_script_focus || is_maximized {
@@ -1856,6 +1932,8 @@ impl Editor {
             let sc_replace = egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::H);
             let sc_goto = egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::G);
             let sc_comment = egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::Slash);
+            let sc_run_script = egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::Enter);
+            let sc_run_selection = egui::KeyboardShortcut::new(egui::Modifiers::COMMAND.plus(egui::Modifiers::SHIFT), egui::Key::Enter);
 
             let prefill_selection = |ctx: &egui::Context, buf: &mut ScriptBuf| {
                 if let Some(st) = egui::TextEdit::load_state(ctx, editor_id) {
@@ -1898,6 +1976,10 @@ impl Editor {
                 buf.goto_bar.input.clear();
                 buf.goto_bar.focus_input = true;
                 buf.ac.open = false;
+            } else if ui.input_mut(|i| i.consume_shortcut(&sc_run_selection)) {
+                keyboard_run = Some(run::RunRequest::Selection);
+            } else if ui.input_mut(|i| i.consume_shortcut(&sc_run_script)) {
+                keyboard_run = Some(run::RunRequest::Script);
             } else if ui.input_mut(|i| i.consume_shortcut(&sc_comment)) {
                 do_toggle_comment = true;
             } else if !buf.ac.open
@@ -1960,143 +2042,171 @@ impl Editor {
             let mut close_find = false;
             let mut query_changed = false;
 
-            egui::Frame::new()
-                .fill(pal.bar)
-                .stroke(Stroke::new(1.0, pal.border))
-                .corner_radius(egui::CornerRadius::same(12))
-                .inner_margin(egui::Margin::symmetric(10, 6))
-                .show(ui, |ui| {
+            let find_width = ui.available_width();
+            let sheet_anchor = find_short_sheet_anchor(ui, &buf.find, short_docked);
+            let sheet_size = egui::vec2(find_width, find_card_budget(ui, &buf.find, find_width));
+            let margin_y = if sheet_anchor.is_some() { 4 } else { 7 };
+            let frame = || {
+                egui::Frame::new()
+                    .fill(pal.chrome)
+                    .stroke(Stroke::new(1.0, pal.border_subtle))
+                    .corner_radius(egui::CornerRadius::same(14))
+                    .inner_margin(egui::Margin::symmetric(10, margin_y))
+            };
+            let contents = |ui: &mut egui::Ui| {
+                let compact = find_width < 600.0;
+                let inline_nav = !compact || find_width >= 360.0;
+                let spacing = if compact { 6.0 } else { 8.0 };
+                // Below 360 pt, navigation gets its own row. Above it —
+                // including a narrow landscape dock — query, case/count,
+                // previous/next and Close share one row with a flexible
+                // query, keeping Find + Replace to two rows total.
+                let query_width = if compact {
+                    let nav = if inline_nav { 152.0 } else { 0.0 };
+                    let gaps = if inline_nav { 6.0 } else { 2.0 };
+                    (find_width - 20.0 - 28.0 - 28.0 - nav - spacing * gaps).max(96.0)
+                } else {
+                    180.0
+                };
+                if compact && !inline_nav {
                     ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 8.0;
-                        let arrow = if buf.find.show_replace { "▾" } else { "▸" };
-                        if ui
-                            .add(egui::Button::new(arrow).corner_radius(egui::CornerRadius::same(8)).min_size(egui::vec2(28.0, 28.0)))
-                            .on_hover_text("Toggle Replace (Ctrl+H)")
-                            .clicked()
-                        {
-                            buf.find.show_replace = !buf.find.show_replace;
-                            if buf.find.show_replace {
-                                buf.find.focus_replace = true;
-                            }
-                        }
+                        ui.spacing_mut().item_spacing.x = spacing;
+                        find_disclosure(ui, &mut buf.find);
+                        let (query_rect, edited, jump, esc) = find_query_edit(ui, &mut buf.find, find_id, query_width);
+                        self.ui_rects.insert("script.find.query".into(), query_rect);
+                        query_changed |= edited;
+                        if jump.is_some() { jump_delta = jump; }
+                        close_find |= esc || find_close_button(ui);
+                    });
+                    ui.add_space(4.0);
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = spacing;
+                        let (case, jump) = find_nav_controls(ui, &mut buf.find, matches.len());
+                        query_changed |= case;
+                        if jump.is_some() { jump_delta = jump; }
+                    });
+                } else {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = spacing;
+                        find_disclosure(ui, &mut buf.find);
+                        let (query_rect, edited, jump, esc) = find_query_edit(ui, &mut buf.find, find_id, query_width);
+                        self.ui_rects.insert("script.find.query".into(), query_rect);
+                        query_changed |= edited;
+                        if jump.is_some() { jump_delta = jump; }
+                        close_find |= esc;
+                        let (case, jump) = find_nav_controls(ui, &mut buf.find, matches.len());
+                        query_changed |= case;
+                        if jump.is_some() { jump_delta = jump; }
+                        close_find |= find_close_button(ui);
+                    });
+                }
 
-                        let find_resp = ui.add(
-                            egui::TextEdit::singleline(&mut buf.find.query)
-                                .id(find_id)
-                                .hint_text("Find…")
-                                .desired_width(180.0),
+                if buf.find.show_replace {
+                    ui.add_space(4.0);
+                    let replace_compact = find_width < 560.0;
+                    let replace_width = 180.0;
+                    let mut replace_row = |ui: &mut egui::Ui, with_buttons: bool| {
+                        ui.spacing_mut().item_spacing.x = spacing;
+                        let row_width = ui.available_width();
+                        let indent = if replace_compact { 28.0 } else { 22.0 };
+                        ui.add_space(indent);
+                        let width = if replace_compact {
+                            let buttons = if with_buttons { 64.0 + 78.0 + spacing * 2.0 } else { 0.0 };
+                            (row_width - indent - spacing - buttons).max(96.0)
+                        } else {
+                            replace_width
+                        };
+                        let repl_resp = ui.add(
+                            egui::TextEdit::singleline(&mut buf.find.replace)
+                                .id(replace_id)
+                                .hint_text("Replace with…")
+                                .desired_width(width),
                         );
-                        if buf.find.focus_find {
-                            ui.ctx().memory_mut(|m| m.request_focus(find_id));
-                            buf.find.focus_find = false;
+                        self.ui_rects.insert("script.find.replace".into(), repl_resp.rect);
+                        if buf.find.focus_replace {
+                            ui.ctx().memory_mut(|m| m.request_focus(replace_id));
+                            buf.find.focus_replace = false;
                         }
-                        if find_resp.changed() {
-                            query_changed = true;
-                        }
-                        if find_resp.lost_focus() {
-                            let (enter, shift, esc) = ui.input(|i| {
-                                (
-                                    i.key_pressed(egui::Key::Enter),
-                                    i.modifiers.shift,
-                                    i.key_pressed(egui::Key::Escape),
-                                )
+                        if repl_resp.lost_focus() {
+                            let (enter, esc) = ui.input(|i| {
+                                (i.key_pressed(egui::Key::Enter), i.key_pressed(egui::Key::Escape))
                             });
                             if esc {
                                 close_find = true;
-                            } else if enter {
-                                jump_delta = Some(if shift { -1 } else { 1 });
-                                ui.ctx().memory_mut(|m| m.request_focus(find_id));
-                            }
-                        }
-
-                        let mc_btn = if buf.find.match_case {
-                            egui::Button::new(RichText::new("Aa").small().strong().color(pal.text_on_accent))
-                                .fill(pal.accent)
-                        } else {
-                            egui::Button::new(RichText::new("Aa").small().color(pal.text))
-                                .fill(pal.pill_bg)
-                        };
-                        if ui.add(mc_btn).on_hover_text("Match Case").clicked() {
-                            buf.find.match_case = !buf.find.match_case;
-                            query_changed = true;
-                        }
-
-                        let count_text = if buf.find.query.is_empty() {
-                            String::new()
-                        } else if matches.is_empty() {
-                            "0 of 0".to_string()
-                        } else {
-                            format!("{} of {}", buf.find.active_match + 1, matches.len())
-                        };
-                        if !count_text.is_empty() {
-                            let color = if matches.is_empty() {
-                                pal.danger
-                            } else {
-                                pal.text_dim
-                            };
-                            ui.label(RichText::new(count_text).small().color(color));
-                        }
-
-                        if ui
-                            .add_enabled(!matches.is_empty(), egui::Button::new("◀").corner_radius(egui::CornerRadius::same(8)).min_size(egui::vec2(30.0, 28.0)))
-                            .on_hover_text("Previous Match (Shift+Enter)")
-                            .clicked()
-                        {
-                            jump_delta = Some(-1);
-                        }
-                        if ui
-                            .add_enabled(!matches.is_empty(), egui::Button::new("▶").corner_radius(egui::CornerRadius::same(8)).min_size(egui::vec2(30.0, 28.0)))
-                            .on_hover_text("Next Match (Enter)")
-                            .clicked()
-                        {
-                            jump_delta = Some(1);
-                        }
-                        if ui.add(egui::Button::new("✕").corner_radius(egui::CornerRadius::same(8)).min_size(egui::vec2(28.0, 28.0))).on_hover_text("Close (Esc)").clicked() {
-                            close_find = true;
-                        }
-                    });
-
-                    if buf.find.show_replace {
-                        ui.horizontal(|ui| {
-                            ui.add_space(22.0);
-                            let repl_resp = ui.add(
-                                egui::TextEdit::singleline(&mut buf.find.replace)
-                                    .id(replace_id)
-                                    .hint_text("Replace with…")
-                                    .desired_width(180.0),
-                            );
-                            if buf.find.focus_replace {
+                            } else if enter && !matches.is_empty() {
+                                do_replace_one = true;
                                 ui.ctx().memory_mut(|m| m.request_focus(replace_id));
-                                buf.find.focus_replace = false;
                             }
-                            if repl_resp.lost_focus() {
-                                let (enter, esc) = ui.input(|i| {
-                                    (i.key_pressed(egui::Key::Enter), i.key_pressed(egui::Key::Escape))
-                                });
-                                if esc {
-                                    close_find = true;
-                                } else if enter && !matches.is_empty() {
-                                    do_replace_one = true;
-                                    ui.ctx().memory_mut(|m| m.request_focus(replace_id));
-                                }
-                            }
+                        }
+                        if with_buttons {
                             if ui
-                                .add_enabled(!matches.is_empty(), egui::Button::new("Replace").small())
+                                .add_enabled(!matches.is_empty(), egui::Button::new("Replace").small().min_size(egui::vec2(64.0, 30.0)))
                                 .on_hover_text("Replace current match")
                                 .clicked()
                             {
                                 do_replace_one = true;
                             }
                             if ui
-                                .add_enabled(!matches.is_empty(), egui::Button::new("Replace All").small())
+                                .add_enabled(!matches.is_empty(), egui::Button::new("Replace All").small().min_size(egui::vec2(78.0, 30.0)))
+                                .on_hover_text("Replace all matches in this script")
+                                .clicked()
+                            {
+                                do_replace_all = true;
+                            }
+                        }
+                    };
+                    if replace_compact && find_width < 340.0 {
+                        ui.horizontal(|ui| replace_row(ui, false));
+                        ui.add_space(4.0);
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = spacing;
+                            ui.add_space(28.0);
+                            if ui
+                                .add_enabled(!matches.is_empty(), egui::Button::new("Replace").small().min_size(egui::vec2(72.0, 30.0)))
+                                .on_hover_text("Replace current match")
+                                .clicked()
+                            {
+                                do_replace_one = true;
+                            }
+                            if ui
+                                .add_enabled(!matches.is_empty(), egui::Button::new("Replace All").small().min_size(egui::vec2(86.0, 30.0)))
                                 .on_hover_text("Replace all matches in this script")
                                 .clicked()
                             {
                                 do_replace_all = true;
                             }
                         });
+                    } else {
+                        ui.horizontal(|ui| replace_row(ui, true));
                     }
-                });
+                }
+            };
+            if let Some(anchor) = sheet_anchor {
+                // Short landscape: the dock body cannot hold toolbar + Find/
+                // Replace + code. Anchor the card to the bottom of the lower
+                // dock lane so egui grows it upwards from its measured size,
+                // keeping every code row visible above it.
+                // `Area::anchor` aligns within `content_rect` and *ignores*
+                // `fixed_pos`: express the dock's bottom-left lane corner as
+                // an offset from that rect's own bottom-left corner.
+                let screen = ui.ctx().content_rect();
+                let offset = egui::vec2(anchor.x - screen.left(), anchor.y - screen.bottom());
+                let card = egui::Area::new(egui::Id::new(("script_find_sheet", r)))
+                    .order(egui::Order::Foreground)
+                    .default_size(sheet_size)
+                    .anchor(egui::Align2::LEFT_BOTTOM, offset)
+                    .show(ui.ctx(), |ui| {
+                        ui.set_min_width(find_width);
+                        ui.set_max_width(find_width);
+                        frame().show(ui, contents).response.rect
+                    })
+                    .inner;
+                self.ui_rects.insert("script.find.card".into(), card);
+            } else {
+                let find_card = frame().show(ui, contents);
+                self.ui_rects.insert("script.find.card".into(), find_card.response.rect);
+                ui.add_space(if short_docked { 2.0 } else { 5.0 });
+            }
 
             if query_changed {
                 matches = find_matches_in_text(&buf.text, &buf.find.query, buf.find.match_case);
@@ -2236,6 +2346,7 @@ impl Editor {
                 buf.goto_bar.open = false;
                 ui.ctx().memory_mut(|m| m.request_focus(editor_id));
             }
+            ui.add_space(if short_docked { 2.0 } else { 5.0 });
         }
 
         // Compute find match byte ranges for syntax highlight background markers.
@@ -2267,7 +2378,7 @@ impl Editor {
             }
         }
 
-        // Tab / Shift+Tab: 4-space indent of the lines the selection spans
+        // Tab / Shift+Tab: indent using Studio's Tab Width and Tabs/Spaces.
         // (egui would insert a literal TAB / only dedent the caret line).
         // Runs after the autocomplete popup has had first claim on Tab.
         let mut do_indent: Option<bool> = None;
@@ -2287,16 +2398,16 @@ impl Editor {
                 .unwrap_or_else(|| egui::text::CCursorRange::one(egui::text::CCursor::new(total_chars)));
             let [lo_c, hi_c] = cur_range.sorted_cursors();
             let (a, b) = (lo_c.index.0.min(total_chars), hi_c.index.0.min(total_chars));
+            let indent_unit = editor_indent_unit();
             let (new_text, na, nb) = if a == b && !dedent {
-                // A single 4-space stop at the caret (empty selection).
                 let mut chars: Vec<char> = buf.text.chars().collect();
                 let at = a.min(chars.len());
-                let ins: Vec<char> = "    ".chars().collect();
+                let ins: Vec<char> = indent_unit.chars().collect();
                 let new_cur = at + ins.len();
                 chars.splice(at..at, ins.iter().copied());
                 (chars.into_iter().collect(), new_cur, new_cur)
             } else {
-                indent_lines(&buf.text, a, b, dedent)
+                indent_lines_with(&buf.text, a, b, dedent, &indent_unit)
             };
             if new_text != buf.text {
                 let mut u = te_state.undoer();
@@ -2345,7 +2456,6 @@ impl Editor {
         } else {
             settings_bg
         };
-        ui.painter().rect_filled(ui.available_rect_before_wrap(), 0.0, bg);
         let error_line = buf.error.as_ref().map(|e| e.0);
         let mut caret_pos: Option<(egui::Pos2, egui::Pos2)> = None;
         let mut post_edit_cursor: Option<usize> = None;
@@ -2548,7 +2658,7 @@ impl Editor {
                                 .on_hover_text("Selection mode (hold or slide selects)");
                                 crate::plush::paint(
                                     ui.painter(),
-                                    sel_r.rect.shrink((btn_h - 18.0) * 0.5),
+                                    chrome::icon_box(sel_r.rect, 18.0),
                                     "click",
                                     if bar_select_mode { pal.text_on_accent } else { pal.text },
                                 );
@@ -2564,7 +2674,7 @@ impl Editor {
                                     let can_undo = undoer_snap.has_undo(&cur_state);
                                     let can_redo = undoer_snap.has_redo(&cur_state);
                                     let undo_btn = ui.add_enabled(can_undo, egui::Button::new(RichText::new(" ")).min_size(egui::vec2(46.0, btn_h))).on_hover_text("Undo");
-                                    crate::plush::paint(ui.painter(), undo_btn.rect.shrink((btn_h - 18.0) * 0.5), "arrow-back-up", if can_undo { pal.text } else { pal.text_dim });
+                                    crate::plush::paint(ui.painter(), chrome::icon_box(undo_btn.rect, 18.0), "arrow-back-up", if can_undo { pal.text } else { pal.text_dim });
                                     if undo_btn.clicked() {
                                         let mut u = te_state.undoer();
                                         if let Some((prev_r, prev_t)) = u.undo(&cur_state).cloned() {
@@ -2579,7 +2689,7 @@ impl Editor {
                                         bar_acted = true;
                                     }
                                     let redo_btn = ui.add_enabled(can_redo, egui::Button::new(RichText::new(" ")).min_size(egui::vec2(46.0, btn_h))).on_hover_text("Redo");
-                                    crate::plush::paint(ui.painter(), redo_btn.rect.shrink((btn_h - 18.0) * 0.5), "arrow-forward-up", if can_redo { pal.text } else { pal.text_dim });
+                                    crate::plush::paint(ui.painter(), chrome::icon_box(redo_btn.rect, 18.0), "arrow-forward-up", if can_redo { pal.text } else { pal.text_dim });
                                     if redo_btn.clicked() {
                                         let mut u = te_state.undoer();
                                         if let Some((next_r, next_t)) = u.redo(&cur_state).cloned() {
@@ -2597,7 +2707,7 @@ impl Editor {
 
                                 // 4. Select All, Cut, Copy, Paste — direct buffer & clipboard operations!
                                 let all_r = ui.add(egui::Button::new(RichText::new(" ")).min_size(egui::vec2(46.0, btn_h))).on_hover_text("Select All");
-                                crate::plush::paint(ui.painter(), all_r.rect.shrink((btn_h - 18.0) * 0.5), "checklist", pal.text);
+                                crate::plush::paint(ui.painter(), chrome::icon_box(all_r.rect, 18.0), "checklist", pal.text);
                                 if all_r.clicked() {
                                     cur_range = egui::text::CCursorRange::two(
                                         egui::text::CCursor::new(0),
@@ -2720,7 +2830,7 @@ impl Editor {
                         let undo_btn = ui
                             .add_enabled(can_undo, egui::Button::new(RichText::new(" ")).min_size(egui::vec2(40.0, btn_h)))
                             .on_hover_text("Undo (Ctrl+Z)");
-                        crate::plush::paint(ui.painter(), undo_btn.rect.shrink(5.0), "arrow-back-up", if can_undo { pal.text } else { pal.text_dim });
+                        crate::plush::paint(ui.painter(), chrome::icon_box(undo_btn.rect, 18.0), "arrow-back-up", if can_undo { pal.text } else { pal.text_dim });
                         if undo_btn.clicked() {
                             let mut u = te_state.undoer();
                             if let Some((prev_r, prev_t)) = u.undo(&cur_state).cloned() {
@@ -2736,7 +2846,7 @@ impl Editor {
                         let redo_btn = ui
                             .add_enabled(can_redo, egui::Button::new(RichText::new(" ")).min_size(egui::vec2(40.0, btn_h)))
                             .on_hover_text("Redo (Ctrl+Y)");
-                        crate::plush::paint(ui.painter(), redo_btn.rect.shrink(5.0), "arrow-forward-up", if can_redo { pal.text } else { pal.text_dim });
+                        crate::plush::paint(ui.painter(), chrome::icon_box(redo_btn.rect, 18.0), "arrow-forward-up", if can_redo { pal.text } else { pal.text_dim });
                         if redo_btn.clicked() {
                             let mut u = te_state.undoer();
                             if let Some((next_r, next_t)) = u.redo(&cur_state).cloned() {
@@ -2817,7 +2927,7 @@ impl Editor {
                             bar_acted = true;
                         }
                         let all_btn = ui.add(egui::Button::new(RichText::new(" ")).min_size(egui::vec2(40.0, btn_h))).on_hover_text("Select All");
-                        crate::plush::paint(ui.painter(), all_btn.rect.shrink(5.0), "checklist", pal.text);
+                        crate::plush::paint(ui.painter(), chrome::icon_box(all_btn.rect, 18.0), "checklist", pal.text);
                         if all_btn.clicked() {
                             cur_range = egui::text::CCursorRange::two(
                                 egui::text::CCursor::new(0),
@@ -2828,14 +2938,14 @@ impl Editor {
                         }
                         if ui
                             .add(egui::Button::new(RichText::new("Tab").size(12.0)).min_size(egui::vec2(42.0, btn_h)))
-                            .on_hover_text("Insert 4-space indent")
+                            .on_hover_text("Indent using Studio's Tab Width setting")
                             .clicked()
                         {
                             let [lo, hi] = cur_range.sorted_cursors();
                             let chars: Vec<char> = buf.text.chars().collect();
                             let a = lo.index.0.min(chars.len());
                             let b = hi.index.0.min(chars.len());
-                            let ins: Vec<char> = "    ".chars().collect();
+                            let ins: Vec<char> = editor_indent_unit().chars().collect();
                             let new_cur = a + ins.len();
                             let mut u = te_state.undoer();
                             u.add_undo(&(cur_range, buf.text.clone()));
@@ -2923,6 +3033,11 @@ impl Editor {
             }
         }
 
+        // Flat, rounded reading surface. No texture or gradient behind code.
+        let body_rect = ui.available_rect_before_wrap();
+        ui.painter().rect_filled(body_rect, egui::CornerRadius::same(16), bg);
+        ui.painter().rect_stroke(body_rect, egui::CornerRadius::same(16), Stroke::new(1.0, pal.border_subtle), egui::StrokeKind::Inside);
+        self.ui_rects.insert("script.code".into(), body_rect);
         // The editor column plus the optional minimap strip on its right edge.
         let mut scroll_area = egui::ScrollArea::both()
             .auto_shrink([false, false])
@@ -2937,8 +3052,12 @@ impl Editor {
         // remaining height and top-aligns children instead.
         ui.horizontal_top(|ui| {
             ui.spacing_mut().item_spacing.x = 0.0;
-            let side = if self.scripts.minimap_open { 84.0 } else { 0.0 };
-            let col_w = (ui.available_width() - side).max(120.0);
+            let side = if minimap_visible {
+                (ui.available_width() * 0.09).clamp(64.0, 108.0)
+            } else {
+                0.0
+            };
+            let col_w = (ui.available_width() - side).max(48.0);
             let scroll_out = ui.allocate_ui(egui::vec2(col_w, ui.available_height()), |ui| {
                 scroll_area.show(ui, |ui| {
                 ui.horizontal_top(|ui| {
@@ -2977,7 +3096,11 @@ impl Editor {
                         egui::vec2(galley.size().x + 10.0 + bp_pad, galley.size().y.max(row_h).max(fill_h)),
                         egui::Sense::click(),
                     );
-                    ui.painter().rect_filled(rect, 0.0, pal.script_gutter);
+                    ui.painter().rect_filled(
+                        rect,
+                        egui::CornerRadius { nw: 16, ne: 0, sw: 16, se: 0 },
+                        pal.script_gutter,
+                    );
                     ui.painter().line_segment(
                         [rect.right_top(), rect.right_bottom()],
                         Stroke::new(1.0, pal.border_subtle),
@@ -3048,7 +3171,7 @@ impl Editor {
                         }
                         ui.fonts_mut(|f| f.layout_job(job))
                     };
-                    let prev_surrender = if bar_keep_kb && focused {
+                    let prev_surrender = if (bar_keep_kb && focused) || keep_chrome_focus {
                         Some(ui.ctx().options_mut(|o| {
                             std::mem::replace(
                                 &mut o.input_options.surrender_focus_on,
@@ -3110,20 +3233,34 @@ impl Editor {
             })
             })
             .inner;
-        if self.scripts.minimap_open {
-            let jump = minimap_panel(
+        if minimap_visible {
+            let active_line = egui::TextEdit::load_state(ui.ctx(), editor_id)
+                .and_then(|st| st.cursor.char_range())
+                .map(|cr| buf.text.chars().take(cr.primary.index.0.min(buf.text.chars().count())).filter(|&c| c == '\n').count() + 1);
+            let nav = minimap::minimap_panel(
                 ui,
+                r,
                 side,
                 &buf.text,
+                &mut buf.minimap,
                 &symbols,
+                &buf.find,
                 error_line,
+                active_line,
                 scroll_out.content_size.y,
                 scroll_out.inner_rect.height(),
                 scroll_out.state.offset.y,
                 &pal,
             );
-            if let Some(y) = jump {
+            self.ui_rects.insert("script.minimap".into(), egui::Rect::from_min_size(
+                egui::pos2(body_rect.right() - side, body_rect.top()),
+                egui::vec2(side, body_rect.height()),
+            ));
+            if let Some(y) = nav.offset {
                 self.scripts.minimap_jump = Some(y);
+            }
+            if let Some(line) = nav.line {
+                self.scripts.goto.insert(r, line);
             }
         }
         });
@@ -3474,27 +3611,45 @@ impl Editor {
             ui.ctx().request_repaint();
         }
 
-        // Apply toolbar button actions after mutable borrows of `buf` are done.
-        if toggle_maximize {
+        // Deferred Editor actions run after the mutable ScriptBuf borrow ends.
+        if chrome_action.stop {
+            self.stop_run_or_play();
+        }
+        if let Some(request) = keyboard_run.or(chrome_action.run) {
+            self.start_editor_run(ui.ctx(), r, editor_id, request);
+        }
+        if chrome_action.play {
+            self.start_run(crate::studio_ui::RunType::Test);
+        }
+        if let Some(class) = chrome_action.new_script {
+            self.create_editor_script(r, class, is_maximized);
+        }
+        if let Some(next) = chrome_action.switch_to {
+            self.open_script.push(next);
+            crate::plugin_host::script_docs::set_active(Some(next));
             if is_maximized {
-                self.scripts.maximized = None;
-                self.scripts.portrait_bar_keep_kb = false;
-                self.scripts.portrait_bar_keep_kb_frames = 0;
-                if self.scripts.script_portrait {
-                    self.scripts.script_portrait = false;
-                    self.sync_orientation(true);
-                }
-            } else {
-                self.scripts.maximized = Some(r);
+                self.scripts.maximized = Some(next);
             }
         }
-        if toggle_portrait {
+        if let Some(closed) = chrome_action.close {
+            if is_maximized {
+                self.close_fullscreen_document(ui.ctx(), closed);
+            } else {
+                self.close_script.push(closed);
+            }
+        }
+        if chrome_action.maximize {
+            match chrome {
+                ScriptChrome::Maximized => self.begin_script_fullscreen_exit(ui.ctx(), r),
+                ScriptChrome::Docked => self.begin_script_fullscreen_enter(ui.ctx(), r, docked_origin),
+                ScriptChrome::Travelling { .. } => {}
+            }
+        }
+        if chrome_action.portrait {
             let next_portrait = !is_portrait;
             self.scripts.script_portrait = next_portrait;
-            // Portrait mode always opens the Script Editor fullscreen so dock panels
-            // never squeeze or hide buttons behind them.
-            if next_portrait {
-                self.scripts.maximized = Some(r);
+            if next_portrait && !is_maximized {
+                self.begin_script_fullscreen_enter(ui.ctx(), r, docked_origin);
             }
             self.sync_orientation(true);
         }
@@ -3546,6 +3701,57 @@ impl Editor {
     }
 }
 
+fn editor_indent_unit() -> String {
+    let spaces = crate::studio_settings::flag("Studio", "Indent Using Spaces", false);
+    let width = (crate::studio_settings::num("Studio", "Tab Width", 4.0).round() as usize).clamp(1, 16);
+    if spaces { " ".repeat(width) } else { "\t".to_string() }
+}
+
+/// egui surrenders a TextEdit's focus on an outside click, and its 0.36
+/// builder collapses the selection as soon as IME ownership is lost. Editor
+/// chrome is part of the text-editing interaction (Run selection, Format,
+/// Find prefill, fullscreen IME), so keep focus only for presses/clicks that
+/// land on that chrome or inside one of its open popups. Clicks elsewhere in
+/// Studio retain egui's normal focus surrender.
+fn chrome_click_keeps_text_focus(
+    ctx: &egui::Context,
+    rects: &HashMap<&'static str, egui::Rect>,
+    script: Ref,
+    editor_id: egui::Id,
+) -> bool {
+    if !ctx.memory(|m| m.has_focus(editor_id)) {
+        return false;
+    }
+    let active_pointer = ctx.input(|i| i.pointer.any_pressed() || i.pointer.any_click());
+    if !active_pointer {
+        return false;
+    }
+    let Some(pos) = ctx.input(|i| i.pointer.interact_pos()).or_else(|| ctx.pointer_hover_pos()) else {
+        return false;
+    };
+    const CHROME_RECTS: &[&str] = &[
+        "script.toolbar",
+        "script.status",
+        "script.console",
+        "script.minimap",
+        "script.tab",
+        "script.tab.close",
+        "script.add",
+    ];
+    if CHROME_RECTS.iter().filter_map(|key| rects.get(key)).any(|rect| rect.contains(pos)) {
+        return true;
+    }
+    let popups = [
+        egui::Id::new("script_run_menu"),
+        egui::Id::new("script_more_menu"),
+        egui::Id::new("script_document_menu"),
+        egui::Id::new("script_add_menu"),
+        egui::Id::new(("script_language_menu", script)),
+    ];
+    popups.into_iter().any(|id| egui::Popup::is_id_open(ctx, id))
+        && ctx.layer_id_at(pos).is_some_and(|layer| layer.order == egui::Order::Foreground)
+}
+
 fn buf_needs_repaint(b: Option<&ScriptBuf>) -> bool {
     b.is_some_and(|b| b.checked.as_deref() != Some(b.text.as_str()))
 }
@@ -3553,6 +3759,12 @@ fn buf_needs_repaint(b: Option<&ScriptBuf>) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // These pure text fixtures predate the Settings menu and use four spaces;
+    // keep them independent from process-global Studio settings.
+    fn apply_auto_edit(prev_text: &str, prev_cursor: usize, new_text: &str, new_cursor: usize) -> Option<(String, usize)> {
+        apply_auto_edit_with_unit(prev_text, prev_cursor, new_text, new_cursor, "    ")
+    }
 
     #[test]
     fn tokens() {
@@ -3597,6 +3809,21 @@ mod tests {
         let src = "local mySpeed = 16\nfunction jumpBoost(power)\nend\nmyS";
         let (_, items) = build_completions(src, src.len(), &[]).unwrap();
         assert!(items.iter().any(|i| i.label == "mySpeed" && i.kind == AcKind::Local));
+    }
+
+    #[test]
+    fn configured_indent_handles_spaces_and_tabs() {
+        let (spaced, _, _) = indent_lines_with("local a = 1\n\nlocal b = 2", 0, 30, false, "  ");
+        assert_eq!(spaced, "  local a = 1\n\n  local b = 2");
+        let (outdented, _, _) = indent_lines_with(&spaced, 0, spaced.len(), true, "  ");
+        assert_eq!(outdented, "local a = 1\n\nlocal b = 2");
+        let (tabbed, _, _) = indent_lines_with("local a = 1", 0, 11, false, "\t");
+        assert_eq!(tabbed, "\tlocal a = 1");
+        let (outdented, _, _) = indent_lines_with(&tabbed, 0, tabbed.len(), true, "\t");
+        assert_eq!(outdented, "local a = 1");
+        let (block, cursor) = apply_auto_edit_with_unit("if x then", 9, "if x then\n", 10, "\t").unwrap();
+        assert_eq!(block, "if x then\n\t\nend");
+        assert_eq!(cursor, 11);
     }
 
     #[test]

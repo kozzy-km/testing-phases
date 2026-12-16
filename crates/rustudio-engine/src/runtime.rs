@@ -6042,6 +6042,10 @@ local loaded_by, loading_by, loading_stack_by = {}, {}, {}
 local asset_modules, asset_loading = {}, {}
 local NIL_RESULT = newproxy(false) -- a module that returned nil, cached
 local FAILED = newproxy(false) -- a module whose code raised
+-- coroutine.running() is nil on Luau's main thread. Synchronous tools invoke
+-- their chunk there rather than inside a scheduler coroutine, but require
+-- still needs a stable per-thread key for cycle detection and load state.
+local MAIN_THREAD = newproxy(false)
 local CYCLIC_PLACEHOLDER_MT = {
     __index = function()
         error("Cannot access an exported field because it has a cyclic dependency", 0)
@@ -6143,7 +6147,7 @@ local function require_impl(m, script)
     local v = loaded[m]
     if v == FAILED then error("Requested module experienced an error while loading", 0) end
     if v ~= nil then return (if v == NIL_RESULT then nil else v) end
-    local co = running()
+    local co = running() or MAIN_THREAD
     if loading[m] then
         -- Another script is still loading it (the module yielded): wait for
         -- that, like Roblox. The same thread asking again is a cycle.

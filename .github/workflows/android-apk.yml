@@ -516,6 +516,21 @@ jobs:
             exit 1
           fi
 
+      - name: Script Editor chrome, minimap and isolated Run unit tests
+        env:
+          CARGO_PROFILE_TEST_DEBUG: 0
+          CARGO_INCREMENTAL: 0
+        run: |
+          set -o pipefail
+          if ! cargo test --locked --lib script_editor:: 2>&1 | tee /tmp/cargo-script-editor.log; then
+            python3 tools/ci/annotate-errors.py /tmp/cargo-script-editor.log
+            exit 1
+          fi
+          if grep -qE 'test result: ok\. 0 passed' /tmp/cargo-script-editor.log; then
+            echo "::error::the script_editor filter matched no tests"
+            exit 1
+          fi
+
       - name: Studio import unit tests
         env:
           CARGO_PROFILE_TEST_DEBUG: 0
@@ -920,7 +935,12 @@ jobs:
             vkcube --c 10 2>&1 | tee harness/vulkan-preflight.log
 
       - name: Build desktop harness binary
-        run: cargo build --locked --bin rustudio
+        run: |
+          set -o pipefail
+          if ! cargo build --locked --bin rustudio 2>&1 | tee /tmp/cargo-harness.log; then
+            python3 tools/ci/annotate-errors.py /tmp/cargo-harness.log
+            exit 1
+          fi
 
       - name: Capture Ruppy chat, approval, question and Settings
         run: |
@@ -956,6 +976,36 @@ jobs:
                 exit 1
               }
             done
+          done
+
+      - name: Capture Script Editor controls, isolated Run and responsive layouts
+        run: |
+          set -euo pipefail
+          for size in 1265x900 800x360; do
+            out="harness/script-shots-${size}"
+            mkdir -p "$out"
+            timeout 240s xvfb-run -a -s "-screen 0 1600x1000x24" \
+              env RUSTUDIO_UI_SHOTS=script RUSTUDIO_NO_SESSION=1 RUSTUDIO_NO_RECENT=1 \
+              target/debug/rustudio --demo --ui-shots "$out" --window "$size" \
+              2>&1 | tee "harness/script-ui-shots-${size}.log"
+            for shot in editor runmenu console selection error find fullscreen travel; do
+              test -s "$out/script-${shot}.png" || {
+                echo "::error::Missing Script Editor capture $out/script-${shot}.png"
+                exit 1
+              }
+            done
+          done
+          out="harness/script-shots-360x740"
+          mkdir -p "$out"
+          timeout 240s xvfb-run -a -s "-screen 0 1600x1000x24" \
+            env RUSTUDIO_UI_SHOTS=script-portrait RUSTUDIO_NO_SESSION=1 RUSTUDIO_NO_RECENT=1 \
+            target/debug/rustudio --demo --ui-shots "$out" --window 360x740 \
+            2>&1 | tee "harness/script-ui-shots-360x740.log"
+          for shot in fullscreen runmenu console selection error find; do
+            test -s "$out/script-${shot}.png" || {
+              echo "::error::Missing portrait Script Editor capture $out/script-${shot}.png"
+              exit 1
+            }
           done
 
       - name: Capture Start Page and Profile in desktop and landscape-phone sizes
@@ -1122,6 +1172,74 @@ jobs:
                       inside_window(info.get("account.popover"), size, f"{label}/account popover")
                   studio_dimensions[f"{label}/{name}"] = {"png_bytes": len(data), "sha256": digest}
 
+          script_dimensions = {}
+          desktop_script_names = ["editor", "runmenu", "console", "selection", "error", "find", "fullscreen", "travel"]
+          portrait_script_names = ["fullscreen", "runmenu", "console", "selection", "error", "find"]
+          for size, script_names in [((1265, 900), desktop_script_names), ((800, 360), desktop_script_names), ((360, 740), portrait_script_names)]:
+              label = f"{size[0]}x{size[1]}"
+              script_root = root / f"script-shots-{label}"
+              script_rects = json.loads((script_root / "rects.json").read_text())
+              for short_name in script_names:
+                  name = f"script-{short_name}"
+                  data = (script_root / f"{name}.png").read_bytes()
+                  assert data[:8] == b"\x89PNG\r\n\x1a\n" and len(data) >= 20_000, f"{label}/{name}: missing or blank Script Editor PNG"
+                  digest = hashlib.sha256(data).hexdigest()
+                  assert digest not in seen_shots, f"{label}/{name}: duplicate scene capture"
+                  seen_shots.add(digest)
+                  assert struct.unpack(">II", data[16:24]) == size, f"{label}/{name}: wrong window"
+                  info = script_rects[name]
+                  folded_status = size[1] < 500 and short_name in {"console", "selection", "error", "find"}
+                  required = ["script.toolbar", "script.run", "script.run.menu", "script.stop", "script.find", "script.more", "script.maximize", "script.code"]
+                  if not folded_status:
+                      required += ["script.status", "script.settings", "script.language"]
+                  for key in required:
+                      inside_window(info.get(key), size, f"{label}/{name}/{key}")
+                  if folded_status:
+                      for key in ["script.status", "script.settings", "script.language"]:
+                          assert info.get(key) is None, f"{label}/{name}: {key} must yield its lane to code"
+                  if size[1] < 500 and short_name not in {"fullscreen", "travel"}:
+                      code = info["script.code"]
+                      assert code[3] - code[1] >= 28, f"{label}/{name}: short landscape leaves too little code: {code}"
+                  toolbar = info["script.toolbar"]
+                  controls = ["script.run", "script.stop", "script.find", "script.more", "script.maximize"]
+                  for index, key in enumerate(controls):
+                      contained(toolbar, info[key], key)
+                      assert info[key][2] - info[key][0] >= 34 and info[key][3] - info[key][1] >= 34, f"{label}/{name}: undersized {key}"
+                      for other in controls[index + 1:]:
+                          disjoint(info[key], info[other], f"{label}/{name} {key}/{other}")
+                  code_width = info["script.code"][2] - info["script.code"][0]
+                  minimap = info.get("script.minimap")
+                  if code_width >= 500:
+                      contained(info["script.code"], minimap, f"{label}/{name}/minimap")
+                  else:
+                      assert minimap is None, f"{label}/{name}: minimap compressed narrow code"
+                  if size == (360, 740):
+                      inside_window(info.get("script.tab"), size, f"{label}/{name}/floating tab")
+                  if short_name == "runmenu":
+                      popup = info.get("script.run.popup")
+                      inside_window(popup, size, f"{label}/{name}/Run popup")
+                      for key in ["script.run.menu.script", "script.run.menu.selection", "script.run.menu.play"]:
+                          contained(popup, info.get(key), key)
+                  if short_name == "find":
+                      card = info.get("script.find.card")
+                      inside_window(card, size, f"{label}/{name}/Find card")
+                      contained(card, info.get("script.find.query"), "Find query")
+                      contained(card, info.get("script.find.replace"), "Replace query")
+                      code = info["script.code"]
+                      inline_above = card[3] <= code[1] + 1
+                      lane_sheet = size[1] < 500 and card[1] >= code[3] - 1 and card[3] - card[1] >= 56
+                      assert inline_above or lane_sheet, f"{label}/{name}: Find card overlaps code: {card} vs {code}"
+                      if lane_sheet:
+                          assert card[0] >= code[0] - 1 and card[2] <= code[2] + 1, f"{label}/{name}: Find lane sheet escapes the editor column: {card} vs {code}"
+                  if short_name in ["console", "selection", "error"]:
+                      inside_window(info.get("script.console"), size, f"{label}/{name}/Console")
+                  if short_name == "error":
+                      contained(info["script.console"], info.get("script.console.diagnostic"), "clickable diagnostic")
+                  if short_name == "fullscreen" and size == (1265, 900):
+                      inside_window(info.get("script.header"), size, "fullscreen Studio header")
+                      inside_window(info.get("script.tab"), size, "fullscreen floating tab")
+                  script_dimensions[f"{label}/{name}"] = {"png_bytes": len(data), "sha256": digest}
+
           start_dimensions = {}
           for size in [(1265, 900), (1080, 660), (800, 360)]:
               label = f"{size[0]}x{size[1]}"
@@ -1241,6 +1359,7 @@ jobs:
               "screenshots": dimensions,
               "start_screenshots": start_dimensions,
               "studio_screenshots": studio_dimensions,
+              "script_screenshots": script_dimensions,
               "self_test": {"passed": True, "steps": len(report["steps"]), "elapsed_ms": report["elapsed_ms"]},
               "bench": {"baseline": baseline, "ruppy_open": opened,
                         "delta_avg_work_ms": round(opened["avg_work_ms"] - baseline["avg_work_ms"], 4),
@@ -1336,7 +1455,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shot: [ruppy-chat, ruppy-approval, ruppy-question, ruppy-settings, floating-entrance, floating-collapse, floating-expanded, studio-shell, studio-sections, studio-app-menu, landscape-studio-shell, portrait-studio-shell, portrait-studio-sections, start-home, start-profile, start-marketplace, start-learn, start-activity, compact-start-home, compact-start-profile, phone-start-home, phone-start-profile, phone-start-marketplace, phone-start-activity]
+        shot: [ruppy-chat, ruppy-approval, ruppy-question, ruppy-settings, floating-entrance, floating-collapse, floating-expanded, script-editor, script-runmenu, script-console, script-selection, script-error, script-find, script-fullscreen, script-travel, landscape-script-editor, landscape-script-runmenu, landscape-script-console, landscape-script-selection, landscape-script-error, landscape-script-find, landscape-script-fullscreen, landscape-script-travel, portrait-script-fullscreen, portrait-script-runmenu, portrait-script-console, portrait-script-selection, portrait-script-error, portrait-script-find, studio-shell, studio-sections, studio-app-menu, landscape-studio-shell, portrait-studio-shell, portrait-studio-sections, start-home, start-profile, start-marketplace, start-learn, start-activity, compact-start-home, compact-start-profile, phone-start-home, phone-start-profile, phone-start-marketplace, phone-start-activity]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
@@ -1365,6 +1484,9 @@ jobs:
           shot="${{ matrix.shot }}"
           case "$shot" in
             floating-*) shots_dir=harness/floating-shots ;;
+            landscape-script-*) shots_dir=harness/script-shots-800x360; shot="${shot#landscape-}" ;;
+            portrait-script-*) shots_dir=harness/script-shots-360x740; shot="${shot#portrait-}" ;;
+            script-*) shots_dir=harness/script-shots-1265x900 ;;
             landscape-studio-*) shots_dir=harness/studio-shots-800x360; shot="${shot#landscape-}" ;;
             portrait-studio-*) shots_dir=harness/studio-shots-360x740; shot="${shot#portrait-}" ;;
             studio-*) shots_dir=harness/studio-shots-1265x900 ;;

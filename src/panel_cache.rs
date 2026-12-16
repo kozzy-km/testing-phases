@@ -184,7 +184,7 @@ impl Editor {
         let ctx = ui.ctx().clone();
         let area = ui.max_rect();
         let focus = ctx.memory(|m| m.focused()).filter(|&id| {
-            ctx.read_response(id)
+            crate::ui_bounds::peek_response(&ctx, id)
                 .is_some_and(|response| area.contains(response.rect.center()))
         });
         let geometry = Geometry {

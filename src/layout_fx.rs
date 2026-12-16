@@ -146,7 +146,9 @@ mod tests {
     /// bucket reports "settled" and never marks a UI-animation frame.
     #[test]
     fn a_switch_inside_one_bucket_does_not_animate() {
+        let _pin = crate::motion::test_support::pin(true);
         let c = ctx();
+        forget("h5_test_bar");
         report_height(&c, "h5_test_bar", 61.0);
         for _ in 0..200 {
             report_height(&c, "h5_test_bar", 61.0);
