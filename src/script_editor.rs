@@ -1633,6 +1633,8 @@ impl Editor {
             _ => String::new(),
         };
         let full_name = self.full_name(r);
+        let editor_id = egui::Id::new(("script_text", r));
+        let keep_chrome_focus = chrome_click_keeps_text_focus(ui.ctx(), &self.ui_rects, r, editor_id);
         let follow_live_source = self.live_script_has_draft(r) == Some(false);
         // A tab on screen is an open ScriptEditorService document.
         if !crate::plugin_host::script_docs::is_open(r) {
@@ -1656,7 +1658,6 @@ impl Editor {
             can_undo: false,
             can_redo: false,
         });
-        let editor_id = egui::Id::new(("script_text", r));
         let goto = self.scripts.goto.get(&r).copied();
         let find_id = egui::Id::new(("script_find_input", r));
         let replace_id = egui::Id::new(("script_replace_input", r));
@@ -3074,7 +3075,7 @@ impl Editor {
                         }
                         ui.fonts_mut(|f| f.layout_job(job))
                     };
-                    let prev_surrender = if bar_keep_kb && focused {
+                    let prev_surrender = if (bar_keep_kb && focused) || keep_chrome_focus {
                         Some(ui.ctx().options_mut(|o| {
                             std::mem::replace(
                                 &mut o.input_options.surrender_focus_on,
@@ -3608,6 +3609,51 @@ fn editor_indent_unit() -> String {
     let spaces = crate::studio_settings::flag("Studio", "Indent Using Spaces", false);
     let width = (crate::studio_settings::num("Studio", "Tab Width", 4.0).round() as usize).clamp(1, 16);
     if spaces { " ".repeat(width) } else { "\t".to_string() }
+}
+
+/// egui surrenders a TextEdit's focus on an outside click, and its 0.36
+/// builder collapses the selection as soon as IME ownership is lost. Editor
+/// chrome is part of the text-editing interaction (Run selection, Format,
+/// Find prefill, fullscreen IME), so keep focus only for presses/clicks that
+/// land on that chrome or inside one of its open popups. Clicks elsewhere in
+/// Studio retain egui's normal focus surrender.
+fn chrome_click_keeps_text_focus(
+    ctx: &egui::Context,
+    rects: &HashMap<&'static str, egui::Rect>,
+    script: Ref,
+    editor_id: egui::Id,
+) -> bool {
+    if !ctx.memory(|m| m.has_focus(editor_id)) {
+        return false;
+    }
+    let active_pointer = ctx.input(|i| i.pointer.any_pressed() || i.pointer.any_click());
+    if !active_pointer {
+        return false;
+    }
+    let Some(pos) = ctx.input(|i| i.pointer.interact_pos()).or_else(|| ctx.pointer_hover_pos()) else {
+        return false;
+    };
+    const CHROME_RECTS: &[&str] = &[
+        "script.toolbar",
+        "script.status",
+        "script.console",
+        "script.minimap",
+        "script.tab",
+        "script.tab.close",
+        "script.add",
+    ];
+    if CHROME_RECTS.iter().filter_map(|key| rects.get(key)).any(|rect| rect.contains(pos)) {
+        return true;
+    }
+    let popups = [
+        egui::Id::new("script_run_menu"),
+        egui::Id::new("script_more_menu"),
+        egui::Id::new("script_document_menu"),
+        egui::Id::new("script_add_menu"),
+        egui::Id::new(("script_language_menu", script)),
+    ];
+    popups.into_iter().any(|id| egui::Popup::is_id_open(ctx, id))
+        && ctx.layer_id_at(pos).is_some_and(|layer| layer.order == egui::Order::Foreground)
 }
 
 fn buf_needs_repaint(b: Option<&ScriptBuf>) -> bool {

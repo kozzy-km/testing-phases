@@ -712,6 +712,11 @@ impl Editor {
                 assert!(egui::Popup::is_id_open(ctx, egui::Id::new("script_run_menu")), "split Run popup did not open");
                 let rect = *self.ui_rects.get("script.run.menu.selection").expect("Run selection row");
                 assert!(rect.width() > 120.0 && rect.height() >= 40.0, "Run popup is still in its sizing pass: {rect:?}");
+                let target = self.ui_shots_script_ref(false);
+                let has_selection = egui::TextEdit::load_state(ctx, egui::Id::new(("script_text", target)))
+                    .and_then(|state| state.cursor.char_range())
+                    .is_some_and(|range| !range.is_empty());
+                assert!(has_selection, "opening Run chrome surrendered TextEdit focus and collapsed its selection");
                 if matches!(show, Show::Script(ScriptPreview::Selection, _)) {
                     let p = rect.center();
                     s.press_pos = Some(p);
@@ -787,7 +792,11 @@ impl Editor {
                 }
                 ctx.data_mut(|d| d.remove::<std::time::Instant>(wait_id));
                 assert_eq!(self.editor_run_phase(), crate::script_editor::RunPhase::Succeeded);
-                assert!(self.game.log.iter().any(|line| line.text.contains("selection-ok") && line.text.contains("42")));
+                let console: Vec<&str> = self.game.log.iter().map(|line| line.text.as_str()).collect();
+                assert!(
+                    self.game.log.iter().any(|line| line.text.contains("selection-ok") && line.text.contains("42")),
+                    "Run selection did not execute its print; live log: {console:#?}"
+                );
                 assert!(!self.game.log.iter().any(|line| line.text.contains("RForge preview ready")), "Run selection executed the whole script");
                 let before = ctx.data(|d| d.get_temp::<u64>(egui::Id::new("ui_shots_script_revision"))).unwrap();
                 assert_eq!(self.game.doc.revision, before, "Run selection mutated the live Document");

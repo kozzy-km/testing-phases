@@ -192,10 +192,9 @@ fn menu_action(
 ) -> egui::Response {
     let pal = theme::current();
     let height = if detail.is_empty() { 36.0 } else { 48.0 };
-    // Reserve layout without registering a second clickable widget: the
-    // explicit Id below must own the press/click, not allocate_exact_size's
-    // automatic Id (which would swallow every menu action).
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, height), Sense::hover());
+    // Reserve layout without registering another interactive widget: the
+    // explicit Id below exclusively owns hover, press and click.
+    let (_, rect) = ui.allocate_space(Vec2::new(width, height));
     let response = ui.interact(rect, id, if enabled { Sense::click() } else { Sense::hover() });
     let hover = enabled.then(|| crate::motion::hover(ui.ctx(), id.with("hover"), response.hovered())).unwrap_or(0.0);
     if hover > 0.001 {
