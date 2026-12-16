@@ -516,6 +516,21 @@ jobs:
             exit 1
           fi
 
+      - name: Script Editor chrome, minimap and isolated Run unit tests
+        env:
+          CARGO_PROFILE_TEST_DEBUG: 0
+          CARGO_INCREMENTAL: 0
+        run: |
+          set -o pipefail
+          if ! cargo test --locked --lib script_editor:: 2>&1 | tee /tmp/cargo-script-editor.log; then
+            python3 tools/ci/annotate-errors.py /tmp/cargo-script-editor.log
+            exit 1
+          fi
+          if grep -qE 'test result: ok\. 0 passed' /tmp/cargo-script-editor.log; then
+            echo "::error::the script_editor filter matched no tests"
+            exit 1
+          fi
+
       - name: Studio import unit tests
         env:
           CARGO_PROFILE_TEST_DEBUG: 0

@@ -47,6 +47,17 @@ impl Limits {
     }
 }
 
+/// Identity of a chunk from the copied place. `instance_path` stores child
+/// indices from the DataModel root (not names, which siblings may share), so
+/// `script` resolves to the exact copied Instance even though Play cloning
+/// assigns fresh refs. `chunk_name` is the user-facing DataModel path used in
+/// syntax errors and tracebacks.
+#[derive(Clone, Debug, Default)]
+pub struct ChunkContext {
+    pub instance_path: Vec<usize>,
+    pub chunk_name: String,
+}
+
 pub struct Running {
     pub cancel: Arc<AtomicBool>,
     pub finished: Arc<AtomicBool>,
@@ -88,6 +99,17 @@ static ACTIVE_WORKERS: AtomicUsize = AtomicUsize::new(0);
 
 /// Validates cheap UI-side limits, clones the place and starts its isolated VM.
 pub fn start(doc: &Document, code: &str, limits: Limits) -> Result<Running, String> {
+    start_with_context(doc, code, limits, None)
+}
+
+/// [`start`] with an optional copied `script` Instance and diagnostic name.
+/// Shared by Ruppy's `run_luau` tool and the Script Editor's Run commands.
+pub fn start_with_context(
+    doc: &Document,
+    code: &str,
+    limits: Limits,
+    context: Option<ChunkContext>,
+) -> Result<Running, String> {
     if code.trim().is_empty() {
         return Err("code must not be empty".into());
     }
@@ -101,8 +123,13 @@ pub fn start(doc: &Document, code: &str, limits: Limits) -> Result<Running, Stri
             limits.max_document_instances
         ));
     }
-    if let Some((line, message)) = rustudio_engine::runtime::check_syntax(code, "ruppy_sandbox") {
-        return Err(format!("Luau syntax error on line {line}: {message}"));
+    let syntax_name = context
+        .as_ref()
+        .map(|c| c.chunk_name.as_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("isolated_luau");
+    if let Some((line, message)) = rustudio_engine::runtime::check_syntax(code, syntax_name) {
+        return Err(format!("{syntax_name}:{line}: {message}"));
     }
     ACTIVE_WORKERS.compare_exchange(0, 1, Ordering::AcqRel, Ordering::Acquire)
         .map_err(|_| "The previous sandbox VM is still stopping; try again in a moment".to_string())?;
@@ -112,7 +139,7 @@ pub fn start(doc: &Document, code: &str, limits: Limits) -> Result<Running, Stri
             ACTIVE_WORKERS.store(0, Ordering::Release);
         }
     }
-    let mut copy = doc.clone_for_play("Ruppy sandbox".into());
+    let mut copy = doc.clone_for_play("Isolated Luau".into());
     // An offline check must never inherit a local file target or Roblox
     // universe/place identity, even at GAME thread identity.
     copy.path = None;
@@ -124,12 +151,12 @@ pub fn start(doc: &Document, code: &str, limits: Limits) -> Result<Running, Stri
     let worker_cancel = cancel.clone();
     let worker_finished = finished.clone();
     if let Err(e) = std::thread::Builder::new()
-        .name("ruppy-luau-sandbox".into())
+        .name("isolated-luau".into())
         .stack_size(4 * 1024 * 1024)
         .spawn(move || {
             let _active = ActiveGuard;
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                execute(copy, &code, limits, worker_cancel)
+                execute(copy, &code, limits, worker_cancel, context)
             }))
             .unwrap_or_else(|_| json!({"ok": false, "error": "The isolated Luau VM crashed; the open place was not touched."}));
             let _ = tx.send(result);
@@ -155,12 +182,35 @@ pub fn start(doc: &Document, code: &str, limits: Limits) -> Result<Running, Stri
 fn denied(lua: &mlua::Lua, what: &'static str) -> mlua::Result<mlua::Function> {
     lua.create_function(move |_, ()| -> mlua::Result<()> {
         Err(mlua::Error::RuntimeError(format!(
-            "{what} is unavailable in Ruppy's synchronous sandbox; use test_with_play for scheduled game behaviour"
+            "{what} is unavailable in the synchronous sandbox; use Play for scheduled game behaviour"
         )))
     })
 }
 
-fn execute(doc: Document, code: &str, limits: Limits, cancel: Arc<AtomicBool>) -> J {
+fn resolve_instance_path(doc: &Document, path: &[usize]) -> Option<rbx_dom_weak::types::Ref> {
+    let mut at = doc.dom.root_ref();
+    for &child_index in path {
+        at = *doc.dom.get_by_ref(at)?.children().get(child_index)?;
+    }
+    Some(at)
+}
+
+fn execute(
+    doc: Document,
+    code: &str,
+    limits: Limits,
+    cancel: Arc<AtomicBool>,
+    context: Option<ChunkContext>,
+) -> J {
+    let script_ref = context
+        .as_ref()
+        .and_then(|c| resolve_instance_path(&doc, &c.instance_path));
+    let chunk_name = context
+        .as_ref()
+        .map(|c| c.chunk_name.as_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("isolated_luau")
+        .to_string();
     let rt = match crate::studio_hooks::new_runtime() {
         Ok(rt) => rt,
         Err(e) => return json!({"ok": false, "error": format!("Could not create isolated Luau VM: {e}")}),
@@ -219,7 +269,7 @@ fn execute(doc: Document, code: &str, limits: Limits, cancel: Arc<AtomicBool>) -
             // check; primitives (asset ids and external string paths) stop here.
             if !matches!(target, Value::UserData(_)) {
                 return Err(mlua::Error::RuntimeError(
-                    "Ruppy's sandbox can only require a ModuleScript Instance from the copied place".into(),
+                    "The synchronous sandbox can only require a ModuleScript Instance from the copied place".into(),
                 ));
             }
             original.call::<MultiValue>(target)
@@ -271,9 +321,13 @@ fn execute(doc: Document, code: &str, limits: Limits, cancel: Arc<AtomicBool>) -
     });
 
     let env = security::with_main_identity(lua, security::GAME, || -> Result<(MultiValue, Table), String> {
-        let env = rustudio_engine::globals_parity::new_env(lua, None)
+        let script = script_ref.map(|r| rt.inst(r));
+        let env = rustudio_engine::globals_parity::new_env(lua, script)
             .map_err(|e| rustudio_engine::runtime::describe_error(&e))?;
-        let chunk = lua.load(code).set_name("=ruppy_sandbox").set_environment(env.clone());
+        let chunk = lua
+            .load(code)
+            .set_name(&format!("={chunk_name}"))
+            .set_environment(env.clone());
         let f = chunk.into_function().map_err(|e| rustudio_engine::runtime::describe_error(&e))?;
         let values = security::with_main_identity(lua, security::GAME, || f.call::<MultiValue>(()))
             .map_err(|e| rustudio_engine::runtime::describe_error(&e))?;
@@ -325,7 +379,7 @@ fn execute(doc: Document, code: &str, limits: Limits, cancel: Arc<AtomicBool>) -
         "heap_bytes": peak.get().saturating_sub(base_memory),
         "live_document_modified": false,
         "result_truncated": result_truncated,
-        "note": if result_truncated || encoded.len() > 32 * 1024 { "Return data hit a depth/item/node limit; print smaller summaries for large tables." } else { "Synchronous check on a disposable copy; use test_with_play for runtime behaviour." }
+        "note": if result_truncated || encoded.len() > 32 * 1024 { "Return data hit a depth/item/node limit; print smaller summaries for large tables." } else { "Synchronous run on a disposable copy; use Play for scheduled game behaviour." }
     })
 }
 
@@ -478,6 +532,59 @@ mod tests {
         assert_eq!(out["live_document_modified"], false);
         assert_eq!(doc.revision, before);
         assert_eq!(doc.dom.descendants().count(), before_count);
+    }
+
+    #[test]
+    fn editor_chunk_binds_the_exact_copied_script_and_module_requires() {
+        use rbx_dom_weak::InstanceBuilder;
+
+        let _guard = test_guard();
+        let mut doc = Document::new_place();
+        let root = doc.dom.root_ref();
+        let sss = doc.find_child(root, "ServerScriptService").unwrap();
+        let sss_index = doc.dom.get_by_ref(root).unwrap().children().iter().position(|&r| r == sss).unwrap();
+        let folder = doc.insert(sss, InstanceBuilder::new("Folder").with_name("Duplicate"));
+        let folder_index = doc.dom.get_by_ref(sss).unwrap().children().iter().position(|&r| r == folder).unwrap();
+        // A same-named earlier sibling proves resolution is by child-index path,
+        // not the ambiguous GetFullName string.
+        doc.insert(sss, InstanceBuilder::new("Folder").with_name("Duplicate"));
+        let script = doc.insert(
+            folder,
+            InstanceBuilder::new("Script").with_name("Main").with_property(
+                "Source",
+                "return require(script.Parent.Util).answer, script:GetFullName()",
+            ),
+        );
+        assert_eq!(doc.dom.get_by_ref(folder).unwrap().children()[0], script);
+        doc.insert(
+            folder,
+            InstanceBuilder::new("ModuleScript").with_name("Util").with_property("Source", "return { answer = 42 }"),
+        );
+        let before = doc.revision;
+        let running = start_with_context(
+            &doc,
+            "print('from', script.Name)\nlocal p = Instance.new('Folder', script.Parent)\nreturn require(script.Parent.Util).answer, script:GetFullName()",
+            Limits::for_device(false),
+            Some(ChunkContext {
+                instance_path: vec![sss_index, folder_index, 0],
+                chunk_name: "ServerScriptService.Duplicate.Main".into(),
+            }),
+        )
+        .unwrap();
+        let out = loop {
+            if let Some(v) = running.try_result() {
+                break v;
+            }
+            assert!(running.started.elapsed() < Duration::from_secs(8), "sandbox worker did not answer");
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        assert_eq!(out["ok"], true, "{out}");
+        assert_eq!(out["returned"], json!([42, "ServerScriptService.Duplicate.Main"]));
+        assert!(out["output"].as_array().unwrap().iter().any(|l| l["text"] == "from Main"), "{out}");
+        assert_eq!(doc.revision, before, "the live place must never gain the worker's Folder");
+        assert!(doc.dom.get_by_ref(folder).unwrap().children().iter().all(|&r| {
+            doc.dom.get_by_ref(r).is_some_and(|i| i.class.as_str() != "Folder")
+        }));
     }
 
     #[test]

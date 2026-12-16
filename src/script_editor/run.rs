@@ -1,0 +1,594 @@
+//! Safe, synchronous execution for the Script Editor's split Run button.
+//!
+//! This deliberately reuses the bounded disposable-VM worker in
+//! `ruppy_tools::sandbox`, never the Command-Bar evaluator: snippets may create
+//! or mutate Instances, so lending them the live edit Document would make an
+//! everyday Run button destructive. The inline console mirrors the same lines
+//! to Studio Output and turns source diagnostics into caret jumps.
+
+use std::sync::atomic::Ordering;
+use std::time::Instant;
+
+use egui::{Color32, FontId, Id, Rect, RichText, Sense, Stroke, Vec2};
+use rbx_dom_weak::types::Ref;
+use rustudio_core::log::Level;
+
+use crate::app::Editor;
+use crate::ruppy_tools::sandbox::{self, ChunkContext, Running};
+use crate::studio_ui::theme::ThemePalette;
+
+const MAX_CONSOLE_LINES: usize = 300;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum RunRequest {
+    Script,
+    Selection,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum RunPhase {
+    #[default]
+    Idle,
+    Running,
+    Succeeded,
+    Failed,
+    Cancelled,
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct ConsoleLine {
+    pub level: Level,
+    pub text: String,
+    pub line: Option<usize>,
+}
+
+struct ActiveRun {
+    script: Ref,
+    title: String,
+    chunk_name: String,
+    worker: Running,
+    cancel_requested: bool,
+}
+
+pub(super) struct ScriptRunState {
+    pub open: bool,
+    pub height: f32,
+    pub phase: RunPhase,
+    pub summary: Option<String>,
+    pub title: String,
+    /// Document whose source diagnostics the console lines refer to.
+    pub subject: Option<Ref>,
+    pub lines: Vec<ConsoleLine>,
+    active: Option<ActiveRun>,
+}
+
+impl Default for ScriptRunState {
+    fn default() -> Self {
+        Self {
+            open: false,
+            height: 172.0,
+            phase: RunPhase::Idle,
+            summary: None,
+            title: String::new(),
+            subject: None,
+            lines: Vec::new(),
+            active: None,
+        }
+    }
+}
+
+impl ScriptRunState {
+    pub fn is_running(&self) -> bool {
+        self.active.is_some()
+    }
+
+    pub fn running_script(&self) -> Option<Ref> {
+        self.active.as_ref().map(|a| a.script)
+    }
+}
+
+/// Child-index path from the DataModel root. Unlike a full-name path this is
+/// unambiguous when siblings share a Name, and survives `clone_for_play`'s ref
+/// remapping because the copy preserves hierarchy order.
+pub(super) fn instance_index_path(doc: &rustudio_core::doc::Document, target: Ref) -> Option<Vec<usize>> {
+    let root = doc.dom.root_ref();
+    let mut at = target;
+    let mut reversed = Vec::new();
+    while at != root {
+        let inst = doc.dom.get_by_ref(at)?;
+        let parent = inst.parent();
+        let index = doc
+            .dom
+            .get_by_ref(parent)?
+            .children()
+            .iter()
+            .position(|&r| r == at)?;
+        reversed.push(index);
+        at = parent;
+    }
+    reversed.reverse();
+    Some(reversed)
+}
+
+fn char_to_byte(text: &str, char_index: usize) -> usize {
+    text.char_indices()
+        .nth(char_index)
+        .map(|(i, _)| i)
+        .unwrap_or(text.len())
+}
+
+/// Selected Luau plus enough blank lines to preserve original diagnostics.
+pub(super) fn selected_source(text: &str, selection: Option<(usize, usize)>) -> Option<(String, usize)> {
+    let total = text.chars().count();
+    let (a, b) = selection?;
+    let lo = a.min(b).min(total);
+    let hi = a.max(b).min(total);
+    if lo == hi {
+        return None;
+    }
+    let start_byte = char_to_byte(text, lo);
+    let end_byte = char_to_byte(text, hi);
+    let selected = text.get(start_byte..end_byte)?;
+    if selected.trim().is_empty() {
+        return None;
+    }
+    let first_line = text[..start_byte].bytes().filter(|&b| b == b'\n').count() + 1;
+    let mut source = "\n".repeat(first_line - 1);
+    source.push_str(selected);
+    Some((source, first_line))
+}
+
+pub(super) fn diagnostic_line(message: &str, chunk_name: &str) -> Option<usize> {
+    let needle = format!("{chunk_name}:");
+    let at = message.find(&needle)? + needle.len();
+    let digits: String = message[at..].chars().take_while(char::is_ascii_digit).collect();
+    digits.parse().ok()
+}
+
+fn returned_json(values: &[serde_json::Value]) -> String {
+    if values.is_empty() {
+        return String::new();
+    }
+    values
+        .iter()
+        .map(|v| match v {
+            serde_json::Value::String(s) => format!("{s:?}"),
+            other => serde_json::to_string(other).unwrap_or_else(|_| "null".into()),
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+impl Editor {
+    pub(super) fn emit_script_console(
+        &mut self,
+        level: Level,
+        text: impl Into<String>,
+        line: Option<usize>,
+        mirror_to_output: bool,
+    ) {
+        let text = text.into();
+        if mirror_to_output {
+            self.push_log(level, format!("[Script] {text}"));
+        }
+        let run = &mut self.scripts.run;
+        run.lines.push(ConsoleLine { level, text, line });
+        if run.lines.len() > MAX_CONSOLE_LINES {
+            let excess = run.lines.len() - MAX_CONSOLE_LINES;
+            run.lines.drain(..excess);
+        }
+    }
+
+    pub(super) fn start_editor_run(
+        &mut self,
+        ctx: &egui::Context,
+        script: Ref,
+        editor_id: Id,
+        request: RunRequest,
+    ) {
+        self.scripts.run.open = true;
+        self.scripts.run.subject = Some(script);
+        if self.scripts.run.is_running() {
+            self.emit_script_console(Level::Warn, "A script is already running. Stop it before starting another run.", None, true);
+            return;
+        }
+        if self.game.is_playing() || self.game.is_starting_play() {
+            self.emit_script_console(Level::Warn, "Stop Play before an isolated script run, or use the viewport while Play is active.", None, true);
+            return;
+        }
+        let Some(text) = self.scripts.bufs.get(&script).map(|b| b.text.clone()) else {
+            return;
+        };
+        let (source, selection_line) = match request {
+            RunRequest::Script => {
+                if text.trim().is_empty() {
+                    self.emit_script_console(Level::Warn, "This script is empty — write some Luau first.", None, true);
+                    return;
+                }
+                (text, None)
+            }
+            RunRequest::Selection => {
+                let range = egui::TextEdit::load_state(ctx, editor_id)
+                    .and_then(|st| st.cursor.char_range())
+                    .map(|cr| (cr.primary.index.0, cr.secondary.index.0));
+                match selected_source(&text, range) {
+                    Some((source, line)) => (source, Some(line)),
+                    None => {
+                        self.emit_script_console(Level::Warn, "Select one or more lines of Luau to use Run selection.", None, true);
+                        return;
+                    }
+                }
+            }
+        };
+        let Some(instance_path) = instance_index_path(&self.game.doc, script) else {
+            self.emit_script_console(Level::Error, "This script is no longer in the open DataModel.", None, true);
+            return;
+        };
+        let title = self.script_title(script);
+        let chunk_name = self.full_name(script);
+        let context = ChunkContext { instance_path, chunk_name: chunk_name.clone() };
+        let limits = sandbox::Limits::for_device(rustudio_core::platform::low_memory());
+        match sandbox::start_with_context(&self.game.doc, &source, limits, Some(context)) {
+            Ok(worker) => {
+                let run = &mut self.scripts.run;
+                run.lines.clear();
+                run.phase = RunPhase::Running;
+                run.summary = Some("Running in a disposable copy…".into());
+                run.title = title.clone();
+                run.active = Some(ActiveRun {
+                    script,
+                    title: title.clone(),
+                    chunk_name,
+                    worker,
+                    cancel_requested: false,
+                });
+                let what = selection_line
+                    .map(|line| format!("selection from line {line}"))
+                    .unwrap_or_else(|| "script".into());
+                self.emit_script_console(
+                    Level::Info,
+                    format!("Running {title} ({what}) — isolated copy; live-place changes are discarded."),
+                    selection_line,
+                    true,
+                );
+                ctx.request_repaint_after(std::time::Duration::from_millis(40));
+            }
+            Err(error) => {
+                let line = diagnostic_line(&error, &chunk_name);
+                self.scripts.run.phase = RunPhase::Failed;
+                self.scripts.run.summary = Some("Could not start".into());
+                if let (Some(line), Some(buf)) = (line, self.scripts.bufs.get_mut(&script)) {
+                    buf.error = Some((line, error.clone()));
+                }
+                self.emit_script_console(Level::Error, error, line, true);
+            }
+        }
+    }
+
+    pub(super) fn stop_editor_run(&mut self) -> bool {
+        let title = {
+            let Some(active) = self.scripts.run.active.as_mut() else {
+                return false;
+            };
+            if active.cancel_requested {
+                return true;
+            }
+            active.cancel_requested = true;
+            active.worker.cancel.store(true, Ordering::Release);
+            active.title.clone()
+        };
+        self.scripts.run.summary = Some("Stopping…".into());
+        self.emit_script_console(Level::Warn, format!("Stopping {title}…"), None, true);
+        true
+    }
+
+    pub(super) fn stop_run_or_play(&mut self) {
+        if !self.stop_editor_run() && (self.game.is_playing() || self.game.is_starting_play()) {
+            self.stop_play();
+        }
+    }
+
+    /// Polled by the root app on both the docked and fullscreen branches.
+    pub(crate) fn poll_editor_run(&mut self, ctx: &egui::Context) {
+        if self.game.is_playing() || self.game.is_starting_play() {
+            self.stop_editor_run();
+        }
+        let outcome = {
+            let Some(active) = self.scripts.run.active.as_ref() else {
+                return;
+            };
+            if Instant::now() >= active.worker.cancel_at {
+                active.worker.cancel.store(true, Ordering::Release);
+            }
+            if let Some(value) = active.worker.try_result() {
+                Some(Ok(value))
+            } else if Instant::now() > active.worker.deadline {
+                Some(Err("The isolated worker exceeded its safety deadline and was detached; the open place was not touched.".into()))
+            } else if active.worker.finished.load(Ordering::Acquire) {
+                // The worker stores `finished` after sending, so check the channel
+                // once more before treating a disconnected worker as a crash.
+                Some(active.worker.try_result().map(Ok).unwrap_or_else(|| {
+                    Err("The isolated Luau worker ended without a result; the open place was not touched.".into())
+                }))
+            } else {
+                None
+            }
+        };
+        let Some(outcome) = outcome else {
+            ctx.request_repaint_after(std::time::Duration::from_millis(50));
+            return;
+        };
+        let Some(active) = self.scripts.run.active.take() else {
+            return;
+        };
+        let value = match outcome {
+            Ok(value) => value,
+            Err(error) => {
+                self.scripts.run.phase = RunPhase::Failed;
+                self.scripts.run.summary = Some("Worker stopped".into());
+                self.emit_script_console(Level::Error, error, None, true);
+                ctx.request_repaint();
+                return;
+            }
+        };
+        let output = value.get("output").and_then(|v| v.as_array()).cloned().unwrap_or_default();
+        for line in output {
+            let level = match line.get("level").and_then(|v| v.as_str()) {
+                Some("error") => Level::Error,
+                Some("warn") => Level::Warn,
+                _ => Level::Info,
+            };
+            let text = line.get("text").and_then(|v| v.as_str()).unwrap_or_default();
+            if text.is_empty() {
+                continue;
+            }
+            let source_line = diagnostic_line(text, &active.chunk_name);
+            self.emit_script_console(level, text.to_string(), source_line, true);
+        }
+        let ok = value.get("ok").and_then(|v| v.as_bool()).unwrap_or(false);
+        let elapsed = value.get("elapsed_ms").and_then(|v| v.as_f64()).unwrap_or(0.0);
+        if ok {
+            let returned = value.get("returned").and_then(|v| v.as_array()).cloned().unwrap_or_default();
+            let returned = returned_json(&returned);
+            if !returned.is_empty() {
+                self.emit_script_console(Level::Info, format!("↳ {returned}"), None, true);
+            }
+            self.scripts.run.phase = RunPhase::Succeeded;
+            self.scripts.run.summary = Some(format!("Completed in {elapsed:.1} ms"));
+            self.emit_script_console(
+                Level::Info,
+                format!("✓ {} finished in {elapsed:.1} ms · disposable copy discarded", active.title),
+                None,
+                false,
+            );
+        } else {
+            let error = value
+                .get("error")
+                .and_then(|v| v.as_str())
+                .unwrap_or("Unknown Luau error")
+                .to_string();
+            let cancelled = active.cancel_requested || error == "Cancelled by the user.";
+            let line = diagnostic_line(&error, &active.chunk_name);
+            self.scripts.run.phase = if cancelled { RunPhase::Cancelled } else { RunPhase::Failed };
+            self.scripts.run.summary = Some(if cancelled { "Cancelled".into() } else { format!("Error after {elapsed:.1} ms") });
+            self.emit_script_console(if cancelled { Level::Warn } else { Level::Error }, error, line, true);
+        }
+        // Keep the ref observable in debugger/profiler integrations until the
+        // next run without retaining the worker or its copied DataModel.
+        let _ = active.script;
+        ctx.request_repaint();
+    }
+
+    pub(super) fn script_console_ui(&mut self, ui: &mut egui::Ui, script: Ref, pal: &ThemePalette, maximized: bool) {
+        if !self.scripts.run.open {
+            return;
+        }
+        let available = ui.available_height();
+        if available < 72.0 {
+            return;
+        }
+        let max_h = (available * 0.46).clamp(72.0, 250.0);
+        let height = self.scripts.run.height.clamp(72.0, max_h);
+        self.scripts.run.height = height;
+        let side = if maximized { 14.0 } else { 3.0 };
+        let panel = egui::Panel::bottom(Id::new(("script_run_console", script)))
+            .exact_size(height)
+            .frame(egui::Frame::new().inner_margin(egui::Margin { left: side as i8, right: side as i8, top: 2, bottom: 5 }))
+            .show(ui, |ui| {
+                let rect = ui.available_rect_before_wrap();
+                let handle_rect = Rect::from_min_max(
+                    egui::pos2(rect.left() + 28.0, rect.top() - 3.0),
+                    egui::pos2(rect.right() - 28.0, rect.top() + 5.0),
+                );
+                let handle = ui.interact(handle_rect, Id::new(("script_console_resize", script)), Sense::drag());
+                if handle.hovered() || handle.dragged() {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeVertical);
+                }
+                if handle.dragged() {
+                    let dy = ui.ctx().input(|i| i.pointer.delta().y);
+                    self.scripts.run.height = (self.scripts.run.height - dy).clamp(96.0, 250.0);
+                }
+                let p = ui.painter().clone();
+                p.rect_filled(rect, egui::CornerRadius::same(14), pal.chrome);
+                p.rect_stroke(rect, egui::CornerRadius::same(14), Stroke::new(1.0, pal.border_subtle), egui::StrokeKind::Inside);
+                p.rect_filled(
+                    Rect::from_center_size(egui::pos2(rect.center().x, rect.top() + 3.0), Vec2::new(34.0, 3.0)),
+                    2.0,
+                    if handle.hovered() || handle.dragged() { pal.accent } else { pal.border_strong },
+                );
+                let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink2(Vec2::new(10.0, 8.0))));
+                child.set_clip_rect(rect);
+                console_contents(self, &mut child, script, pal);
+            });
+        self.ui_rects.insert("script.console", panel.response.rect);
+    }
+}
+
+fn console_icon(ui: &mut egui::Ui, id: &'static str, rect: Rect, icon: &str, tooltip: &str, color: Color32) -> bool {
+    let response = ui.interact(rect, Id::new(id), Sense::click()).on_hover_text(tooltip);
+    let hover = crate::motion::hover(ui.ctx(), response.id.with("hover"), response.hovered());
+    let pal = crate::studio_ui::theme::current();
+    ui.painter().rect_filled(rect, egui::CornerRadius::same(9), crate::motion::mix(pal.pill_bg, pal.pill_hover, hover));
+    crate::plush::paint(ui.painter(), Rect::from_center_size(rect.center(), Vec2::splat(16.0)), icon, color);
+    response.clicked()
+}
+
+fn console_contents(ed: &mut Editor, ui: &mut egui::Ui, script: Ref, pal: &ThemePalette) {
+    let width = ui.available_width();
+    let (header, _) = ui.allocate_exact_size(Vec2::new(width, 30.0), Sense::hover());
+    let p = ui.painter().clone();
+    crate::plush::paint(
+        &p,
+        Rect::from_center_size(egui::pos2(header.left() + 10.0, header.center().y), Vec2::splat(17.0)),
+        "terminal-2",
+        pal.accent,
+    );
+    p.text(
+        egui::pos2(header.left() + 25.0, header.center().y),
+        egui::Align2::LEFT_CENTER,
+        "Console",
+        crate::display::semibold(12.0),
+        pal.text,
+    );
+    let close_rect = Rect::from_center_size(egui::pos2(header.right() - 15.0, header.center().y), Vec2::splat(30.0));
+    let clear_rect = Rect::from_center_size(egui::pos2(close_rect.left() - 34.0, header.center().y), Vec2::splat(30.0));
+    let copy_rect = Rect::from_center_size(egui::pos2(clear_rect.left() - 34.0, header.center().y), Vec2::splat(30.0));
+    let output_rect = Rect::from_center_size(egui::pos2(copy_rect.left() - 34.0, header.center().y), Vec2::splat(30.0));
+    let text_right = if width >= 520.0 { output_rect.left() - 8.0 } else { copy_rect.left() - 8.0 };
+    let status = ed.scripts.run.summary.clone().unwrap_or_else(|| "Ready".into());
+    let status_color = match ed.scripts.run.phase {
+        RunPhase::Running => pal.accent,
+        RunPhase::Succeeded => pal.success,
+        RunPhase::Failed => pal.danger,
+        RunPhase::Cancelled => pal.warning,
+        RunPhase::Idle => pal.text_muted,
+    };
+    let font = crate::display::medium(10.5);
+    let measure = |s: &str| p.layout_no_wrap(s.to_string(), font.clone(), status_color).size().x;
+    let label = format!("{}  ·  {status}", ed.scripts.run.title);
+    let note_reserve = if width >= 960.0 { 238.0 } else { 0.0 };
+    let label = crate::app::elide_middle(&label, (text_right - header.left() - 96.0 - note_reserve).max(24.0), &measure);
+    p.text(egui::pos2(header.left() + 91.0, header.center().y), egui::Align2::LEFT_CENTER, label, font, status_color);
+    if width >= 960.0 {
+        p.text(
+            egui::pos2(text_right, header.center().y),
+            egui::Align2::RIGHT_CENTER,
+            "Disposable copy · no live-place edits",
+            crate::display::regular(10.0),
+            pal.text_dim,
+        );
+    }
+    if width >= 520.0
+        && console_icon(ui, "script_console_output", output_rect, "layout-bottombar", "Open full Output panel", pal.text_muted)
+    {
+        if ed.maximized_script() == Some(script) {
+            ed.begin_script_fullscreen_exit(ui.ctx(), script);
+        }
+        ed.ui.panel_requests.push((crate::app::Tab::Output, Some(true)));
+    }
+    let copy_all = console_icon(ui, "script_console_copy", copy_rect, "copy", "Copy console output", pal.text_muted);
+    let clear = console_icon(ui, "script_console_clear", clear_rect, "trash", "Clear console", pal.text_muted);
+    let close = console_icon(ui, "script_console_close", close_rect, "x", "Hide console", pal.text_muted);
+    if copy_all && !ed.scripts.run.lines.is_empty() {
+        let text = ed.scripts.run.lines.iter().map(|l| l.text.as_str()).collect::<Vec<_>>().join("\n");
+        ui.ctx().copy_text(text);
+    }
+    if clear {
+        ed.scripts.run.lines.clear();
+        if !ed.scripts.run.is_running() {
+            ed.scripts.run.summary = None;
+            ed.scripts.run.phase = RunPhase::Idle;
+        }
+    }
+    if close {
+        ed.scripts.run.open = false;
+    }
+    ui.add_space(3.0);
+    p.line_segment(
+        [egui::pos2(header.left(), header.bottom() + 1.0), egui::pos2(header.right(), header.bottom() + 1.0)],
+        Stroke::new(1.0, pal.border_subtle),
+    );
+    ui.add_space(4.0);
+    if ed.scripts.run.lines.is_empty() {
+        ui.centered_and_justified(|ui| {
+            ui.label(RichText::new("Run this script or a selection — print, warn and errors appear here.").size(11.0).color(pal.text_dim));
+        });
+        return;
+    }
+    let mut jump = None;
+    egui::ScrollArea::vertical()
+        .id_salt(("script_console_lines", script))
+        .auto_shrink([false, false])
+        .stick_to_bottom(true)
+        .show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 3.0;
+            for line in &ed.scripts.run.lines {
+                let (glyph, color) = match line.level {
+                    Level::Info => ("›", pal.output_info),
+                    Level::Warn => ("!", pal.output_warn),
+                    Level::Error => ("×", pal.output_error),
+                };
+                let text = format!("{glyph}  {}", line.text);
+                let rich = RichText::new(text).monospace().size(11.5).color(color);
+                let sense = if line.line.is_some() { Sense::click() } else { Sense::hover() };
+                let response = ui.add(egui::Label::new(rich).wrap().sense(sense));
+                if let Some(line_no) = line.line {
+                    let response = response.on_hover_text(format!("Go to line {line_no}"));
+                    if response.hovered() {
+                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                    }
+                    if response.clicked() {
+                        jump = Some(line_no);
+                    }
+                }
+            }
+        });
+    if let Some(line) = jump {
+        let target = ed.scripts.run.subject.unwrap_or(script);
+        ed.open_script.push(target);
+        crate::plugin_host::script_docs::set_active(Some(target));
+        if ed.maximized_script().is_some() {
+            ed.scripts.maximized = Some(target);
+        }
+        ed.scripts.goto.insert(target, line);
+        ui.ctx().memory_mut(|m| m.request_focus(Id::new(("script_text", target))));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rbx_dom_weak::InstanceBuilder;
+    use rustudio_core::doc::Document;
+
+    #[test]
+    fn selection_preserves_original_line_numbers_and_utf8() {
+        let text = "-- áé\nlocal x = 1\nprint(\"🙂\", x)\n";
+        let lo = text[..text.find("print").unwrap()].chars().count();
+        let hi = text[..text.find("\nprint").unwrap() + "\nprint(\"🙂\", x)".len()].chars().count();
+        let (source, line) = selected_source(text, Some((hi, lo))).unwrap();
+        assert_eq!(line, 3);
+        assert_eq!(source, "\n\nprint(\"🙂\", x)");
+        assert_eq!(diagnostic_line("ServerScriptService.Main:3: boom", "ServerScriptService.Main"), Some(3));
+        assert!(selected_source(text, Some((lo, lo))).is_none());
+    }
+
+    #[test]
+    fn child_index_paths_disambiguate_same_named_siblings() {
+        let mut doc = Document::new_place();
+        let root = doc.dom.root_ref();
+        let sss = doc.find_child(root, "ServerScriptService").unwrap();
+        let first = doc.insert(sss, InstanceBuilder::new("Script").with_name("Same"));
+        let second = doc.insert(sss, InstanceBuilder::new("Script").with_name("Same"));
+        let a = instance_index_path(&doc, first).unwrap();
+        let b = instance_index_path(&doc, second).unwrap();
+        assert_ne!(a, b);
+        let copy = doc.clone_for_play("copy".into());
+        let mut at = copy.dom.root_ref();
+        for index in b {
+            at = copy.dom.get_by_ref(at).unwrap().children()[index];
+        }
+        assert_ne!(at, second);
+        assert_eq!(copy.dom.get_by_ref(at).unwrap().name, "Same");
+    }
+}

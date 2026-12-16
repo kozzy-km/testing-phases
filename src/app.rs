@@ -6198,6 +6198,7 @@ impl RustudioApp {
         }
         self.watchdog.stage("scene synchronization", "dock UI and GPU viewport preparation");
         ed.shortcuts(&ctx);
+        ed.poll_editor_run(&ctx);
         let script_active = ed.is_script_maximized()
             || matches!(self.dock.find_active_focused(), Some((_, Tab::Script(_))));
         self.ed.sync_orientation(script_active);
@@ -6253,19 +6254,6 @@ impl RustudioApp {
                     .frame(egui::Frame::new().fill(theme::current().canvas))
                     .show(ui, |_| {});
             }
-            if let Some(r) = self.ed.maximized_script() {
-                let editor_id = egui::Id::new(("script_text", r));
-                let class = self
-                    .ed
-                    .game
-                    .doc
-                    .dom
-                    .get_by_ref(r)
-                    .map(|i| i.class.to_string())
-                    .unwrap_or_else(|| "Script".to_string());
-                let pal = theme::current();
-                self.ed.script_status_bar_ui(ui, r, editor_id, &class, &pal);
-            }
             egui::CentralPanel::default()
                 .frame(
                     egui::Frame::new()
@@ -6275,9 +6263,24 @@ impl RustudioApp {
                 .show(ui, |ui| {
                     self.ed.maximized_script_ui(ui);
                 });
+            // The maximized header is the same Studio header as the shell:
+            // render the dialogs/pages its File, account and Settings actions
+            // can open instead of leaving clicks without a visible result.
+            self.ed.insert_popup_ui(&ctx);
+            self.ed.about_ui(&ctx);
+            self.ed.beta_features_ui(&ctx);
+            self.ed.configs_window_ui(&ctx);
+            self.ed.plugins_ui(&ctx);
+            self.ed.graphics_settings_ui(&ctx);
+            self.ed.studio_settings_ui(&ctx);
+            self.ed.handoff.ui(&ctx);
+            self.ed.confirm_ui(&ctx);
+            self.ed.account_window(&ctx);
+            self.ed.cloud_windows(&ctx);
             self.ed.mcp_windows(&ctx);
             self.ed.ruppy_panel(&ctx);
             self.ed.usage_screen_ui(&ctx);
+            self.ed.file_sync_popover_ui(&ctx);
             self.ed.mcp_tick(&ctx);
             self.ed.game.touch.zones.viewport = egui::Rect::NOTHING;
             self.ed.game.touch.zones.frame = self.ed.game.frame_no;
@@ -7014,6 +7017,11 @@ impl RustudioApp {
         if let Some(s) = self.layout.as_mut() {
             s.tick(&ctx, &self.dock, &self.panels, &self.mobile_windows, &self.ed);
         }
+        // A docked ↔ fullscreen script travels above the real dock, then
+        // hands the same TextEdit ID to the settled branch. Modal pages and
+        // account popovers are created afterwards so they stay on top.
+        let script_workspace = self.script_workspace_rect(&ctx);
+        self.ed.script_fullscreen_overlay(&ctx, script_workspace);
         let ed = &mut self.ed;
         ed.insert_popup_ui(&ctx);
         ed.about_ui(&ctx);
@@ -7101,6 +7109,33 @@ static STUDIO_CONTENT_OFFLINE_DISMISSED: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
 impl RustudioApp {
+    /// Exact root workspace used by settled fullscreen Script Editor, fed to
+    /// the travelling overlay so its final frame cannot jump at a phone cutout,
+    /// gesture bar or open IME.
+    fn script_workspace_rect(&self, ctx: &egui::Context) -> egui::Rect {
+        let mut rect = ctx.content_rect();
+        #[cfg(target_os = "android")]
+        {
+            let screen = ctx.viewport_rect();
+            let mode = rustudio_core::rustudio_settings::display_cutout_mode();
+            let ppp = ctx.pixels_per_point().max(0.5);
+            let already_padded = if mode == "safe_pad" {
+                (crate::android::jni::display_cutout_insets()[1].max(0) as f32) / ppp
+            } else {
+                0.0
+            };
+            if screen.height() > screen.width() && mode != "fullscreen_ignore" {
+                let notch = (self.android_insets.0[1].max(24.0) - already_padded).max(0.0).round();
+                rect.min.y += notch;
+            }
+            let bottom_safe = rustudio_engine::runtime::domains::gui_input::device_safe_insets()[3];
+            if bottom_safe > 0.5 && self.keyboard.room(ctx) <= 0.0 {
+                rect.max.y = (rect.max.y - bottom_safe).max(rect.min.y + 1.0);
+            }
+        }
+        rect
+    }
+
     fn studio_content_offline_visible(&self) -> bool {
         #[cfg(target_os = "android")]
         if self.bootstrapper.continued_offline() {
