@@ -516,8 +516,9 @@ impl Editor {
             let (pressed, clicked, pos) = ctx.input(|i| (i.pointer.any_pressed(), i.pointer.any_click(), i.pointer.interact_pos()));
             let toolbar = self.ui_rects.get("script.toolbar").copied();
             let mut trace = if s.t == 0 { Vec::new() } else { ctx.data(|d| d.get_temp::<Vec<String>>(focus_trace_id)).unwrap_or_default() };
+            let t = s.t;
             trace.push(format!(
-                "t={} focused={focused} focus_id={focused_id:?} editor={editor_id:?} range={range:?} pressed={pressed} clicked={clicked} pos={pos:?} toolbar={toolbar:?}"
+                "t={t} focused={focused} focus_id={focused_id:?} editor={editor_id:?} range={range:?} pressed={pressed} clicked={clicked} pos={pos:?} toolbar={toolbar:?}"
             ));
             ctx.data_mut(|d| d.insert_temp(focus_trace_id, trace));
         }
