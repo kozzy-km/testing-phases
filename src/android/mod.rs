@@ -490,12 +490,19 @@ pub fn gpu_watch(ed: &mut crate::app::Editor) -> bool {
 /// into controls smaller than a fingertip. The first run's zoom (of the
 /// density) is the one that gives the window about [`touch::FIT_POINTS`]
 /// points across, within [`touch::ZOOM_RANGE`]: a 1080p phone lands near
-/// 0.8, a 10" tablet near 1.2.
+/// 0.7, a 10" tablet near 1.2 — the same controls at the same physical
+/// size on both, which is what Auto promises.
 pub mod touch {
     /// The window width (points) the first-run zoom aims for: a small
     /// laptop's worth of editor.
     pub const FIT_POINTS: f32 = 1350.0;
-    pub const ZOOM_RANGE: std::ops::RangeInclusive<f32> = 0.60..=0.70;
+    /// Auto's clamp. The lower bound keeps tiny old phones usable; the upper
+    /// bound used to sit at 0.70, which cut the fit formula off for tablets —
+    /// their raw target (~1.2) was squeezed to 0.70, so a tablet's buttons
+    /// came out roughly half the pixels a phone's got. At 1.30 the formula
+    /// completes and a tablet renders the same layout at the same physical
+    /// control size as a phone, just with more room around it.
+    pub const ZOOM_RANGE: std::ops::RangeInclusive<f32> = 0.60..=1.30;
 
     /// (The 3D view's first-run quality is Automatic from the lowest
     /// level, in weak-GPU mode, at 75% 3D resolution: gpu_caps.rs
