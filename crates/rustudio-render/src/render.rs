@@ -152,10 +152,13 @@ const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 const LSHADOW_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 /// One face's uniforms for the light shadow pass, at a dynamic offset.
 const LSHADOW_FACE_STRIDE: u64 = 256;
+/// Slots the atlas has room for (`LSHADOW_MAX_LIGHTS`; one redraw mask in a `u64`).
+const LSHADOW_SLOTS: usize = rustudio_core::mech::LSHADOW_MAX_LIGHTS;
 
 /// The local light shadow atlas for Realistic lighting.
 pub struct LightShadows {
     format: wgpu::TextureFormat,
+    moments: wgpu::Texture,
     moments_view: wgpu::TextureView,
     depth_view: wgpu::TextureView,
     sampler: wgpu::Sampler,
@@ -165,8 +168,19 @@ pub struct LightShadows {
     face_buf: wgpu::Buffer,
     face_layout: wgpu::BindGroupLayout,
     face_bg: wgpu::BindGroup,
-    /// What the atlas holds: static scene generation + the lights; redrawn when it changes.
-    key: Option<u64>,
+    /// What the atlas owes when the *casters* change (static scene generation,
+    /// a moving caster): all-or-nothing — clear the atlas, redraw every face.
+    full_key: Option<u64>,
+    /// What each slot's six cells hold: that light's own key, 0 for a slot no
+    /// light claims. A slot redraws only when *its* light changes, so an
+    /// animated light pays for six cells instead of the whole atlas.
+    slot_keys: [u64; LSHADOW_SLOTS],
+    /// One cell of "no occluder" moments, written over the six cells of a slot
+    /// that redraws alone — the clear the atlas-wide `LoadOp::Clear` used to
+    /// do for every face at once.
+    clear_cell: Vec<u8>,
+    /// Bytes per pixel of `clear_cell`'s format.
+    cell_bpp: u32,
 }
 
 impl LightShadows {
@@ -177,30 +191,36 @@ impl LightShadows {
             rustudio_core::mech::LSHADOW_ATLAS
         };
         let tex = |label: &str, format, usage| {
-            device
-                .create_texture(&wgpu::TextureDescriptor {
-                    label: Some(label),
-                    size: wgpu::Extent3d { width: side, height: side, depth_or_array_layers: 1 },
-                    mip_level_count: 1,
-                    sample_count: 1,
-                    dimension: wgpu::TextureDimension::D2,
-                    format,
-                    usage,
-                    view_formats: &[],
-                })
-                .create_view(&Default::default())
+            device.create_texture(&wgpu::TextureDescriptor {
+                label: Some(label),
+                size: wgpu::Extent3d { width: side, height: side, depth_or_array_layers: 1 },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format,
+                usage,
+                view_formats: &[],
+            })
         };
         let lfmt = if !caps.hdr_float_rt {
             wgpu::TextureFormat::Rgba8Unorm
         } else {
             LSHADOW_FORMAT
         };
-        let moments_view = tex(
+        // COPY_DST lets a slot whose light changed alone overwrite just its
+        // own cells (queue.write_texture) instead of clearing the atlas for
+        // every other light too.
+        let moments = tex(
             "light shadow moments",
             lfmt,
-            wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            wgpu::TextureUsages::RENDER_ATTACHMENT
+                | wgpu::TextureUsages::TEXTURE_BINDING
+                | wgpu::TextureUsages::COPY_DST,
         );
-        let depth_view = tex("light shadow depth", DEPTH_FORMAT, wgpu::TextureUsages::RENDER_ATTACHMENT);
+        let moments_view = moments.create_view(&Default::default());
+        let depth_view =
+            tex("light shadow depth", DEPTH_FORMAT, wgpu::TextureUsages::RENDER_ATTACHMENT)
+                .create_view(&Default::default());
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("light shadow"),
             mag_filter: wgpu::FilterMode::Linear,
@@ -245,7 +265,44 @@ impl LightShadows {
                 }),
             }],
         });
-        Self { format: lfmt, moments_view, depth_view, sampler, slots_buf, face_buf, face_layout, face_bg, key: None }
+        // The far-plane moments the atlas-wide clear used to write: a cell no
+        // caster projects into must read as "nothing occludes". The warp keeps
+        // e^(2·5.54) under half float's 65504 (LSHADOW_FORMAT), so both values
+        // are normals in f16; the 8-bit fallback's clear colour clamps to 1.0.
+        let cell_px = rustudio_core::mech::LSHADOW_FACE as usize;
+        let (cell_bpp, clear_cell) = match lfmt {
+            wgpu::TextureFormat::Rgba8Unorm => (4, vec![0xffu8; cell_px * cell_px * 4]),
+            _ => {
+                let far_p = rustudio_core::mech::EVSM_POS_EXP.exp();
+                let far_n = -(-rustudio_core::mech::EVSM_NEG_EXP).exp();
+                let px = [
+                    f16_bits(far_p),
+                    f16_bits(far_p * far_p),
+                    f16_bits(far_n),
+                    f16_bits(far_n * far_n),
+                ];
+                let mut cell = Vec::with_capacity(cell_px * cell_px * 8);
+                for _ in 0..cell_px * cell_px {
+                    cell.extend_from_slice(bytemuck::cast_slice(&px));
+                }
+                (8, cell)
+            }
+        };
+        Self {
+            format: lfmt,
+            moments,
+            moments_view,
+            depth_view,
+            sampler,
+            slots_buf,
+            face_buf,
+            face_layout,
+            face_bg,
+            full_key: None,
+            slot_keys: [0; LSHADOW_SLOTS],
+            clear_cell,
+            cell_bpp,
+        }
     }
 
     /// The six face view-projections of a light: 93° frusta (Studio's
@@ -282,6 +339,77 @@ impl LightShadows {
         Some((vp, axis, origin, far.recip()))
     }
 }
+
+/// What the local-light shadow atlas owes this frame.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum LshadowRedraw {
+    /// Casters changed: clear the atlas and redraw every occupied slot.
+    Full,
+    /// Only these slots' lights changed: rewrite just their cells.
+    Slots(u64),
+}
+
+/// f32 → f16 bits for the atlas clear (round half up). Only the EVSM far
+/// constants go through here: normals in f16's range, so no subnormals and
+/// no overflow — e^(2·5.54) stays under 65504 (LSHADOW_FORMAT).
+fn f16_bits(v: f32) -> u16 {
+    let b = v.to_bits();
+    let sign = ((b >> 16) & 0x8000) as u16;
+    let exp = ((b >> 23) & 0xff) as i32;
+    let man = b & 0x7f_ffff;
+    let e = exp - 127 + 15;
+    assert!((1..31).contains(&e), "light-shadow clear value must be a normal half: {v}");
+    let mut m = (man + 0x1000) >> 13;
+    let mut e = e as u16;
+    if m == 0x400 {
+        m = 0;
+        e += 1;
+    }
+    sign | (e << 10) | (m as u16 & 0x3ff)
+}
+
+/// One slot's identity in the atlas: the fields the face view-projections are
+/// built from (the same set the old whole-atlas key hashed). Never 0, so 0
+/// keeps meaning "no light claims this slot".
+fn lslot_key(slot: usize, light: &LightRaw) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    slot.hash(&mut h);
+    light.pos_range.map(f32::to_bits).hash(&mut h);
+    light.color[3].to_bits().hash(&mut h);
+    light.dir.map(f32::to_bits).hash(&mut h);
+    light.surface_u[3].to_bits().hash(&mut h);
+    light.surface_v.map(f32::to_bits).hash(&mut h);
+    h.finish().max(1)
+}
+
+/// Split the atlas's redraw decision in two: the casters (all-or-nothing — a
+/// moved part can land in any face) and each slot's own light (only its six
+/// cells change). Returns what to draw, updating the stored keys so a slot
+/// whose light comes back unchanged finds its cells still valid. An emptied
+/// slot keeps its key and its cells: nothing else may touch them until a full
+/// redraw, so the light returning with the same parameters needs no redraw.
+fn plan_lshadow(
+    full_key: &mut Option<u64>,
+    slot_keys: &mut [u64; LSHADOW_SLOTS],
+    caster_key: u64,
+    now: &[u64; LSHADOW_SLOTS],
+) -> Option<LshadowRedraw> {
+    if *full_key != Some(caster_key) {
+        *full_key = Some(caster_key);
+        *slot_keys = *now;
+        return Some(LshadowRedraw::Full);
+    }
+    let mut dirty = 0u64;
+    for (i, &k) in now.iter().enumerate() {
+        if k != 0 && k != slot_keys[i] {
+            dirty |= 1 << i;
+            slot_keys[i] = k;
+        }
+    }
+    (dirty != 0).then_some(LshadowRedraw::Slots(dirty))
+}
+
 const SAMPLES: u32 = 4;
 const SHADOW_SIZE: u32 = rustudio_core::mech::SHADOW_MAP_TEXELS;
 
@@ -7619,24 +7747,30 @@ impl Renderer {
                 .map(|light| (light.extra[3] as usize, light))
                 .filter(|(slot, _)| *slot < rustudio_core::mech::LSHADOW_MAX_LIGHTS)
                 .collect();
-            let key = {
-                use std::hash::{Hash, Hasher};
-                let mut h = std::collections::hash_map::DefaultHasher::new();
-                self.caster_gen.hash(&mut h);
-                self.dyn_caster_gen.hash(&mut h);
-                for (slot, light) in &slots {
-                    slot.hash(&mut h);
-                    light.pos_range.map(f32::to_bits).hash(&mut h);
-                    light.color[3].to_bits().hash(&mut h);
-                    light.dir.map(f32::to_bits).hash(&mut h);
-                    light.surface_u[3].to_bits().hash(&mut h);
-                    light.surface_v.map(f32::to_bits).hash(&mut h);
-                }
-                h.finish()
-            };
             // (the reduced binding set has no light shadow atlas to read)
-            if !self.reduced && !self.caps.is_powervr() && !slots.is_empty() && self.lshadow.key != Some(key) {
-                self.lshadow.key = Some(key);
+            let redraw = if !self.reduced && !self.caps.is_powervr() && !slots.is_empty() {
+                let caster_key = {
+                    use std::hash::{Hash, Hasher};
+                    let mut h = std::collections::hash_map::DefaultHasher::new();
+                    self.caster_gen.hash(&mut h);
+                    self.dyn_caster_gen.hash(&mut h);
+                    h.finish()
+                };
+                let mut now = [0u64; LSHADOW_SLOTS];
+                for (slot, light) in &slots {
+                    now[*slot] = lslot_key(*slot, *light);
+                }
+                plan_lshadow(&mut self.lshadow.full_key, &mut self.lshadow.slot_keys, caster_key, &now)
+            } else {
+                None
+            };
+            if let Some(redraw) = redraw {
+                match redraw {
+                    LshadowRedraw::Full => rustudio_core::bench::add("count: lshadow full redraws", 1.0, 1),
+                    LshadowRedraw::Slots(mask) => {
+                        rustudio_core::bench::add("count: lshadow slot redraws", mask.count_ones() as f64, 1)
+                    }
+                }
                 let n = rustudio_core::mech::LSHADOW_MAX_LIGHTS;
                 let mut slot_data = vec![0f32; n * 100];
                 let mut face_data = vec![0u8; n * 6 * LSHADOW_FACE_STRIDE as usize];
@@ -7666,6 +7800,46 @@ impl Renderer {
                 }
                 queue.write_buffer(&self.lshadow.slots_buf, 0, bytemuck::cast_slice(&slot_data));
                 queue.write_buffer(&self.lshadow.face_buf, 0, &face_data);
+                // A slot redrawing alone rewrites its own six cells first:
+                // pixels no caster covers must read as "no occluder", which
+                // used to come from the atlas-wide clear below. The write
+                // lands on the queue before this frame's submit, so the pass
+                // reads it back (render() submits at its end, every frame).
+                if let LshadowRedraw::Slots(mask) = redraw {
+                    let atlas_cols = rustudio_core::mech::LSHADOW_ATLAS / rustudio_core::mech::LSHADOW_FACE;
+                    let atlas_px = rustudio_core::mech::LSHADOW_FACE;
+                    for slot in 0..LSHADOW_SLOTS {
+                        if (mask & (1 << slot)) == 0 {
+                            continue;
+                        }
+                        for f in 0..6u32 {
+                            let k = slot as u32 * 6 + f;
+                            queue.write_texture(
+                                wgpu::TexelCopyTextureInfo {
+                                    texture: &self.lshadow.moments,
+                                    mip_level: 0,
+                                    origin: wgpu::Origin3d {
+                                        x: (k % atlas_cols) * atlas_px,
+                                        y: (k / atlas_cols) * atlas_px,
+                                        z: 0,
+                                    },
+                                    aspect: wgpu::TextureAspect::All,
+                                },
+                                &self.lshadow.clear_cell,
+                                wgpu::TexelCopyBufferLayout {
+                                    offset: 0,
+                                    bytes_per_row: Some(atlas_px * self.lshadow.cell_bpp),
+                                    rows_per_image: Some(atlas_px),
+                                },
+                                wgpu::Extent3d {
+                                    width: atlas_px,
+                                    height: atlas_px,
+                                    depth_or_array_layers: 1,
+                                },
+                            );
+                        }
+                    }
+                }
                 let far_p = rustudio_core::mech::EVSM_POS_EXP.exp() as f64;
                 let far_n = -(-rustudio_core::mech::EVSM_NEG_EXP).exp() as f64;
                 let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -7675,7 +7849,13 @@ impl Renderer {
                         depth_slice: None,
                         resolve_target: None,
                         ops: wgpu::Operations {
-                            load: wgpu::LoadOp::Clear(wgpu::Color { r: far_p, g: far_p * far_p, b: far_n, a: far_n * far_n }),
+                            // A full redraw clears the atlas (empty cells must read
+                            // as "no occluder"); a slot redrawing alone already had
+                            // its six cells rewritten above.
+                            load: match redraw {
+                                LshadowRedraw::Full => wgpu::LoadOp::Clear(wgpu::Color { r: far_p, g: far_p * far_p, b: far_n, a: far_n * far_n }),
+                                LshadowRedraw::Slots(_) => wgpu::LoadOp::Load,
+                            },
                             store: wgpu::StoreOp::Store,
                         },
                     })],
@@ -7699,6 +7879,13 @@ impl Renderer {
                 let cols = rustudio_core::mech::LSHADOW_ATLAS / rustudio_core::mech::LSHADOW_FACE;
                 let face_px = rustudio_core::mech::LSHADOW_FACE;
                 for ((slot, light), (faces, count)) in slots.iter().zip(slot_faces.iter()) {
+                    // A slot redrawing alone: every other slot's cells are
+                    // still exactly what they held when their keys matched.
+                    if let LshadowRedraw::Slots(mask) = redraw {
+                        if (mask & (1 << *slot)) == 0 {
+                            continue;
+                        }
+                    }
                     // Include the range around the whole emitting rectangle.
                     let pos = Vec3::from_slice(&light.pos_range[..3]);
                     let range = light.pos_range[3] + light.extra[0].hypot(light.extra[1]);
@@ -9336,7 +9523,7 @@ impl Renderer {
         if let Some(sun) = self.sun.as_mut() {
             sun.forget();
         }
-        self.lshadow.key = None;
+        self.lshadow.full_key = None;
     }
 
     /// Whether any sun shadow cascade is still behind the latest dynamic-caster
@@ -11117,5 +11304,127 @@ mod terrain_pool_tests {
     #[test]
     fn an_empty_pool_evicts_nothing() {
         assert!(evict_over_budget(&[], 8 * MB).is_empty());
+    }
+}
+
+#[cfg(test)]
+mod lshadow_plan_tests {
+    use super::{f16_bits, lslot_key, plan_lshadow, LshadowRedraw, LightRaw, LSHADOW_SLOTS};
+
+    fn light_at(x: f32) -> LightRaw {
+        let mut l = LightRaw::default();
+        l.pos_range = [x, 0.0, 0.0, 60.0];
+        l
+    }
+
+    fn keys_for(entries: &[(usize, LightRaw)]) -> [u64; LSHADOW_SLOTS] {
+        let mut now = [0u64; LSHADOW_SLOTS];
+        for &(slot, light) in entries {
+            now[slot] = lslot_key(slot, &light);
+        }
+        now
+    }
+
+    #[test]
+    fn the_first_frame_clears_and_redraws_everything() {
+        let mut full = None;
+        let mut keys = [0u64; LSHADOW_SLOTS];
+        let now = keys_for(&[(3, light_at(1.0))]);
+        assert_eq!(plan_lshadow(&mut full, &mut keys, 7, &now), Some(LshadowRedraw::Full));
+        assert_eq!(keys, now, "a full redraw syncs every slot, empties included");
+    }
+
+    #[test]
+    fn an_unchanged_frame_owes_nothing() {
+        let mut full = Some(7u64);
+        let mut keys = keys_for(&[(3, light_at(1.0))]);
+        let now = keys;
+        assert_eq!(plan_lshadow(&mut full, &mut keys, 7, &now), None);
+    }
+
+    #[test]
+    fn one_light_moving_redraws_only_its_slot() {
+        let mut full = Some(7u64);
+        let mut keys = keys_for(&[(2, light_at(1.0)), (5, light_at(4.0))]);
+        let mut now = [0u64; LSHADOW_SLOTS];
+        now[2] = keys[2];
+        now[5] = lslot_key(5, &light_at(9.0));
+        assert_eq!(
+            plan_lshadow(&mut full, &mut keys, 7, &now),
+            Some(LshadowRedraw::Slots(1 << 5)),
+            "slot 2's cells are untouched, so only slot 5 owes a redraw"
+        );
+        assert_eq!(keys[2], now[2], "the untouched slot keeps its key");
+        assert_eq!(keys[5], now[5]);
+    }
+
+    #[test]
+    fn an_emptied_slot_keeps_its_cells_and_key() {
+        let mut full = Some(7u64);
+        let mut keys = keys_for(&[(3, light_at(1.0))]);
+        let now = [0u64; LSHADOW_SLOTS];
+        assert_eq!(plan_lshadow(&mut full, &mut keys, 7, &now), None);
+        assert_eq!(keys[3], lslot_key(3, &light_at(1.0)), "nothing may touch an emptied slot's cells until a full redraw");
+    }
+
+    #[test]
+    fn the_same_light_returning_needs_no_redraw() {
+        let mut full = Some(7u64);
+        let mut keys = keys_for(&[(3, light_at(1.0))]);
+        let now = [0u64; LSHADOW_SLOTS];
+        let _ = plan_lshadow(&mut full, &mut keys, 7, &now);
+        let now = keys_for(&[(3, light_at(1.0))]);
+        assert_eq!(plan_lshadow(&mut full, &mut keys, 7, &now), None, "its cells still hold exactly that light");
+    }
+
+    #[test]
+    fn a_different_light_in_a_reused_slot_redraws_it() {
+        let mut full = Some(7u64);
+        let mut keys = keys_for(&[(3, light_at(1.0))]);
+        let now = [0u64; LSHADOW_SLOTS];
+        let _ = plan_lshadow(&mut full, &mut keys, 7, &now);
+        let now = keys_for(&[(3, light_at(2.0))]);
+        assert_eq!(plan_lshadow(&mut full, &mut keys, 7, &now), Some(LshadowRedraw::Slots(1 << 3)));
+    }
+
+    #[test]
+    fn a_caster_change_redraws_all_and_resets_emptied_slots() {
+        let mut full = Some(7u64);
+        let mut keys = keys_for(&[(5, light_at(1.0))]);
+        let now = keys_for(&[(3, light_at(2.0))]);
+        assert_eq!(plan_lshadow(&mut full, &mut keys, 8, &now), Some(LshadowRedraw::Full));
+        assert_eq!(keys, now, "slot 5 emptied by the clear must not claim its old cells");
+        // The light that was wiped comes back with the same parameters: its
+        // stored key was zeroed by the full redraw, so it is dirty again.
+        let now = keys_for(&[(3, light_at(2.0)), (5, light_at(1.0))]);
+        assert_eq!(
+            plan_lshadow(&mut full, &mut keys, 8, &now),
+            Some(LshadowRedraw::Slots(1 << 5)),
+            "a full redraw wiped slot 5; its returning light must repaint it"
+        );
+    }
+
+    #[test]
+    fn the_clear_values_fit_a_half_float() {
+        let far_p = rustudio_core::mech::EVSM_POS_EXP.exp();
+        let far_n = -(-rustudio_core::mech::EVSM_NEG_EXP).exp();
+        for v in [far_p, far_p * far_p, far_n, far_n * far_n] {
+            let bits = f16_bits(v);
+            assert_ne!(bits & 0x7c00, 0x7c00, "the far moments must not become inf: {v}");
+        }
+        assert_eq!(f16_bits(1.0), 0x3c00);
+        assert_eq!(f16_bits(-2.0), 0xc000);
+    }
+
+    #[test]
+    fn a_slot_key_follows_the_fields_that_move_a_face() {
+        let a = light_at(1.0);
+        assert_eq!(lslot_key(4, &a), lslot_key(4, &a));
+        assert_ne!(lslot_key(4, &a), lslot_key(5, &a), "the slot is part of the identity");
+        assert_ne!(lslot_key(4, &a), lslot_key(4, &light_at(2.0)), "a moved light redraws");
+        let mut turned = a;
+        turned.dir = [0.0, 1.0, 0.0, 0.9];
+        assert_ne!(lslot_key(4, &a), lslot_key(4, &turned), "a turned face redraws");
+        assert_ne!(lslot_key(4, &a), 0, "0 means an empty slot");
     }
 }
