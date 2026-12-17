@@ -2089,7 +2089,8 @@ fn resolve_require_path(doc: &Document, script_ref: Ref, expr: &str) -> Option<R
 /// - `E001`: Luau syntax error (exact compiler check)
 /// - `W001`: Deprecated globals (`wait`, `spawn`, `delay`, `ypcall`, `LoadLibrary`)
 /// - `W002`: Deprecated API members (`:remove()`, `:children()`, `:findFirstChild()`, `.className`)
-/// - `W003`: Shadowed local variable in the same script
+/// - `W003`: Shadowed local variable — a new declaration hiding one still
+///   visible in an enclosing (or the same) scope. Sibling blocks don't count.
 /// - `W004`: Unused local variable (non-`_` prefixed)
 pub fn analyze_script(src: &str, path: &str, include_warnings: bool) -> Vec<ScriptDiagnostic> {
     let mut out = Vec::new();
@@ -2107,7 +2108,11 @@ pub fn analyze_script(src: &str, path: &str, include_warnings: bool) -> Vec<Scri
     }
 
     let mut declared_locals: Vec<(String, usize)> = Vec::new();
-    let mut seen_names: std::collections::HashSet<String> = std::collections::HashSet::new();
+    // Scope stack for W003: a declaration only shadows one that is still
+    // *visible*, so each `do … end` block owns its names — the second
+    // `local v` in a sibling block is not a shadow of the first.
+    let mut scopes: Vec<std::collections::HashSet<String>> =
+        vec![std::collections::HashSet::new()];
 
     for (idx, raw_line) in src.lines().enumerate() {
         let line_no = idx + 1;
@@ -2160,6 +2165,23 @@ pub fn analyze_script(src: &str, path: &str, include_warnings: bool) -> Vec<Scri
             }
         }
 
+        // Scope exits and branch switches first — the same line heuristics
+        // `build_completions` uses: `end`/`until` close the innermost scope,
+        // `else`/`elseif` swap it for a fresh branch.
+        if starts_with_kw(trimmed, "end") || starts_with_kw(trimmed, "until") {
+            if scopes.len() > 1 {
+                scopes.pop();
+            }
+            continue;
+        }
+        if starts_with_kw(trimmed, "else") || starts_with_kw(trimmed, "elseif") {
+            if scopes.len() > 1 {
+                scopes.pop();
+            }
+            scopes.push(std::collections::HashSet::new());
+            continue;
+        }
+
         // Track simple `local <name> = ...` declarations for W003 (shadowed) & W004 (unused)
         if let Some(rest) = trimmed.strip_prefix("local ") {
             let rest = rest.trim_start();
@@ -2169,7 +2191,7 @@ pub fn analyze_script(src: &str, path: &str, include_warnings: bool) -> Vec<Scri
                     .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
                     .collect();
                 if !name.is_empty() && !name.starts_with('_') {
-                    if seen_names.contains(&name) {
+                    if scopes.iter().any(|s| s.contains(&name)) {
                         out.push(ScriptDiagnostic {
                             line: line_no,
                             code: "W003",
@@ -2177,11 +2199,30 @@ pub fn analyze_script(src: &str, path: &str, include_warnings: bool) -> Vec<Scri
                             message: format!("Local `{name}` shadows an earlier local declaration"),
                         });
                     } else {
-                        seen_names.insert(name.clone());
+                        scopes
+                            .last_mut()
+                            .expect("the scope stack is never empty")
+                            .insert(name.clone());
                         declared_locals.push((name, line_no));
                     }
                 }
             }
+        }
+
+        // Block openers after the declaration, mirroring `build_completions`:
+        // function headers and `if … then` / `while|for … do` / `do` /
+        // `repeat` open a scope unless the whole block fits on this line.
+        let opens_block = (starts_with_kw(trimmed, "function")
+            || trimmed.starts_with("local function ")
+            || trimmed.starts_with("export function ")
+            || (starts_with_kw(trimmed, "if") && ends_with_kw(trimmed, "then"))
+            || ((starts_with_kw(trimmed, "while") || starts_with_kw(trimmed, "for"))
+                && ends_with_kw(trimmed, "do"))
+            || trimmed == "do"
+            || trimmed == "repeat")
+            && !ends_with_kw(trimmed, "end");
+        if opens_block {
+            scopes.push(std::collections::HashSet::new());
         }
     }
 
@@ -2386,5 +2427,48 @@ B.";
 
         let (_, dm_items) = build_completions("game.Server", 11, None, None, &[], &[]).unwrap();
         assert!(dm_items.iter().any(|i| i.label == "ServerRegion" && i.kind == AcKind::Property && i.detail == "string"));
+    }
+
+    /// The reported false positive: two sibling `do … end` blocks each declare
+    /// their own `local v` — neither shadows the other.
+    #[test]
+    fn sibling_blocks_do_not_shadow_each_other() {
+        let src = "do\n  local v = \"hi\"\nend\n\ndo\n  local v = \"hi2\"\nend\n";
+        let diags = analyze_script(src, "S", true);
+        assert!(
+            !diags.iter().any(|d| d.code == "W003"),
+            "sibling scopes are not shadows: {diags:?}"
+        );
+    }
+
+    /// A real shadow — the inner declaration hides one still visible outside.
+    #[test]
+    fn a_nested_declaration_that_hides_an_outer_local_still_warns() {
+        let src = "local v = 1\ndo\n  local v = 2\nend\n";
+        let diags = analyze_script(src, "S", true);
+        assert!(
+            diags.iter().any(|d| d.code == "W003" && d.line == 3),
+            "the outer v is still in scope here: {diags:?}"
+        );
+    }
+
+    /// Redeclaring in the same scope shadows the earlier binding.
+    #[test]
+    fn redeclaring_in_the_same_scope_still_warns() {
+        let src = "local v = 1\nlocal v = 2\nprint(v)\n";
+        let diags = analyze_script(src, "S", true);
+        assert!(diags.iter().any(|d| d.code == "W003" && d.line == 2));
+    }
+
+    /// A function body is its own scope: its `local v` and the script-level
+    /// `local v` are different bindings, so the second is not a shadow.
+    #[test]
+    fn function_bodies_are_their_own_scope() {
+        let src = "local function f()\n  local v = 1\n  return v\nend\nlocal v = 2\nprint(v)\n";
+        let diags = analyze_script(src, "S", true);
+        assert!(
+            !diags.iter().any(|d| d.code == "W003"),
+            "the function's v is out of scope by the time the outer one exists: {diags:?}"
+        );
     }
 }
