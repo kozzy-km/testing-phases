@@ -350,22 +350,37 @@ pub(crate) enum LshadowRedraw {
 }
 
 /// f32 → f16 bits for the atlas clear (round half up). Only the EVSM far
-/// constants go through here: normals in f16's range, so no subnormals and
-/// no overflow — e^(2·5.54) stays under 65504 (LSHADOW_FORMAT).
+/// constants go through here: e^(2·5.54) stays a normal well under 65504,
+/// and the negative square e^(−2·5.54) lands one step below f16's normal
+/// range — it encodes as the subnormal it is (a step of 6e-8, read back
+/// through far² as ±0.004 on a plane that must read ~1.0), the same value
+/// the GPU's own clear converts to.
 fn f16_bits(v: f32) -> u16 {
     let b = v.to_bits();
     let sign = ((b >> 16) & 0x8000) as u16;
     let exp = ((b >> 23) & 0xff) as i32;
     let man = b & 0x7f_ffff;
-    let e = exp - 127 + 15;
-    assert!((1..31).contains(&e), "light-shadow clear value must be a normal half: {v}");
+    let mut e = exp - 127 + 15;
     let mut m = (man + 0x1000) >> 13;
-    let mut e = e as u16;
     if m == 0x400 {
         m = 0;
         e += 1;
     }
-    sign | (e << 10) | (m as u16 & 0x3ff)
+    if (1..31).contains(&e) {
+        return sign | ((e as u16) << 10) | ((m as u16) & 0x3ff);
+    }
+    // Subnormal: round the full 24-bit significand straight onto the
+    // subnormal grid in one step — the same single rounding the GPU does
+    // converting this value, so the cells match the old atlas-wide clear
+    // bit for bit instead of a double-rounded step away.
+    assert!(
+        (-10..=0).contains(&e),
+        "light-shadow clear value out of half range: {v}"
+    );
+    let significand = 0x80_0000u32 | man;
+    let shift = (126 - exp) as u32;
+    let sub = (significand + (1 << (shift - 1))) >> shift;
+    sign | ((sub as u16) & 0x3ff)
 }
 
 /// One slot's identity in the atlas: the fields the face view-projections are
@@ -11412,6 +11427,11 @@ mod lshadow_plan_tests {
             let bits = f16_bits(v);
             assert_ne!(bits & 0x7c00, 0x7c00, "the far moments must not become inf: {v}");
         }
+        // The negative square is the one value below f16's normal range: it
+        // must encode as a subnormal — present, not zeroed, not inf.
+        let sub = f16_bits(far_n * far_n);
+        assert_eq!(sub >> 10, 0, "e^(-2·5.54) is subnormal in f16");
+        assert_ne!(sub, 0);
         assert_eq!(f16_bits(1.0), 0x3c00);
         assert_eq!(f16_bits(-2.0), 0xc000);
     }
