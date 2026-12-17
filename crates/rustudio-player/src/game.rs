@@ -51,6 +51,11 @@ pub struct Game {
     /// on. Static frames go through the same downward-only rule as probes;
     /// a moved camera or an edited document re-enables climbing.
     pub(crate) quality_scene_sig: Option<(u64, glam::Vec3, glam::Vec3)>,
+    /// The camera's own speed, sampled once per `draw_world`. Observe-only
+    /// telemetry for the perceptual layer (docs/PERF_AUDIT.md §20.1): nothing
+    /// decides anything from it yet, the gauges are what the motion policies
+    /// get measured against on the device first.
+    pub(crate) camera_motion: rustudio_render::motion::CameraMotion,
     pub doc: Document,
     pub cam: Camera,
     pub scene: Scene,
@@ -243,6 +248,7 @@ impl Game {
             scene_synced_frame: 0,
             ui_anim_sig: None,
             quality_scene_sig: None,
+            camera_motion: Default::default(),
             doc: Document::new_place(),
             cam: Camera::default(),
             scene: Scene::default(),
