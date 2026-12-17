@@ -103,6 +103,8 @@ mod panel_cache;
 mod dev_log_panel;
 pub mod panels;
 pub mod part_drag;
+pub mod precision_tools;
+pub mod precision_ui;
 pub mod output_panel;
 pub mod props_layout;
 pub mod prop_slider;

@@ -218,13 +218,10 @@ fn fmt_udim2(u: rbx_dom_weak::types::UDim2) -> String {
     )
 }
 
+/// The px→UDim rule, shared with the Nudge card (src/precision_tools.rs) so
+/// a tap and a drag always produce identical values.
 fn apply_udim_delta(orig: rbx_dom_weak::types::UDim, delta_px: f32, parent_px: f32, ui_scale: f32) -> rbx_dom_weak::types::UDim {
-    if orig.scale.abs() > 1e-4 && orig.offset == 0 && parent_px > 1.0 {
-        rbx_dom_weak::types::UDim::new(orig.scale + delta_px / parent_px, 0)
-    } else {
-        let local_px = delta_px / ui_scale.max(1e-3);
-        rbx_dom_weak::types::UDim::new(orig.scale, orig.offset + local_px.round() as i32)
-    }
+    crate::precision_tools::apply_udim_delta(orig, delta_px, parent_px, ui_scale)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -2150,15 +2147,52 @@ impl Editor {
                 }
             }
         }
-        if resp.clicked_by(PointerButton::Primary) && !modal_open && !press_started_on_overlay && !ui_scrolling && !ui_interacting && self.tool != Tool::None && !in_game && !press_taken && !brushing && !gui_drag_took && !joystick_or_look_busy && !pointer_on_joystick && !press_started_on_joystick && !pointer_on_mobile_win && !pointer_on_overlay {
+        // Measure: with the tool on, taps pick the two measured parts instead
+        // of selecting; the readout draws in `draw_precision_overlays`.
+        if resp.clicked_by(PointerButton::Primary)
+            && self.ui.precision.measure_on
+            && !modal_open
+            && !press_started_on_overlay
+            && !ui_scrolling
+            && !ui_interacting
+            && !in_game
+            && !press_taken
+            && !brushing
+            && !gui_drag_took
+            && !joystick_or_look_busy
+            && !pointer_on_joystick
+            && !press_started_on_joystick
+            && !pointer_on_mobile_win
+            && !pointer_on_overlay
+        {
+            if let Some(p) = pointer {
+                if let Some(r) = self.pick(rect, p, false) {
+                    self.measure_tap(r);
+                } else {
+                    self.ui.precision.measure = None;
+                }
+            }
+        }
+        if resp.clicked_by(PointerButton::Primary) && !modal_open && !press_started_on_overlay && !ui_scrolling && !ui_interacting && self.tool != Tool::None && !in_game && !press_taken && !brushing && !gui_drag_took && !joystick_or_look_busy && !pointer_on_joystick && !press_started_on_joystick && !pointer_on_mobile_win && !pointer_on_overlay && !self.ui.precision.measure_on {
             if let Some(p) = pointer {
                 if hover_handle.is_none() && self.handle_at(rect, &handles, p).is_none() {
                     // A GUI object under the cursor is picked first, as in Studio.
-                    let hit = self.game
-                        .gui
-                        .object_at(p)
-                        .or_else(|| self.pick(rect, p, ctx.input(|i| i.modifiers.alt)))
-                        .or_else(|| self.pick_rig_joint_pivot(rect, p));
+                    // Device preview: the dimmed margin outside the frame is
+                    // dead, so a tap there behaves like a click on empty space.
+                    let in_device = match self.ui.precision.device {
+                        None => true,
+                        Some(dev) => crate::precision_tools::device_frame(rect, dev)
+                            .is_none_or(|f| f.contains(p)),
+                    };
+                    let hit = if in_device {
+                        self.game
+                            .gui
+                            .object_at(p)
+                            .or_else(|| self.pick(rect, p, ctx.input(|i| i.modifiers.alt)))
+                            .or_else(|| self.pick_rig_joint_pivot(rect, p))
+                    } else {
+                        None
+                    };
                     match (hit, ctrl || shift) {
                         (Some(r), true) => {
                             if let Some(pos) = self.game.doc.selection.iter().position(|s| *s == r) {
@@ -2331,6 +2365,7 @@ impl Editor {
                 self.draw_gui_quick_actions_bar(ui, rect);
             }
             self.draw_drag_hotkeys(&painter, rect);
+            self.draw_precision_overlays(&painter, rect);
         }
         // Draw floating left-side virtual joystick AFTER StarterGui, 2D GUI selection
         // overlay, and drag hotkeys so StarterGui elements never paint over it.
@@ -4139,7 +4174,7 @@ mod outline_tests {
 
 impl Editor {
     /// Returns all currently selected `GuiObject`s with their oriented screen-space boxes.
-    fn selected_gui_objects_oriented(&self, viewport: Rect) -> Vec<(Ref, OrientedBox)> {
+    pub(crate) fn selected_gui_objects_oriented(&self, viewport: Rect) -> Vec<(Ref, OrientedBox)> {
         if self.game.is_playing() || !self.ui.show_gui || self.game.doc.selection.is_empty() {
             return Vec::new();
         }
@@ -4155,6 +4190,15 @@ impl Editor {
             }
         }
         out
+    }
+
+    /// Screen-space AABBs of the selected `GuiObject`s in selection order,
+    /// for the Align / Distribute cards (`src/precision_ui.rs`).
+    pub(crate) fn selected_gui_aabbs(&self, viewport: Rect) -> Vec<(Ref, Rect)> {
+        self.selected_gui_objects_oriented(viewport)
+            .into_iter()
+            .map(|(r, ob)| (r, ob.aabb()))
+            .collect()
     }
 
     /// Returns the single selected `GuiObject` and its oriented screen-space box.
@@ -4471,6 +4515,16 @@ impl Editor {
                         let mut snap_x: Option<SnapGuide> = None;
                         let mut snap_y: Option<SnapGuide> = None;
                         const SNAP_PX: f32 = 5.0;
+                        // UI tab > Snap: whole-px steps for Move so a finger
+                        // drag lands on the same grid the Nudge card edits by
+                        // (Alt still frees the drag, as with the guides).
+                        if snap_on && st.handle == GuiHandle::Move {
+                            if let Some(g) = self.ui.precision.gui_grid() {
+                                let ob = st.orig_box.aabb();
+                                d.x = crate::precision_tools::snap_px(ob.min.x + d.x, g) - ob.min.x;
+                                d.y = crate::precision_tools::snap_px(ob.min.y + d.y, g) - ob.min.y;
+                            }
+                        }
                         match st.handle {
                             GuiHandle::Rotate => {
                                 let c = st.orig_box.center;
@@ -4824,6 +4878,83 @@ impl Editor {
             };
             self.game.doc.record_props(label, changes);
         }
+    }
+
+    /// Measure tool: the first tap starts a pair, the second completes it,
+    /// a third tap starts over (state lives in `self.ui.precision.measure`).
+    fn measure_tap(&mut self, r: Ref) {
+        let m = &mut self.ui.precision.measure;
+        match *m {
+            Some((a, None)) if a != r => *m = Some((a, Some(r))),
+            _ => *m = Some((r, None)),
+        }
+    }
+
+    /// Measure line + readout and the Device preview frame (UI tab cards).
+    fn draw_precision_overlays(&self, painter: &egui::Painter, rect: Rect) {
+        let pal = crate::studio_ui::theme::current();
+        if let Some(dev) = self.ui.precision.device {
+            if let Some(fr) = crate::precision_tools::device_frame(rect, dev) {
+                let dim = Color32::from_rgba_unmultiplied(0, 0, 0, 110);
+                let (a, b) = (rect.min, rect.max);
+                for q in [
+                    Rect::from_min_max(a, egui::pos2(b.x, fr.min.y)),
+                    Rect::from_min_max(egui::pos2(a.x, fr.max.y), b),
+                    Rect::from_min_max(a, egui::pos2(fr.min.x, b.y)),
+                    Rect::from_min_max(egui::pos2(fr.max.x, a.y), b),
+                ] {
+                    if q.width() > 0.5 && q.height() > 0.5 {
+                        painter.rect_filled(q, 0.0, dim);
+                    }
+                }
+                painter.rect_stroke(fr, 0.0, Stroke::new(1.5, pal.accent), egui::StrokeKind::Inside);
+                let &(_, w, h) = &crate::precision_tools::DEVICES[dev];
+                let label = format!("{w} × {h}");
+                let galley = painter.layout_no_wrap(label, egui::FontId::proportional(11.5), pal.text);
+                let chip = Rect::from_min_size(
+                    fr.min + egui::vec2(8.0, 7.0),
+                    galley.size() + egui::vec2(14.0, 8.0),
+                );
+                painter.rect_filled(chip, 5.0, pal.card);
+                painter.rect_stroke(chip, 5.0, Stroke::new(1.0, pal.border), egui::StrokeKind::Inside);
+                painter.galley(chip.min + egui::vec2(7.0, 4.0), galley);
+            }
+        }
+        if !self.ui.precision.measure_on {
+            return;
+        }
+        let Some((a, Some(b))) = self.ui.precision.measure else { return };
+        let (Some(pa), Some(pb)) = (
+            self.game.scene.get(a).map(|p| p.xf.pos),
+            self.game.scene.get(b).map(|p| p.xf.pos),
+        ) else { return };
+        let (Some(sp_a), Some(sp_b)) = (self.game.cam.project(rect, pa), self.game.cam.project(rect, pb)) else {
+            return;
+        };
+        painter.line_segment([sp_a, sp_b], Stroke::new(1.5, pal.accent));
+        painter.circle_filled(sp_a, 3.5, pal.accent);
+        painter.circle_filled(sp_b, 3.5, pal.accent);
+        let d = pb - pa;
+        let g1 = painter.layout_no_wrap(
+            format!("{:.2} studs", d.length()),
+            egui::FontId::proportional(12.0),
+            pal.text,
+        );
+        let g2 = painter.layout_no_wrap(
+            format!("Δ {:.1}, {:.1}, {:.1}", d.x, d.y, d.z),
+            egui::FontId::proportional(10.0),
+            pal.text_muted,
+        );
+        let size = Vec2::new(
+            g1.size().x.max(g2.size().x) + 16.0,
+            g1.size().y + g2.size().y + 11.0,
+        );
+        let mid = sp_a + (sp_b - sp_a) * 0.5;
+        let chip = Rect::from_center_size(mid + Vec2::new(0.0, -30.0), size);
+        painter.rect_filled(chip, 6.0, pal.card);
+        painter.rect_stroke(chip, 6.0, Stroke::new(1.0, pal.border), egui::StrokeKind::Inside);
+        painter.galley(chip.min + egui::vec2(8.0, 4.0), g1);
+        painter.galley(chip.min + egui::vec2(8.0, 5.0 + g1.size().y), g2);
     }
 
     /// Draws Roblox Studio's 2D blue rotated selection box(es), 8 rotated resize handles,

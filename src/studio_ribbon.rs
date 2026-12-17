@@ -1111,6 +1111,11 @@ impl Editor {
                             groups.divider(ui);
                             let align_on = self.action_state("align").1 == Some(true);
                             self.rb(ui, "layout-align-center", "Align", "align", align_on, a);
+                            groups.divider(ui);
+                            self.model_nudge_button(ui);
+                            self.model_measure_button(ui);
+                            self.model_array_button(ui);
+                            self.model_mirror_button(ui);
                         }
                         RibbonTab::Avatar => {
                             self.ribbon_tools(ui, a, &mut groups);
@@ -1136,6 +1141,10 @@ impl Editor {
                             self.rb(ui, "chart-line", "Graph Editor", "graph_editor", graph_on, a);
                             let ruanim_on = self.action_state("ru_animator").1 == Some(true);
                             self.rb(ui, "sparkles", "RuANIMATOR", "ru_animator", ruanim_on, a);
+                            groups.divider(ui);
+                            self.avatar_pose_button(ui);
+                            self.avatar_scale_button(ui);
+                            self.avatar_offset_button(ui);
                         }
                         RibbonTab::Ui => {
                             let guis = ["ScreenGui", "BillboardGui", "SurfaceGui"];
@@ -1159,6 +1168,12 @@ impl Editor {
                             self.class_menu_button(ui, "palette", "Styling", "ui_styling", &st, a);
                             groups.divider(ui);
                             self.ui_anchor_button(ui);
+                            groups.divider(ui);
+                            self.ui_nudge_button(ui);
+                            self.ui_align_button(ui);
+                            self.ui_text_button(ui);
+                            self.ui_snap_button(ui);
+                            self.ui_device_button(ui);
                             groups.divider(ui);
                             // The Interactive mode tool: only the UI tab owns it —
                             // the StarterGui is live while it is on (drag
@@ -2229,7 +2244,11 @@ mod tests {
         let all = include_str!("studio_ribbon.rs");
         // (the code above this test module, not the test's own strings)
         let src = &all[..all.find("#[cfg(test)]").unwrap_or(all.len())];
-        let quoted: Vec<&str> = src.split('"').collect();
+        // The precision cards live in precision_ui.rs — scan them too so a
+        // renamed Tabler icon fails here instead of on a phone.
+        let cards = include_str!("precision_ui.rs");
+        let cards = &cards[..cards.find("#[cfg(test)]").unwrap_or(cards.len())];
+        let quoted: Vec<&str> = src.split('"').chain(cards.split('"')).collect();
         let mut missing = Vec::new();
         for w in quoted.windows(2) {
             let calls = ["rb(ui, ", "top_icon(ui, ", "class_menu_button(ui, ", "class_split_button(ui, ", "rb_class(ui, ", "ribbon_button(ui, "];

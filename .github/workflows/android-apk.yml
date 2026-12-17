@@ -331,6 +331,23 @@ jobs:
             exit 1
           fi
 
+      # Touch-first precision cards: the px↔UDim rules must equal the drag
+      # path's, and the Array/Mirror doc edits must stay one undo each.
+      - name: Precision tools unit tests
+        env:
+          CARGO_PROFILE_TEST_DEBUG: 0
+          CARGO_INCREMENTAL: 0
+        run: |
+          set -o pipefail
+          if ! cargo test --locked --lib precision_tools:: 2>&1 | tee /tmp/precision-tools.log; then
+            python3 tools/ci/annotate-errors.py /tmp/precision-tools.log
+            exit 1
+          fi
+          if grep -qE 'test result: ok\. 0 passed' /tmp/precision-tools.log; then
+            echo "::error::the precision_tools filter matched no tests (module renamed?)"
+            exit 1
+          fi
+
       # The terrain/grass recycle pool was capped at 32 entries with no byte
       # limit, so evicted grass buffers piled up: 357.0 MB on a Flat Place.
       - name: Terrain buffer pool budget unit tests

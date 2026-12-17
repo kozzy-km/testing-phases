@@ -1,6 +1,6 @@
 //! Conversions between Roblox value types and glam, plus ray tests.
 
-use glam::{EulerRot, Mat3, Vec3};
+use glam::{EulerRot, Mat3, Quat, Vec3};
 use rbx_dom_weak::types::{CFrame, Matrix3, Vector3};
 
 pub fn v3(v: Vector3) -> Vec3 {
@@ -189,6 +189,36 @@ pub fn snap(v: f32, inc: f32) -> f32 {
     } else {
         v
     }
+}
+
+/// Position mirrored across the plane through `center` perpendicular to
+/// `axis` (0 = X, 1 = Y, 2 = Z): `c − S(p − c)` with `S` the axis flip.
+/// Shared by the Mirror card's preview (`src/precision_tools.rs`) and
+/// `Document::duplicate_mirrored`, so both sides agree to the last float.
+pub fn mirror_pos(p: Vec3, axis: usize, center: Vec3) -> Vec3 {
+    let mut d = p - center;
+    d[axis] = -d[axis];
+    center + d
+}
+
+/// Orientation (Roblox XYZ degrees) mirrored across the same plane:
+/// `R′ = S·R·S`, a proper rotation again (det = +1), converted back through
+/// a quaternion so the result stays a valid euler triple.
+pub fn mirror_orientation(ori_deg: [f32; 3], axis: usize) -> [f32; 3] {
+    let flip = match axis {
+        0 => Mat3::from_cols(Vec3::new(-1.0, 0.0, 0.0), Vec3::new(0.0, 1.0, 0.0), Vec3::new(0.0, 0.0, 1.0)),
+        1 => Mat3::from_cols(Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, -1.0, 0.0), Vec3::new(0.0, 0.0, 1.0)),
+        _ => Mat3::from_cols(Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 1.0, 0.0), Vec3::new(0.0, 0.0, -1.0)),
+    };
+    let q = Quat::from_euler(
+        EulerRot::XYZ,
+        ori_deg[0].to_radians(),
+        ori_deg[1].to_radians(),
+        ori_deg[2].to_radians(),
+    );
+    let mirrored = Quat::from_mat3(&(flip * Mat3::from_quat(q) * flip));
+    let (x, y, z) = mirrored.to_euler(EulerRot::XYZ);
+    [x.to_degrees(), y.to_degrees(), z.to_degrees()]
 }
 
 #[cfg(test)]
