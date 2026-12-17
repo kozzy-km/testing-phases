@@ -348,6 +348,42 @@ jobs:
             exit 1
           fi
 
+      # Perceptual-layer telemetry (observe-only): the camera-motion gauges
+      # the Dev Log publishes must read zero when still, report speed when the
+      # camera turns or walks, and rebase instead of counting a teleport.
+      - name: Camera motion telemetry unit tests
+        env:
+          CARGO_PROFILE_TEST_DEBUG: 0
+          CARGO_INCREMENTAL: 0
+        run: |
+          set -o pipefail
+          if ! cargo test --locked -p rustudio-player --lib game_view::motion_telemetry_tests 2>&1 | tee /tmp/player-motion.log; then
+            python3 tools/ci/annotate-errors.py /tmp/player-motion.log
+            exit 1
+          fi
+          if grep -qE 'test result: ok\. 0 passed' /tmp/player-motion.log; then
+            echo "::error::the motion_telemetry filter matched no tests (module renamed?)"
+            exit 1
+          fi
+
+      # The light shadow atlas redraws per slot now: only the casters are
+      # all-or-nothing, so the plan (which cells owe a redraw) is pure logic
+      # with no GPU in sight.
+      - name: Light shadow redraw plan unit tests
+        env:
+          CARGO_PROFILE_TEST_DEBUG: 0
+          CARGO_INCREMENTAL: 0
+        run: |
+          set -o pipefail
+          if ! cargo test --locked -p rustudio-render --lib lshadow_plan_tests 2>&1 | tee /tmp/render-lshadowplan.log; then
+            python3 tools/ci/annotate-errors.py /tmp/render-lshadowplan.log
+            exit 1
+          fi
+          if grep -qE 'test result: ok\. 0 passed' /tmp/render-lshadowplan.log; then
+            echo "::error::the lshadow_plan filter matched no tests (module renamed?)"
+            exit 1
+          fi
+
       # The terrain/grass recycle pool was capped at 32 entries with no byte
       # limit, so evicted grass buffers piled up: 357.0 MB on a Flat Place.
       - name: Terrain buffer pool budget unit tests
