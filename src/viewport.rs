@@ -4917,7 +4917,7 @@ impl Editor {
                 );
                 painter.rect_filled(chip, 5.0, pal.card);
                 painter.rect_stroke(chip, 5.0, Stroke::new(1.0, pal.border), egui::StrokeKind::Inside);
-                painter.galley(chip.min + egui::vec2(7.0, 4.0), galley);
+                painter.galley(chip.min + egui::vec2(7.0, 4.0), galley, pal.text);
             }
         }
         if !self.ui.precision.measure_on {
@@ -4953,8 +4953,8 @@ impl Editor {
         let chip = Rect::from_center_size(mid + Vec2::new(0.0, -30.0), size);
         painter.rect_filled(chip, 6.0, pal.card);
         painter.rect_stroke(chip, 6.0, Stroke::new(1.0, pal.border), egui::StrokeKind::Inside);
-        painter.galley(chip.min + egui::vec2(8.0, 4.0), g1);
-        painter.galley(chip.min + egui::vec2(8.0, 5.0 + g1.size().y), g2);
+        painter.galley(chip.min + egui::vec2(8.0, 4.0), g1, pal.text);
+        painter.galley(chip.min + egui::vec2(8.0, 5.0 + g1.size().y), g2, pal.text_muted);
     }
 
     /// Draws Roblox Studio's 2D blue rotated selection box(es), 8 rotated resize handles,

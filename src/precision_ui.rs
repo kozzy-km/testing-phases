@@ -106,7 +106,7 @@ fn step_btn(
     );
 
     // Hold-to-repeat: (press time, next fire, fired-during-press flag).
-    let key = Id::new(("precise_step", salt, dir));
+    let key = Id::new(("precise_step", salt, dir > 0.0));
     let now = ui.input(|i| i.time);
     let mut fire = false;
     if down {
@@ -384,7 +384,7 @@ impl Editor {
     fn align_gui(&mut self, deltas: Vec<Vec2>, label: &str) {
         let boxes = self.selected_gui_aabbs(self.gui_viewport());
         let mut edits = Vec::new();
-        for ((&r, _), d) in boxes.iter().zip(&deltas) {
+        for (r, d) in boxes.iter().map(|(r, _)| *r).zip(&deltas) {
             if d.x.abs() < 0.01 && d.y.abs() < 0.01 {
                 continue;
             }
