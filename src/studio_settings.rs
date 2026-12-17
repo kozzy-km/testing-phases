@@ -1865,6 +1865,7 @@ impl Dialog {
                     ("creator", "Creator", Some("DEFAULT"), crate::studio_ui::theme::creator_palette()),
                     ("studio", "Studio", None, crate::studio_ui::theme::studio_palette()),
                     ("light", "Light", None, crate::studio_ui::theme::light_palette()),
+                    ("dark", "Dark", None, crate::studio_ui::theme::dark_palette()),
                 ];
                 if show_christmas {
                     let badge = if crate::studio_ui::theme::is_christmas_season() { Some("NEW!") } else { None };
@@ -2859,9 +2860,9 @@ const DESC_FONT: f32 = 11.0;
 
 impl Dialog {
     /// Dedicated Themes page: Import/Export XML action bar, Built-in Themes grid
-    /// (Creator [default], Studio, Light, seasonal Christmas), and Imported
-    /// custom XML themes. `Dark` is not offered: it is a near-duplicate of
-    /// Creator, and a saved choice of it migrates to Creator on launch.
+    /// (Creator [default], Studio, Light, Dark, seasonal Christmas), and Imported
+    /// custom XML themes. `Dark` is a full navy-slate palette — it sits beside
+    /// Light in every chooser, Settings and the setup wizard alike.
     fn themes_page(&mut self, ui: &mut egui::Ui) {
         use crate::studio_ui::theme;
         let t = theme::current();
@@ -2957,6 +2958,7 @@ impl Dialog {
                     ("creator", "Creator", Some("DEFAULT"), theme::creator_palette()),
                     ("studio", "Studio", None, theme::studio_palette()),
                     ("light", "Light", None, theme::light_palette()),
+                    ("dark", "Dark", None, theme::dark_palette()),
                 ];
                 if show_christmas {
                     let badge = if theme::is_christmas_season() { Some("NEW!") } else { None };

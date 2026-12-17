@@ -111,9 +111,9 @@ struct ThemeChoice {
 
 /// The themes the wizard offers, from the same list Settings uses.
 ///
-/// `Dark` is a near-duplicate of Creator and stays in Settings; `Christmas`
-/// is seasonal and would be the one loud card in a calm room — it stays in
-/// Settings too. Three considered options beat four competing ones.
+/// `Christmas` is seasonal and would be the one loud card in a calm room — it
+/// stays in Settings. Everything else the built-in list offers, both choosers
+/// offer: Creator, Studio, Light and Dark.
 fn theme_choices() -> Vec<ThemeChoice> {
     crate::studio_ui::theme::builtin_chooser_ids()
         .into_iter()
@@ -123,6 +123,7 @@ fn theme_choices() -> Vec<ThemeChoice> {
             let (label, palette) = match id {
                 "studio" => ("Studio", crate::studio_ui::theme::studio_palette()),
                 "light" => ("Light", crate::studio_ui::theme::light_palette()),
+                "dark" => ("Dark", crate::studio_ui::theme::dark_palette()),
                 _ => ("Creator", crate::studio_ui::theme::creator_palette()),
             };
             ThemeChoice { id, label, palette, default: i == 0 }
@@ -711,9 +712,12 @@ impl Welcome {
         let choices = theme_choices();
         let avail = ui.available_width();
         let gap = 10.0;
-        let cw = ((avail - gap * 2.0) / 3.0).clamp(96.0, 220.0);
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = gap;
+        // Four choices now: size by the count so one row still fits, with a
+        // floor that keeps the name legible — below that it wraps instead.
+        let n = choices.len().max(1) as f32;
+        let cw = ((avail - gap * (n - 1.0)) / n).clamp(72.0, 220.0);
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = Vec2::new(gap, gap);
             for c in &choices {
                 let selected = crate::studio_ui::theme::active_id().eq_ignore_ascii_case(c.id);
                 if theme_card(ui, c, selected, cw).clicked() && !selected {
@@ -1500,14 +1504,20 @@ mod tests {
     }
 
     #[test]
-    fn creator_is_the_only_recommended_theme_and_dark_is_gone() {
+    fn creator_is_the_only_recommended_theme_and_dark_is_offered() {
         let c = theme_choices();
         assert_eq!(c.iter().filter(|x| x.default).count(), 1);
         assert_eq!(c[0].id, "creator");
-        assert!(
-            !c.iter().any(|x| x.id == "dark"),
-            "Dark is a near-duplicate of Creator and stays in Settings only"
-        );
+        let dark = c
+            .iter()
+            .find(|x| x.id == "dark")
+            .expect("Dark is offered in the wizard just like Settings");
+        assert_eq!(dark.label, "Dark");
+        assert!(!dark.palette.is_light, "Dark is a dark-polarity theme");
+        // Beside Light, same as the built-in list.
+        let light_pos = c.iter().position(|x| x.id == "light");
+        let dark_pos = c.iter().position(|x| x.id == "dark");
+        assert_eq!(light_pos.map(|l| l + 1), dark_pos);
     }
 
     #[test]
