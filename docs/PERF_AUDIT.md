@@ -2351,3 +2351,102 @@ Con el APK arm64 de esta iteración y el mismo lugar/cámara:
 4. Hacer una pasada corta con **Unlimited** y otra con un preset fijo para
    comprobar que Unlimited sigue sin cap y que los otros perfiles no cambian de
    calidad. La pantalla `Logged in` queda fuera de esta iteración, como se pidió.
+
+---
+
+## 24. Telemetría de movimiento de cámara y sombras de luces por slot (esta rama)
+
+Dos piezas independientes, ambas sin tocar gobernadores ni presets: los
+controladores de calidad (`Automatic`, `AdaptiveScale`) y la división
+presets↔avanzados quedan bit a bit como estaban.
+
+### 24.1 Telemetría de la cámara (§20.1, paso 1 — observe-only)
+
+El primer ladrillo de la capa perceptual estaba escrito (`rustudio_render::motion`)
+sin cablear: `CameraMotion` no se alimentaba de ninguna parte. Ahora
+`draw_world` lo observa una vez por frame con la pose de la cámara y el
+`dt` del input, y publica cuatro gauges (`count:`, media como el resto):
+
+| gauge | qué dice |
+|---|---|
+| `count: cam orbit rad/s` | velocidad angular de la cámara (rad/s) |
+| `count: cam drift studs/s` | traslación por segundo |
+| `count: cam smear px/s` | barrido del frame completo (`MotionSample::smear_px`, con el fov y la altura en píxeles del viewport) |
+| `count: cam moving` | share de frames con movimiento real (0/1 con media) |
+
+Es **observe-only**: nada decide nada con estos números. Son exactamente lo
+que §20.1 pedía antes de escribir las políticas 2–3 (escalado de settle por
+movimiento, no expulsar pasto durante el barrido): los umbrales se fijan con
+estos gauges en el teléfono, no a ojo. Los teleports/respawns rebasean
+(`CameraMotion` ya los trataba) y un frame sin `dt` da cero, no NaN.
+
+Coste: cuatro `bench::add` que vuelven tras una carga atómica cuando el Dev
+Log no está midiendo. Tests: `game_view::motion_telemetry_tests` (4) — quieto
+da cero, orbitar da rad/s y smear, caminar da drift, un salto de 200 studs no
+es movimiento. Paso de CI nuevo con guarda de "0 passed".
+
+### 24.2 Sombras de luces locales: el atlas se redibuja por slot
+
+**El costo.** El atlas EVSM de sombras de luces locales (2048², hasta 42
+luces × 6 caras) se redibujaba **entero** — clear de todo el atlas + todas
+las caras de todas las luces + los `Vec` de batches por cara — cada vez que
+*cualquiera* cambiaba: una luz que se mueve parpadea con un script, se
+arrastra, o cambia su color. En una escena con varias luces sombreadas, una
+animación de luces pagaba el atlas completo por frame.
+
+**El arreglo.** La clave única se parte en dos (la decisión es lógica pura,
+`plan_lshadow`):
+
+- `full_key` — **casters** (género del escena estático + dinámicos): sigue
+  siendo todo-o-nada: una parte movida puede caer en cualquier cara.
+- `slot_keys[42]` — qué luz (sus campos: posición, rango, color, dirección,
+  superficie) ocupa cada slot. Un slot solo se redibuja cuando **su** luz
+  cambió: las otras celdas siguen conteniendo exactamente lo que su clave
+  describe.
+
+Las celdas de un slot que se redibuja solo se limpian antes con
+`queue.write_texture` (seis celdas de 128², <1 MB) — el clear que antes
+hacía el `LoadOp::Clear` del atlas completo para todo el mundo. Un slot
+vaciado **conserva sus celdas y su clave**: nada más las toca hasta un
+redraw completo, así que la misma luz volviendo con los mismos parámetros no
+paga nada (y si el redraw completo las barrió, su clave quedó en 0 y al
+volver sí se redibuja — hay test para los dos caminos).
+
+Equivalencia de salida: un redraw completo es idéntico al de antes; un
+redraw por slot repinta exactamente las celdas cuyo contenido cambió, con el
+mismo clear que esas celdas recibían antes. Lo que la GPU dibuja en frames
+donde solo cambió una luz baja de ~252 caras + clear de 2048² a 6 caras +
+<1 MB de escritura.
+
+**Qué NO cambia:** el pase, los pipelines, los uniforms, el formato, la
+semántica de Studio, los presets, y los frames con casters cambiando (una
+parte arrastrándose) redibujan todo como siempre — ahí no hay nada que
+recortar sin retrasar la sombra. En Play con personajes moviéndose
+(`dyn_caster_gen`) pasa lo mismo: full redraw, como antes.
+
+**Gauges:** `count: lshadow full redraws` y `count: lshadow slot redraws`
+(media = caras-slots por redraw). En una sesión donde solo parpadean luces
+debería dominar `slot redraws` con valores chicos (1–6) y `full redraws`
+cerca de 0; si `full` sube a cada frame, algo está cambiando casters y es
+ese — no la luz — el que paga el atlas.
+
+Tests: `lshadow_plan_tests` (9) — primer frame full, frame intacto nada,
+una luz moviéndose redibuja solo su slot, slot vaciado conserva clave y
+celdas, la misma luz volviendo no redibuja, otra luz en el slot reutilizado
+sí, cambio de caster full + resets, valores de clear caben en half float, y
+la clave sigue los campos que mueven la cara. Paso de CI nuevo con guarda.
+
+### 24.3 Cómo probarlo (A/B en el teléfono o el harness)
+
+1. `RUSTUDIO_PERF_LOG=1` (o Dev Log → Timings abierto) y jugar con una
+   escena con luces sombreadas: mover/animar una luz y leer
+   `lshadow slot redraws` vs `lshadow full redraws` en los contadores.
+2. Orbitar la cámara y leer `cam orbit rad/s` / `cam smear px/s` — si la
+   media de la sesión está en ~0, casi no hubo movimiento real (y las
+   políticas de §20.1 no tendrían con qué trabajar); si hay ráfagas
+   altas, ahí están los datos para fijar los umbrales.
+3. Harness desktop (`[harness]` o dispatch): el baseline del editor y los
+   tests de fidelidad no tocan este camino (Baseplate no tiene luces con
+   sombra local), así que sirve como regresión de que nada del editor se
+   movió; el A/B de rendimiento real es el teléfono, con los gauges de
+   arriba antes/después.

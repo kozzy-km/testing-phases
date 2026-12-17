@@ -2702,6 +2702,144 @@ impl Document {
         out
     }
 
+    /// Duplicates `refs` `count` times as **one** undo step ("Array"): copy
+    /// `i` (1-based) has every BasePart `Position` shifted by `offset × i`
+    /// studs. Rotation, size and the rest copy unchanged; copies keep their
+    /// source parents and all new roots are returned in creation order.
+    pub fn duplicate_array(&mut self, refs: &[Ref], offset: [f32; 3], count: u32) -> Vec<Ref> {
+        let mut out = Vec::new();
+        let mut changes = Vec::new();
+        let roots: Vec<Ref> = self
+            .top_level(refs)
+            .into_iter()
+            .filter(|r| self.can_edit_structure(*r))
+            .collect();
+        let pos_k = rbx_dom_weak::ustr("Position");
+        for i in 1..=count {
+            let k = i as f32;
+            for &r in &roots {
+                let parent = self
+                    .dom
+                    .get_by_ref(r)
+                    .map(|inst| inst.parent())
+                    .unwrap_or_else(Ref::none);
+                let Ok(bytes) = self.encode(&[r], false) else { continue; };
+                let Ok(mut tmp) = Self::decode(&bytes) else { continue; };
+                for nr in tmp.root().children().to_vec() {
+                    tmp.transfer(nr, &mut self.dom, parent);
+                    changes.push(Change::Create { r: nr, parent });
+                    out.push(nr);
+                    // Shift this copy's BaseParts. The copy already carries the
+                    // source Position, so `old` is what undo has to restore.
+                    let mut pending = vec![nr];
+                    while let Some(x) = pending.pop() {
+                        let Some(inst) = self.dom.get_by_ref(x) else { continue; };
+                        let base = is_a(inst.class.as_str(), "BasePart");
+                        let pos = inst.properties.get(&pos_k).cloned();
+                        let kids = inst.children().to_vec();
+                        if base {
+                            if let Some(Variant::Vector3(p)) = pos {
+                                let new = Variant::Vector3(rbx_dom_weak::types::Vector3::new(
+                                    p.x + offset[0] * k,
+                                    p.y + offset[1] * k,
+                                    p.z + offset[2] * k,
+                                ));
+                                if let Some(inst) = self.dom.get_by_ref_mut(x) {
+                                    inst.properties.insert(pos_k, new.clone());
+                                }
+                                changes.push(Change::Prop {
+                                    r: x,
+                                    name: pos_k,
+                                    old: Some(Variant::Vector3(p)),
+                                    new: Some(new),
+                                });
+                            }
+                        }
+                        pending.extend(kids);
+                    }
+                }
+            }
+        }
+        self.renew_script_guids(&out);
+        if !changes.is_empty() {
+            self.push("Array", changes, None);
+        }
+        out
+    }
+
+    /// Duplicates `refs` once as **one** undo step ("Mirror"): every BasePart
+    /// in the copy has `Position` reflected across the plane through `center`
+    /// perpendicular to `axis` (0 = X, 1 = Y, 2 = Z) and `Orientation`
+    /// mirrored with it (`crate::math`). Returns the new roots.
+    pub fn duplicate_mirrored(&mut self, refs: &[Ref], axis: usize, center: [f32; 3]) -> Vec<Ref> {
+        let mut out = Vec::new();
+        let mut changes = Vec::new();
+        let roots: Vec<Ref> = self
+            .top_level(refs)
+            .into_iter()
+            .filter(|r| self.can_edit_structure(*r))
+            .collect();
+        let pos_k = rbx_dom_weak::ustr("Position");
+        let ori_k = rbx_dom_weak::ustr("Orientation");
+        let center_v = Vec3::new(center[0], center[1], center[2]);
+        for &r in &roots {
+            let parent = self
+                .dom
+                .get_by_ref(r)
+                .map(|inst| inst.parent())
+                .unwrap_or_else(Ref::none);
+            let Ok(bytes) = self.encode(&[r], false) else { continue; };
+            let Ok(mut tmp) = Self::decode(&bytes) else { continue; };
+            for nr in tmp.root().children().to_vec() {
+                tmp.transfer(nr, &mut self.dom, parent);
+                changes.push(Change::Create { r: nr, parent });
+                out.push(nr);
+                let mut pending = vec![nr];
+                while let Some(x) = pending.pop() {
+                    let Some(inst) = self.dom.get_by_ref(x) else { continue; };
+                    let base = is_a(inst.class.as_str(), "BasePart");
+                    let pos = inst.properties.get(&pos_k).cloned();
+                    let ori = inst.properties.get(&ori_k).cloned();
+                    let kids = inst.children().to_vec();
+                    if base {
+                        if let Some(Variant::Vector3(p)) = pos {
+                            let m = crate::math::mirror_pos(Vec3::new(p.x, p.y, p.z), axis, center_v);
+                            let new = Variant::Vector3(rbx_dom_weak::types::Vector3::new(m.x, m.y, m.z));
+                            if let Some(inst) = self.dom.get_by_ref_mut(x) {
+                                inst.properties.insert(pos_k, new.clone());
+                            }
+                            changes.push(Change::Prop {
+                                r: x,
+                                name: pos_k,
+                                old: Some(Variant::Vector3(p)),
+                                new: Some(new),
+                            });
+                        }
+                        if let Some(Variant::Vector3(o)) = ori {
+                            let m = crate::math::mirror_orientation([o.x, o.y, o.z], axis);
+                            let new = Variant::Vector3(rbx_dom_weak::types::Vector3::new(m[0], m[1], m[2]));
+                            if let Some(inst) = self.dom.get_by_ref_mut(x) {
+                                inst.properties.insert(ori_k, new.clone());
+                            }
+                            changes.push(Change::Prop {
+                                r: x,
+                                name: ori_k,
+                                old: Some(Variant::Vector3(o)),
+                                new: Some(new),
+                            });
+                        }
+                    }
+                    pending.extend(kids);
+                }
+            }
+        }
+        self.renew_script_guids(&out);
+        if !changes.is_empty() {
+            self.push("Mirror", changes, None);
+        }
+        out
+    }
+
     /// Wraps the instances in a new Model under their first common parent.
     pub fn group(&mut self, refs: &[Ref]) -> Option<Ref> {
         self.group_as(refs, "Model")

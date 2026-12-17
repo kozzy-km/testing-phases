@@ -2593,6 +2593,28 @@ impl Game {
         }
     }
 
+    /// One frame of camera-motion telemetry (observe-only — docs/PERF_AUDIT.md
+    /// §20.1): `[orbit rad/s, drift studs/s, smear px/s, moving share]`.
+    /// The gauges the Dev Log publishes and the future motion policies read;
+    /// they never decide anything themselves.
+    fn camera_motion_gauges(&mut self, viewport_px: f32, dt: f32) -> [f64; 4] {
+        let sample = self
+            .camera_motion
+            .observe(self.cam.pos, self.cam.forward(), dt);
+        let smear = sample.smear_px(self.cam.fov_deg.to_radians(), viewport_px);
+        let moving = if sample.angular_speed > 0.01 || sample.translation_speed > 0.1 {
+            1.0
+        } else {
+            0.0
+        };
+        [
+            f64::from(sample.angular_speed),
+            f64::from(sample.translation_speed),
+            f64::from(smear),
+            moving,
+        ]
+    }
+
     pub fn draw_world(
         &mut self,
         ctx: &egui::Context,
@@ -2621,6 +2643,19 @@ impl Game {
         let scene_sig = (self.doc.journal_end(), self.cam.pos, self.cam.forward());
         let scene_static = !playing && self.quality_scene_sig == Some(scene_sig);
         self.quality_scene_sig = Some(scene_sig);
+        // Perceptual-layer telemetry (docs/PERF_AUDIT.md §20.1): how fast the
+        // image is moving, observe-only. Nothing here decides anything — these
+        // gauges are what the motion policies get measured against first.
+        {
+            let gauges = self.camera_motion_gauges(
+                rect.height() * ctx.pixels_per_point(),
+                ctx.input(|i| i.unstable_dt),
+            );
+            rustudio_core::bench::add("count: cam orbit rad/s", gauges[0], 1);
+            rustudio_core::bench::add("count: cam drift studs/s", gauges[1], 1);
+            rustudio_core::bench::add("count: cam smear px/s", gauges[2], 1);
+            rustudio_core::bench::add("count: cam moving", gauges[3], 1);
+        }
         // The user's setting can change at runtime; pick it up without rebuilding.
         self.adaptive_scale
             .set_enabled(rustudio_core::rustudio_settings::adaptive_resolution());
@@ -5200,5 +5235,51 @@ mod viewport_occlusion_tests {
         });
         output.drop_without_applying_deltas();
         assert!(!viewport_occluded(&ctx));
+    }
+}
+
+#[cfg(test)]
+mod motion_telemetry_tests {
+    use super::*;
+
+    fn gauges(game: &mut Game) -> [f64; 4] {
+        game.camera_motion_gauges(1080.0, 1.0 / 60.0)
+    }
+
+    #[test]
+    fn a_still_camera_reads_zero() {
+        let mut game = Game::new(None);
+        let _ = gauges(&mut game); // first pose sets the baseline
+        assert_eq!(gauges(&mut game), [0.0; 4]);
+    }
+
+    #[test]
+    fn an_orbit_reports_speed_and_smear() {
+        let mut game = Game::new(None);
+        let _ = gauges(&mut game);
+        game.cam.yaw += 0.05;
+        let g = gauges(&mut game);
+        assert!(g[0] > 0.0, "orbit rad/s must be positive: {g:?}");
+        assert!(g[2] > 0.0, "a turning camera smears the frame: {g:?}");
+        assert_eq!(g[3], 1.0, "it counts as a moving frame");
+    }
+
+    #[test]
+    fn a_walk_reports_drift() {
+        let mut game = Game::new(None);
+        let _ = gauges(&mut game);
+        game.cam.pos += Vec3::new(1.0, 0.0, 0.0); // 1 stud per 1/60 s
+        let g = gauges(&mut game);
+        assert!(g[1] > 1.0, "drift studs/s must be positive: {g:?}");
+        assert_eq!(g[0], 0.0, "a straight walk does not turn");
+        assert_eq!(g[3], 1.0);
+    }
+
+    #[test]
+    fn a_teleport_is_not_motion() {
+        let mut game = Game::new(None);
+        let _ = gauges(&mut game);
+        game.cam.pos += Vec3::new(200.0, 0.0, 0.0);
+        assert_eq!(gauges(&mut game), [0.0; 4], "a jump rebases instead of reading as speed");
     }
 }

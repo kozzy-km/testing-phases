@@ -87,6 +87,61 @@ pub struct InsertPopup {
     pub scroll: f32,
 }
 
+/// Touch-first precise input: the Nudge / Align / Snap / Measure / Device /
+/// Array / Mirror / Pose cards (`src/precision_ui.rs`). Session state only —
+/// steps and counts reset with the app, like the ribbon's own tool toggles.
+#[derive(Debug, Clone)]
+pub struct PrecisionState {
+    /// UI tab Snap: the GUI grid in px (0 = off; chips 2 / 4 / 8 / 16).
+    pub gui_grid_px: u32,
+    /// Measure tool on: viewport taps pick the two measured parts.
+    pub measure_on: bool,
+    /// The measured pair (first tap; second tap fills it in).
+    pub measure: Option<(rbx_dom_weak::types::Ref, Option<rbx_dom_weak::types::Ref>)>,
+    /// Device preview index into `precision_tools::DEVICES` (None = off).
+    pub device: Option<usize>,
+    /// Steps shown active on the card chips (px / studs / degrees / font px).
+    pub nudge_px: f32,
+    pub step_pos: f32,
+    pub step_rot: f32,
+    pub text_size_step: f32,
+    /// Array card: copies, spacing (studs, signed by the axis direction), axis.
+    pub array_count: u32,
+    pub array_spacing: f32,
+    pub array_axis: usize,
+    /// Mirror card axis (0 = X, 1 = Y, 2 = Z).
+    pub mirror_axis: usize,
+    /// Pose card: the Motor6D being edited.
+    pub pose_joint: Option<rbx_dom_weak::types::Ref>,
+}
+
+impl PrecisionState {
+    /// The active GUI grid in px (`None` when Snap is off).
+    pub fn gui_grid(&self) -> Option<f32> {
+        (self.gui_grid_px > 0).then_some(self.gui_grid_px as f32)
+    }
+}
+
+impl Default for PrecisionState {
+    fn default() -> Self {
+        Self {
+            gui_grid_px: 0,
+            measure_on: false,
+            measure: None,
+            device: None,
+            nudge_px: 1.0,
+            step_pos: 0.5,
+            step_rot: 5.0,
+            text_size_step: 2.0,
+            array_count: 5,
+            array_spacing: 4.0,
+            array_axis: 0,
+            mirror_axis: 0,
+            pose_joint: None,
+        }
+    }
+}
+
 pub struct UiState {
     pub tab: RibbonTab,
     pub run_type: RunType,
@@ -125,6 +180,8 @@ pub struct UiState {
     /// tablet, RUSTUDIO_PLAY_FULL=1 / 0 sets it.
     pub play_full: bool,
     pub grid_size: f32,
+    /// Nudge / Measure / Device preview / Array / Mirror / Pose card state.
+    pub precision: PrecisionState,
     pub about: bool,
     /// View > GPU Driver (src/graphics_settings.rs).
     pub graphics_settings: bool,
@@ -174,6 +231,7 @@ impl Default for UiState {
             insert_popup_ghost: None,
             tools: Default::default(),
             anim: Default::default(),
+            precision: PrecisionState::default(),
             recent: load_recent(),
         }
     }
