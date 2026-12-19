@@ -937,20 +937,21 @@ impl Editor {
             (Some(o), Some((u, s))) if *u == o.universe_id => self.describe_team_create_status(*u, s),
             _ => rustudio_core::i18n::t("Open a Team Create place to see its live collaborators").into_owned(),
         };
-        let share_tip = if self.game.doc.cloud.is_some() {
-            rustudio_core::i18n::t("Copy Roblox Experience link")
-        } else {
-            rustudio_core::i18n::t("Share / Collaborate")
-        };
-        vec![
-            Item {
-                enabled: false,
-                ..Item::new(
-                    TopAction::Notifications,
-                    format!("{}: {}", rustudio_core::i18n::t("Notifications"), rustudio_core::i18n::t("not in RForge yet")),
-                )
-            },
-            Item::new(TopAction::ShareLink, share_tip),
+        let mut items = vec![Item {
+            enabled: false,
+            ..Item::new(
+                TopAction::Notifications,
+                format!("{}: {}", rustudio_core::i18n::t("Notifications"), rustudio_core::i18n::t("not in RForge yet")),
+            )
+        }];
+        // Without a cloud place, "share link" runs the exact action of the
+        // Collaborate button (open the live collaborators) — two buttons, one
+        // job, which read as duplicated on the bar. The copy-link action only
+        // exists once there is a link to copy.
+        if self.game.doc.cloud.is_some() {
+            items.push(Item::new(TopAction::ShareLink, rustudio_core::i18n::t("Copy Roblox Experience link")));
+        }
+        items.extend([
             Item::new(TopAction::SendToPc, rustudio_core::i18n::t("Send to PC (QR)")),
             Item::new(TopAction::ShareFile, rustudio_core::i18n::t("Share file…")),
             Item::new(TopAction::Collaborate, tc),
@@ -961,7 +962,8 @@ impl Editor {
                 badge: fs_waiting,
                 ..Item::new(TopAction::FileSync, format!("File Sync: {fs_text}"))
             },
-        ]
+        ]);
+        items
     }
 
     /// Where an action's button is this frame. File Sync anchors its popover to
@@ -996,7 +998,15 @@ impl Editor {
                 }
             }
             TopAction::SendToPc => self.handoff.send_to_pc(&self.game.doc),
-            TopAction::ShareFile => self.handoff.share_file(&self.game.doc),
+            TopAction::ShareFile => {
+                self.handoff.share_file(&self.game.doc);
+                // The system share sheet is the feedback; a Handoff modal
+                // repeating it when the sheet closes read as unfinished.
+                // Success becomes a toast, failures still get the modal.
+                if let Some(notice) = self.handoff.take_notice() {
+                    self.info(notice);
+                }
+            }
             TopAction::Collaborate => self.cloud.live_collaborators_open = true,
             TopAction::Ruppy => self.ruppy.open = !self.ruppy.open,
             TopAction::FileSync => self.file_sync.popover = !self.file_sync.popover,

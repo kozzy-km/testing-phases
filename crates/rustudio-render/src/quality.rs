@@ -254,6 +254,34 @@ impl Profile {
     }
 }
 
+/// One line naming the features a level turns on — what the next frames will
+/// actually draw. `Automatic` ignores the saved knobs, so this line, not the
+/// settings header, is what a graphics report (black lines, glittering) has to
+/// quote; it logs on every level change, which the governor only does a few
+/// times a minute.
+fn log_effective_level(from: u8, to: u8, why: &str) {
+    let p = Profile::at(to);
+    let shadows = match p.shadow_tile_divisor() {
+        0 => "off".to_string(),
+        d => format!("on (tile div {d})"),
+    };
+    let grass = match p.grass() {
+        0 => "full",
+        1 => "half",
+        _ => "off",
+    };
+    log::info!(
+        "quality: level {from} -> {to} ({why}): shadows={shadows}, grass={grass}, ssao={}, bloom={}, detail={}, aa={}, clouds={}, post_fx={}, dist={:.0}",
+        if p.ssao() { "on" } else { "off" },
+        if p.bloom() { "on" } else { "off" },
+        p.detail(),
+        p.samples(),
+        if p.clouds() { "on" } else { "off" },
+        p.post_fx_tier(),
+        p.distance(),
+    );
+}
+
 struct History {
     data: [f32; HISTORY],
     count: usize,
@@ -766,6 +794,7 @@ impl Automatic {
         if level >= self.level {
             return false;
         }
+        log_effective_level(self.level, level, "play end");
         self.level = level;
         self.times = History::default();
         self.averages = History::default();
@@ -791,6 +820,9 @@ impl Automatic {
                 "render quality {} -> {next} (frame {:.2} ms, render {:.2} ms, fast={fast})",
                 self.level, self.times.mean(), self.render_times.mean(),
             );
+        }
+        if next != previous {
+            log_effective_level(previous, next, "governor");
         }
         self.level = next;
         self.times = History::default();

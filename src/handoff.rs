@@ -89,6 +89,12 @@ impl Handoff {
         self.mark_opened();
     }
 
+    /// A success notice the caller may prefer as a toast: the system share
+    /// sheet already gave the feedback, so the modal would only repeat it.
+    pub fn take_notice(&mut self) -> Option<String> {
+        self.notice.take()
+    }
+
     /// Start a LAN server serving the document and show the QR modal.
     pub fn send_to_pc(&mut self, doc: &Document) {
         self.stop();
