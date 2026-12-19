@@ -1865,6 +1865,7 @@ impl Dialog {
                     ("creator", "Creator", Some("DEFAULT"), crate::studio_ui::theme::creator_palette()),
                     ("studio", "Studio", None, crate::studio_ui::theme::studio_palette()),
                     ("light", "Light", None, crate::studio_ui::theme::light_palette()),
+                    ("dark", "Dark", None, crate::studio_ui::theme::dark_palette()),
                 ];
                 if show_christmas {
                     let badge = if crate::studio_ui::theme::is_christmas_season() { Some("NEW!") } else { None };
@@ -1900,12 +1901,16 @@ impl Dialog {
                 section_label(ui, &t("Interface size"));
                 ui.add_space(4.0);
                 let current = rs::ui_scale();
+                // A size that matches no preset highlights none of them: 5
+                // means "custom", so the row never claims 100% while the
+                // applied scale is something else.
                 let selected = match current {
                     None => 0usize,
-                    Some(z) if z <= 0.925 => 1,
-                    Some(z) if z <= 1.125 => 2,
-                    Some(z) if z <= 1.375 => 3,
-                    Some(_) => 4,
+                    Some(z) if (z - 0.85).abs() <= 0.03 => 1,
+                    Some(z) if (z - 1.00).abs() <= 0.03 => 2,
+                    Some(z) if (z - 1.25).abs() <= 0.03 => 3,
+                    Some(z) if (z - 1.50).abs() <= 0.03 => 4,
+                    Some(_) => 5,
                 };
                 segmented5(ui, ["Auto", "85%", "100%", "125%", "150%"], selected, |i| {
                     let scale = match i {
@@ -1916,6 +1921,29 @@ impl Dialog {
                         _ => Some(1.5),
                     };
                     rs::set_ui_scale(scale);
+                });
+                // Exact size: drag for a sweep, type for the number the
+                // storage accepts (50–200%). Touching either pins the scale
+                // (Auto gives way until Auto is tapped again), and the slider
+                // reads what is actually applied — Auto's own zoom included.
+                ui.add_space(6.0);
+                let mut pct = (ui.ctx().zoom_factor() * 100.0).round().clamp(50.0, 200.0);
+                ui.horizontal(|ui| {
+                    let slide = ui.add(
+                        egui::Slider::new(&mut pct, 50.0..=200.0)
+                            .step_by(5.0)
+                            .suffix("%")
+                            .text(t("Custom")),
+                    );
+                    let typed = ui.add(
+                        egui::DragValue::new(&mut pct)
+                            .range(50.0..=200.0)
+                            .speed(1.0)
+                            .suffix("%"),
+                    );
+                    if slide.changed() || typed.changed() {
+                        rs::set_ui_scale(Some((pct / 100.0).clamp(0.50, 2.00)));
+                    }
                 });
                 ui.add_space(16.0);
                 // --- Motion & windows ---
@@ -2859,9 +2887,9 @@ const DESC_FONT: f32 = 11.0;
 
 impl Dialog {
     /// Dedicated Themes page: Import/Export XML action bar, Built-in Themes grid
-    /// (Creator [default], Studio, Light, seasonal Christmas), and Imported
-    /// custom XML themes. `Dark` is not offered: it is a near-duplicate of
-    /// Creator, and a saved choice of it migrates to Creator on launch.
+    /// (Creator [default], Studio, Light, Dark, seasonal Christmas), and Imported
+    /// custom XML themes. `Dark` is a full navy-slate palette — it sits beside
+    /// Light in every chooser, Settings and the setup wizard alike.
     fn themes_page(&mut self, ui: &mut egui::Ui) {
         use crate::studio_ui::theme;
         let t = theme::current();
@@ -2957,6 +2985,7 @@ impl Dialog {
                     ("creator", "Creator", Some("DEFAULT"), theme::creator_palette()),
                     ("studio", "Studio", None, theme::studio_palette()),
                     ("light", "Light", None, theme::light_palette()),
+                    ("dark", "Dark", None, theme::dark_palette()),
                 ];
                 if show_christmas {
                     let badge = if theme::is_christmas_season() { Some("NEW!") } else { None };

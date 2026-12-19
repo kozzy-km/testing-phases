@@ -73,7 +73,7 @@ impl Editor {
         let screen = ui.ctx().content_rect();
         let native_ppp = ui.ctx().native_pixels_per_point().unwrap_or(1.0).max(0.5);
         let longer_px = screen.width().max(screen.height()) * ui.ctx().pixels_per_point();
-        let min_comfortable = (longer_px / (native_ppp * 1350.0)).clamp(0.60, 0.70) * 0.85;
+        let min_comfortable = (longer_px / (native_ppp * 1350.0)).clamp(0.60, 1.30) * 0.85;
         ui.horizontal(|ui| {
             let mut pct = (self.ui.zoom * 100.0).round().clamp(50.0, 200.0);
             let resp = ui.add(
