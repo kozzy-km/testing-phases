@@ -133,7 +133,18 @@ pub fn on_java_lifecycle(state: i32) {
             super::sensors::set_backgrounded(true);
             if state == 2 || !was {
                 super::perf_hint::stop();
+                // What the process still holds as it leaves the screen: lmkd
+                // judges it by the resident size, so a background kill at
+                // 20-30 s needs this line (before/after the purge) to be
+                // diagnosable from a logcat.
+                let before = super::memory::resident_mb();
                 rustudio_core::heap::trim();
+                match (before, super::memory::resident_mb()) {
+                    (Some(b), Some(a)) => {
+                        log::info!("memory: backgrounded at {b} MB resident, {a} MB after trim");
+                    }
+                    _ => log::info!("memory: backgrounded"),
+                }
             }
         }
         3 => {

@@ -325,6 +325,45 @@ enum Output {
     Failed(String),
 }
 
+/// Android's one output stream: opened on the first sound, then shared by every
+/// `Audio` for the life of the process.
+///
+/// The stream is deliberately **never closed** while the process lives.
+/// `AAudioStream_close` on Android 10 races the legacy AudioTrack callback
+/// thread: the close tears down the AAudio callback wrapper while a buffer is
+/// still being delivered, the thread calls into the destroyed object, and the
+/// process aborts with `Pure virtual function called!` in
+/// `aaudio::AudioStreamLegacy::processCallbackCommon` (seen ~10 ms after the
+/// Stop→drop of a Play session). Stopping first does not close the window — the
+/// system's own stop is asynchronous — so the fix is to never enter it: one
+/// stream, opened once, idle (silence) between sessions, reclaimed by the OS at
+/// process exit. Keeping it also skips the per-Stop reopen latency on the next
+/// Play.
+#[cfg(target_os = "android")]
+static ANDROID_SINK: Mutex<Option<Mixer>> = Mutex::new(None);
+
+/// The shared Android mixer, opening the process-wide stream on first use.
+/// The open runs under the lock so two sessions starting at once cannot build
+/// two streams (the loser would have to close one — the very race above).
+#[cfg(target_os = "android")]
+fn open_android_output() -> Result<Mixer, String> {
+    let mut guard = ANDROID_SINK.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(mixer) = guard.as_ref() {
+        return Ok(mixer.clone());
+    }
+    let mut sink = rodio::DeviceSinkBuilder::open_default_sink()
+        .map_err(|e| format!("no audio output device: {e}"))?;
+    sink.log_on_drop(false);
+    let mixer = sink.mixer().clone();
+    // Leaked on purpose: dropping it would close the AAudio stream (see above).
+    // Nothing else references the sink; its mixer keeps playing through the
+    // shared stream.
+    std::mem::forget(sink);
+    *guard = Some(mixer.clone());
+    eprintln!("RForge: audio output opened (shared for the process lifetime, never closed)");
+    Ok(mixer)
+}
+
 struct Sound {
     bytes: Arc<Vec<u8>>,
     len: Arc<LenCell>,
@@ -594,30 +633,48 @@ impl Audio {
 
     fn spawn_open(&mut self) -> Output {
         let (tx, rx) = mpsc::channel();
+        #[cfg(not(target_os = "android"))]
         let (hold_tx, hold_rx) = mpsc::channel::<()>();
+        #[cfg(not(target_os = "android"))]
         let (done_tx, done_rx) = mpsc::channel::<()>();
         let spawned = std::thread::Builder::new()
             .name("rustudio-audio".into())
             .spawn(move || {
-                match rodio::DeviceSinkBuilder::open_default_sink() {
-                    Ok(mut sink) => {
-                        sink.log_on_drop(false);
-                        if tx.send(Ok(sink.mixer().clone())).is_ok() {
-                            let _ = hold_rx.recv(); // returns when `Audio` is dropped
-                        }
-                        drop(sink);
-                    }
-                    Err(e) => {
-                        let _ = tx.send(Err(format!("no audio output device: {e}")));
-                    }
+                #[cfg(target_os = "android")]
+                {
+                    // One process-wide stream that is never closed; see
+                    // `open_android_output`.
+                    let _ = tx.send(open_android_output());
                 }
-                let _ = done_tx.send(());
+                #[cfg(not(target_os = "android"))]
+                {
+                    match rodio::DeviceSinkBuilder::open_default_sink() {
+                        Ok(mut sink) => {
+                            sink.log_on_drop(false);
+                            if tx.send(Ok(sink.mixer().clone())).is_ok() {
+                                let _ = hold_rx.recv(); // returns when `Audio` is dropped
+                            }
+                            drop(sink);
+                        }
+                        Err(e) => {
+                            let _ = tx.send(Err(format!("no audio output device: {e}")));
+                        }
+                    }
+                    let _ = done_tx.send(());
+                }
             });
         match spawned {
             Ok(handle) => {
-                self.hold = Some(hold_tx);
-                self.output_thread = Some(handle);
-                self.output_done = Some(done_rx);
+                #[cfg(not(target_os = "android"))]
+                {
+                    self.hold = Some(hold_tx);
+                    self.output_thread = Some(handle);
+                    self.output_done = Some(done_rx);
+                }
+                // Android: the stream outlives every `Audio`, so the handle is
+                // detached instead of tracked — nothing ever joins or closes it.
+                #[cfg(target_os = "android")]
+                let _ = handle;
                 Output::Opening { rx, waited: false }
             }
             Err(e) => Output::Failed(format!("cannot start audio thread: {e}")),

@@ -2658,14 +2658,19 @@ impl Dialog {
                     p.rect_filled(br, 3.0, t.checkbox_bg);
                     p.rect_stroke(br, 3.0, egui::Stroke::new(1.0, t.border), egui::StrokeKind::Inside);
                 }
-                if vresp.clicked() {
+                // The whole row toggles, not just the value column: on a phone
+                // the natural tap lands on the label, and a settings row that
+                // ignores it reads as not clickable. One `if`, so a tap on the
+                // value still fires exactly once.
+                if vresp.clicked() || resp.clicked() {
                     set(d.class, d.prop, Val::Bool(!b));
                 }
             }
             (Kind::Enum(_, items), Val::Enum(e)) => {
                 p.text(Pos2::new(vx + 3.0, r.center().y), egui::Align2::LEFT_CENTER, shown(d, &v), font.clone(), tc);
                 let id = egui::Id::new(("studio_settings_enum", i));
-                if vresp.clicked() {
+                // Whole-row tap opens the picker (see the Bool arm above).
+                if vresp.clicked() || resp.clicked() {
                     egui::Popup::open_id(ui.ctx(), id);
                 }
                 let width = vr.width().clamp(140.0, 320.0);
@@ -2782,7 +2787,9 @@ impl Dialog {
                     }
                 } else {
                     p.text(Pos2::new(tx, r.center().y), egui::Align2::LEFT_CENTER, shown(d, &v), font.clone(), tc);
-                    if vresp.clicked() && !sw_resp.hovered() {
+                    // Whole-row tap edits (see the Bool arm); the swatch keeps
+                    // its own popup.
+                    if (vresp.clicked() || resp.clicked()) && !sw_resp.hovered() {
                         self.editing = Some((i, shown(d, &v)));
                     }
                 }
@@ -2820,7 +2827,8 @@ impl Dialog {
                     }
                 } else {
                     p.text(Pos2::new(tx, r.center().y), egui::Align2::LEFT_CENTER, shown(d, &v), font.clone(), tc);
-                    if vresp.clicked() {
+                    // Whole-row tap opens the editor (see the Bool arm).
+                    if vresp.clicked() || resp.clicked() {
                         let start = match &v {
                             Val::Num(_) | Val::Color(_) | Val::Font(..) => shown(d, &v),
                             Val::Str(s) => s.clone(),

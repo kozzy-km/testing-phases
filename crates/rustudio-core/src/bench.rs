@@ -515,7 +515,14 @@ pub fn set_governor_level(level: u32) {
 
 /// Publish the current resolution scale (percent).
 pub fn set_res_scale_pct(pct: u32) {
-    RES_SCALE_PCT.store(pct.min(100), Ordering::Relaxed);
+    let pct = pct.min(100);
+    let previous = RES_SCALE_PCT.swap(pct, Ordering::Relaxed);
+    // A scale that moves between frames is a whole-screen shimmer (the
+    // "glittering" in a graphics report), so every move is logged — an
+    // oscillating pair of lines IS the bug showing itself.
+    if previous != pct {
+        log::info!("adaptive res: {previous}% -> {pct}%");
+    }
 }
 
 /// Read the two gauges, `None` when nothing was published.

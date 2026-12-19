@@ -902,6 +902,15 @@ impl Game {
             rustudio_core::dev_log::Area::General,
             format!("play started ({mode:?})"),
         );
+        // The anchor for a resident-size jump around Play: the stop path
+        // already logs what the worker released, so this is the "before" half.
+        rustudio_core::dev_log::event(
+            rustudio_core::dev_log::Area::Memory,
+            format!(
+                "play start: RSS {:.1} MB resident",
+                rustudio_core::platform::resident_bytes().unwrap_or(0) as f64 / (1024.0 * 1024.0)
+            ),
+        );
         self.edit_audio.stop_playback();
         {
             let mut sh = rustudio_engine::gui::share();
